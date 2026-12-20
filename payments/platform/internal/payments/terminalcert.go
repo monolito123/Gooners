@@ -142,7 +142,7 @@ func (s *Service) certify(ctx context.Context, tx pgx.Tx, tenantID string, t *Te
 		return err
 	}
 	expires := issued.ExpiresAt.UTC().Truncate(time.Second)
-	t.Certificate, t.CertificateSHA256, t.CertificateExpiresAt = issued.PEM, issued.SHA256, &expires
+	t.Certificate, t.CertificateSHA256, t.CertificateExpiresAt, t.URL = issued.PEM, issued.SHA256, &expires, s.cfg.TerminalURL
 	return webhooks.Enqueue(ctx, tx, tenantID, "terminal.certificate_issued", map[string]any{"terminal_id": t.ID, "merchant_id": t.MerchantID,
 		"certificate_sha256": issued.SHA256, "expires_at": expires})
 }

@@ -191,6 +191,29 @@ public struct SettlementView: Codable, Sendable, Equatable {
     public var held: Bool?
 }
 
+/// A CSR for the terminal's key (PEM). An Android phone adds its key's attestation chain; a
+/// Secure Enclave key has none to give.
+public struct CertificateRequest: Codable, Sendable, Equatable {
+    public var csr: String
+
+    public init(csr: String) { self.csr = csr }
+}
+
+/// A terminal, with the certificate the platform just issued for it (docs/02 §8).
+public struct Terminal: Codable, Sendable, Equatable {
+    public var terminalId: String
+    public var merchantId: String
+    public var status: String
+    /// The client certificate (PEM), returned only when issued.
+    public var certificate: String?
+    public var certificateSha256: String?
+    /// RFC 3339.
+    public var certificateExpiresAt: String?
+    public var keySecurityLevel: String?
+    /// Where card sales go over mutual TLS with that certificate.
+    public var terminalUrl: String?
+}
+
 public struct TerminalResult: Codable, Sendable, Equatable {
     public var status: String
     public var paymentIntentId: String

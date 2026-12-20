@@ -97,6 +97,8 @@ final class AppModel {
 
     @ObservationIgnored let settings: AppSettings
     @ObservationIgnored let vault = KeyVault()
+    @ObservationIgnored private let terminalCertificates = TerminalCertificates()
+    @ObservationIgnored private var certificateKeeper: Task<Void, Never>?
     @ObservationIgnored private let integrity: IntegrityProvider = AppAttestIntegrity()
     @ObservationIgnored private let box: SessionBox
     @ObservationIgnored let checkout: CheckoutController
@@ -237,10 +239,12 @@ final class AppModel {
             return s
         }
         let vault = vault
+        let certificates = terminalCertificates
         let a = api.authed(deviceKey: { try await Task.detached { try vault.load(.device) }.value }, dpop: dpop, session: session,
-                           onKey: { _ = try? ref.journal?.signPending($0) })
+                           onKey: { _ = try? ref.journal?.signPending($0) }, terminal: { certificates.link() })
         if let signer = AppAttestIntegrity.assertionSigner() { await a.signAuthorizations(with: signer) }
         box.authed = a
+        keepTerminalCertificate(api, a)
         settings.deviceID = session.deviceId
         settings.merchantID = session.merchantId
         if settings.merchantRootPub.isEmpty, let npub = try await a.merchant().rootNpub {
@@ -249,6 +253,20 @@ final class AppModel {
             journal()?.append("session_start")
         }
         syncJournal()
+    }
+
+    /// The terminal's certificate (docs/05 §2.4): its first one now, then a renewal over mutual
+    /// TLS whenever a third of its 30 days is left, checked every few hours while the app runs. A
+    /// platform without a terminal CA (501) takes the sandbox's sales with the session.
+    private func keepTerminalCertificate(_ api: GoonersPayAPI, _ a: GoonersPayAPI.Authed) {
+        certificateKeeper?.cancel()
+        let certificates = terminalCertificates
+        certificateKeeper = Task.detached {
+            while !Task.isCancelled {
+                try? await certificates.ensure(api: api, authed: a)
+                try? await Task.sleep(for: .seconds(6 * 3600))
+            }
+        }
     }
 
     /// Pairs this phone with the merchant the enrollment code names. On the merchant's first
@@ -505,6 +523,9 @@ final class AppModel {
     }
 
     private func forget() {
+        certificateKeeper?.cancel()
+        certificateKeeper = nil
+        terminalCertificates.forget()
         box.authed = nil
         box.reader = nil
         box.journal.journal = nil

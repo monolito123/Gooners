@@ -24,7 +24,10 @@ let package = Package(
         ),
         .testTarget(
             name: "GoonersPayKitTests",
-            dependencies: ["GoonersPayKit"]
+            dependencies: [
+                "GoonersPayKit",
+                .product(name: "Crypto", package: "swift-crypto"), // software keys standing in for the Secure Enclave's
+            ]
         ),
     ],
     swiftLanguageModes: [.v6]

@@ -86,13 +86,17 @@ type Config struct {
 	DatabaseURL string
 	AcquirerID  string
 
-	HTTPAddr       string    // partner and merchant API
-	HTTPTLS        *TLSFiles // optional; usually TLS ends at the edge
-	TerminalAddr   string    // mutual-TLS listener for terminals
-	TerminalTLS    *TLSFiles // CA = terminal CA
-	PixWebhookAddr string    // mutual-TLS listener for the PSP's webhooks
-	PixWebhookTLS  *TLSFiles // CA = the PSP's client CA
-	MetricsAddr    string    // internal listener for GET /metrics (Prometheus); empty disables it
+	HTTPAddr     string    // partner and merchant API
+	HTTPTLS      *TLSFiles // optional; usually TLS ends at the edge
+	TerminalAddr string    // mutual-TLS listener for terminals
+	// TerminalPublicURL is that listener's https address as terminals reach it
+	// (PUBLIC_TERMINAL_URL): returned with each certificate, so a phone's app learns where
+	// to send its card sales.
+	TerminalPublicURL string
+	TerminalTLS       *TLSFiles // CA = terminal CA
+	PixWebhookAddr    string    // mutual-TLS listener for the PSP's webhooks
+	PixWebhookTLS     *TLSFiles // CA = the PSP's client CA
+	MetricsAddr       string    // internal listener for GET /metrics (Prometheus); empty disables it
 
 	Routes             []Route
 	CardPresentTimeout time.Duration
@@ -423,6 +427,7 @@ func Read() (*Config, error) {
 	}
 	c.TrustProxy = os.Getenv("TRUST_PROXY") == "true"
 	c.PublicURL = os.Getenv("PUBLIC_API_URL")
+	c.TerminalPublicURL = os.Getenv("PUBLIC_TERMINAL_URL")
 	if v := os.Getenv("MAX_PAYMENT_AMOUNT"); v != "" {
 		if c.MaxPaymentAmount, err = strconv.ParseInt(v, 10, 64); err != nil || c.MaxPaymentAmount <= 0 {
 			return nil, fmt.Errorf("config: MAX_PAYMENT_AMOUNT must be a positive number of centavos")
@@ -472,6 +477,9 @@ func (c *Config) Validate() error {
 		if strict && r.DialectFile == "" && r.Dialect != "generic-1987-ascii" {
 			return fmt.Errorf("config: route %s: outside the sandbox use a verified dialect file", r.Name)
 		}
+	}
+	if c.TerminalPublicURL != "" && !strings.HasPrefix(c.TerminalPublicURL, "https://") {
+		return errors.New("config: PUBLIC_TERMINAL_URL is the terminal listener's https:// address")
 	}
 	if strict && !strings.HasPrefix(c.PublicURL, "https://") {
 		return errors.New("config: PUBLIC_API_URL (https) is required outside the sandbox: app logins and DPoP proofs sign the exact URL")

@@ -165,6 +165,27 @@ data class SettlementView(
     val held: Boolean = false,
 )
 
+/** A CSR for the terminal's key and, from Android, the key's attestation chain (base64 DER, leaf first). */
+@Serializable
+data class CertificateRequest(
+    val csr: String,
+    @SerialName("key_attestation") val keyAttestation: List<String>? = null,
+)
+
+/** A terminal, with the certificate the platform just issued for it (docs/02 §8). */
+@Serializable
+data class Terminal(
+    @SerialName("terminal_id") val terminalId: String,
+    @SerialName("merchant_id") val merchantId: String,
+    val status: String,
+    val certificate: String? = null,
+    @SerialName("certificate_sha256") val certificateSha256: String? = null,
+    @SerialName("certificate_expires_at") val certificateExpiresAt: String? = null,
+    @SerialName("key_security_level") val keySecurityLevel: String? = null,
+    /** Where card sales go over mutual TLS with that certificate. */
+    @SerialName("terminal_url") val terminalUrl: String? = null,
+)
+
 @Serializable
 data class TerminalResult(
     val status: String,

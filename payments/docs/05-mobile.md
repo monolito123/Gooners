@@ -178,12 +178,13 @@ Tap-to-phone on a consumer phone is safe only if the platform can tell, continuo
 The app prepares Play's token provider at login, with the Google Cloud project number linked to it in the Play Console (`-Pgoonerspay.playCloudProject`). Just before each card authorization it asks for a token over that body and sends it in `Play-Integrity-Token`. A stale provider is prepared again once. A phone that cannot get a token (no Play services, a build Play did not install) sends none, and a platform that requires one refuses the sale.
 
 ```kotlin
-// :core:security — terminal key with hardware attestation (StrongBox when present)
+// app/…/security/TerminalCertificates.kt — terminal key with hardware attestation (StrongBox when present)
 fun generateTerminalKey(challenge: ByteArray): List<X509Certificate> {
     fun spec(strongBox: Boolean) = KeyGenParameterSpec.Builder(TERMINAL_KEY_ALIAS, KeyProperties.PURPOSE_SIGN)
         .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
-        .setDigests(KeyProperties.DIGEST_SHA256)
-        .setAttestationChallenge(challenge)          // server nonce, single use
+        // NONE: TLS hands the Keystore the handshake's digest to sign; SHA-256 signs the CSR
+        .setDigests(KeyProperties.DIGEST_NONE, KeyProperties.DIGEST_SHA256)
+        .setAttestationChallenge(challenge)          // SHA-256("goonerspay/v1/terminal-key:" + terminal ID)
         .setIsStrongBoxBacked(strongBox)
         .build()
 
@@ -201,6 +202,10 @@ fun generateTerminalKey(challenge: ByteArray): List<X509Certificate> {
 ```
 
 The app sends the chain with the key's CSR to `POST /v1/terminals/{id}/certificate` ([02 §8.4](02-api-reference.md#84-post-v1terminals)), and the platform's terminal CA signs the 30-day client certificate only for the attested key. The server verifies the chain up to Google's attestation roots, checks the revocation list Google publishes, parses the attestation extension, and enforces policy: `attestationSecurityLevel ≥ TRUSTED_ENVIRONMENT`, `verifiedBootState = VERIFIED`, `deviceLocked = true`, OS patch level no older than 12 months, the expected package name and signing digest.
+
+The app asks for the first certificate with its session right after login, and keeps it with the key's alias. The response names the terminal host (`terminal_url`). From then on card sales go there over mutual TLS, presenting the key through an `X509ExtendedKeyManager`, and carry no session; Play Integrity still comes with each one. Every six hours while it runs, the app checks the certificate. Once a third of its 30 days is left, it renews over the same mutual-TLS connection; the certificate it replaces keeps working until the new one is first presented. A certificate that expired anyway stops being used, and the next round asks with the session again.
+
+On an iPhone the terminal key is a Secure Enclave key kept in the keychain (`kSecAttrTokenIDSecureEnclave`, `privateKeyUsage`, this device only). The issued certificate joins it there, the two form the identity URLSession presents to the terminal host, and the flow is the same. Apple attests no key outside App Attest and managed devices, so the platform cannot check where an iPhone's terminal key lives: the App Attest assertion that still signs each card sale is what ties it to the genuine app.
 
 **App hardening.** `FLAG_SECURE` on every payment and PIN screen; `filterTouchesWhenObscured` against tapjacking; R8 with obfuscation; no WebViews in the payment flow; pinned TLS; and a server-driven **kill switch** by app and SDK version, which MPoC requires so a compromised version can be stopped within minutes.
 

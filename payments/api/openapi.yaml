@@ -2872,6 +2872,14 @@ components:
           type: string
           enum: [trusted_environment, strongbox]
           description: Where the terminal key lives, from its Android key attestation.
+        terminal_url:
+          type: string
+          format: uri
+          pattern: "^https://"
+          description: |
+            Where the terminal sends its card sales over mutual TLS with that certificate (the
+            platform's PUBLIC_TERMINAL_URL). Returned with a certificate the platform just signed,
+            when the platform names its terminal host.
     KeyAttestationChain:
       type: array
       description: |

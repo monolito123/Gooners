@@ -84,7 +84,7 @@ func TestTerminalCertificates(t *testing.T) {
 	st := newStack(t, func(d *payments.Deps) {
 		d.TerminalCA = &terminalpki.CA{Cert: ca.Cert, Signer: ca.Key}
 		d.Attestor = payments.VerifyingAttestor{KeyAttestation: &attest.KeyAttestationConfig{Roots: ak.Roots, PackageName: pkg, SigningDigests: [][]byte{digest[:]}}}
-	})
+	}, func(c *payments.Config) { c.TerminalURL = "https://terminal.goonerspay.example" })
 	ctx := context.Background()
 	merchant, _ := st.merchant(st.key)
 
@@ -132,7 +132,7 @@ func TestTerminalCertificates(t *testing.T) {
 	sum := sha256.Sum256(cert.Raw)
 	expires, _ := time.Parse(time.RFC3339, out["certificate_expires_at"].(string))
 	if cert.Subject.CommonName != out["terminal_id"] || cert.Subject.OrganizationalUnit[0] != merchant || out["certificate_sha256"] != hex.EncodeToString(sum[:]) ||
-		time.Until(expires) < 29*24*time.Hour || time.Until(expires) > terminalpki.Validity {
+		time.Until(expires) < 29*24*time.Hour || time.Until(expires) > terminalpki.Validity || out["terminal_url"] != "https://terminal.goonerspay.example" {
 		t.Fatalf("the issued certificate: %v %v", cert.Subject, out)
 	}
 	if _, err := cert.Verify(x509.VerifyOptions{Roots: ca.Pool(), KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {

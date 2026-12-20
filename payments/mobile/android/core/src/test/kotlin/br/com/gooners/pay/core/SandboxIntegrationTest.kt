@@ -1,9 +1,11 @@
 package br.com.gooners.pay.core
 
 import br.com.gooners.pay.core.api.ApiException
+import br.com.gooners.pay.core.api.CertificateRequest
 import br.com.gooners.pay.core.api.DeviceCreate
 import br.com.gooners.pay.core.api.GoonersPayApi
 import br.com.gooners.pay.core.api.PixDestination
+import br.com.gooners.pay.core.api.TerminalLink
 import br.com.gooners.pay.core.auth.DeviceList
 import br.com.gooners.pay.core.checkout.CheckoutController
 import br.com.gooners.pay.core.checkout.CheckoutState
@@ -13,6 +15,7 @@ import br.com.gooners.pay.core.nostr.NostrKeys
 import br.com.gooners.pay.core.pix.BrCode
 import br.com.gooners.pay.core.sandbox.EmvApplication
 import br.com.gooners.pay.core.sandbox.SandboxCardReader
+import br.com.gooners.pay.core.terminal.TerminalCertificate
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -32,6 +35,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
+import java.security.KeyPairGenerator
+import java.security.Signature
+import java.security.spec.ECGenParameterSpec
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -83,6 +89,38 @@ class SandboxIntegrationTest {
         val done = withTimeout(30_000) { controller.state.first { it is CheckoutState.Approved || it is CheckoutState.Declined } }
         assertTrue("$done", done is CheckoutState.Approved)
         assertTrue((done as CheckoutState.Approved).claimUrl!!.contains("#k="))
+
+        // The terminal's certificate (docs/05 §2.4): a CSR for the phone's terminal key, signed by the
+        // platform's terminal CA; then card sales over mutual TLS with it, without the session.
+        val terminalId = authed.session.terminalId!!
+        val terminalKey = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
+        val csr = TerminalCertificate.csr(terminalId, terminalKey.public) { Signature.getInstance("SHA256withECDSA").apply { initSign(terminalKey.private); update(it) }.sign() }
+        val issued = authed.certifyTerminal(CertificateRequest(csr))
+        assertEquals(terminalId, issued.terminalId)
+        assertEquals(info["terminal_url"]!!.jsonPrimitive.content, issued.terminalUrl)
+        val trust = TerminalCertificate.trust(info["tls_ca_pem"]!!.jsonPrimitive.content)
+        fun linkFor(pem: String) = TerminalLink(issued.terminalUrl!!, TerminalCertificate.client(terminalKey.private, TerminalCertificate.certificates(pem), trust))
+        var link = linkFor(issued.certificate!!)
+        val overTls = api.Authed({ NostrKeys(device.exportSecret()) }, dpop, authed.session, onKey = { journal.signPending(it) }, terminal = { link })
+        val tlsSales = CheckoutController({ overTls }, { SandboxCardReader(info["dev_card_key"]!!.jsonPrimitive.content.hexToBytes()) },
+            { (stan.incrementAndGet() % 1_000_000).toString().padStart(6, '0') }, this, pixPollMillis = 200, journal = { journal })
+        suspend fun sellOverTls(digits: List<Int>) {
+            digits.forEach(tlsSales::digit)
+            tlsSales.charge()
+            tlsSales.card(EmvApplication.CREDIT)
+            val r = withTimeout(30_000) { tlsSales.state.first { it is CheckoutState.Approved || it is CheckoutState.Declined } }
+            assertTrue("$r", r is CheckoutState.Approved)
+            tlsSales.nextSale()
+        }
+        sellOverTls(listOf(4, 5, 0, 0))
+        // It renews over that connection; the new certificate sells, and the API refuses a renewal without one.
+        val renewed = api.renewTerminal(link, terminalId, CertificateRequest(csr))
+        assertTrue(renewed.certificateSha256 != issued.certificateSha256)
+        link = linkFor(renewed.certificate!!)
+        sellOverTls(listOf(3, 2, 0, 0))
+        val plain = TerminalLink(issued.terminalUrl!!, OkHttpClient.Builder().sslSocketFactory(
+            javax.net.ssl.SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), null) }.socketFactory, trust).build())
+        assertTrue(runCatching { api.renewTerminal(plain, terminalId, CertificateRequest(csr)) }.isFailure)
 
         // Pix: a dynamic QR whose amount the app checks before showing it.
         controller.nextSale()

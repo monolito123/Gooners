@@ -49,6 +49,15 @@ fun interface IntegrityTokens {
 /** The requestHash of a body: its SHA-256 in lowercase hex, as the platform recomputes it. */
 fun requestHash(body: String): String = sha256(body).toHex()
 
+/**
+ * The terminal host (docs/05 §2.4): where card sales go over mutual TLS, and the client that
+ * presents the terminal's certificate (TerminalCertificate.client). In production a card sale
+ * needs it; the sandbox also takes one sent with the session.
+ */
+class TerminalLink(url: String, val http: OkHttpClient) {
+    val url: String = url.trimEnd('/')
+}
+
 private val JSON = "application/json".toMediaType()
 
 /**
@@ -66,13 +75,14 @@ class GoonersPayApi(
 
     private suspend fun <T> send(
         method: String, path: String, body: String?, headers: Map<String, String>, out: KSerializer<T>,
+        base: String = baseUrl, client: OkHttpClient = http,
     ): T = withContext(Dispatchers.IO) {
         // OkHttp refuses a POST without a body: a bodiless call (cancel, enrollment code) sends an empty one.
         val payload = body?.toRequestBody(JSON) ?: if (method == "POST" || method == "PUT") ByteArray(0).toRequestBody(null) else null
-        val rb = Request.Builder().url(baseUrl + path).method(method, payload)
+        val rb = Request.Builder().url(base + path).method(method, payload)
         headers.forEach { (k, v) -> rb.header(k, v) }
         if (method == "POST") rb.header("Idempotency-Key", UUID.randomUUID().toString())
-        http.newCall(rb.build()).execute().use { resp ->
+        client.newCall(rb.build()).execute().use { resp ->
             val text = resp.body.string()
             if (!resp.isSuccessful) {
                 throw ApiException(resp.code, runCatching { json.decodeFromString(Problem.serializer(), text) }.getOrNull())
@@ -96,6 +106,14 @@ class GoonersPayApi(
         return send("POST", "/v1/auth/nostr", body, mapOf("Authorization" to Nip98.header(event)), Session.serializer())
     }
 
+    /**
+     * Renews a terminal's certificate over its mutual-TLS connection (docs/02 §8): the
+     * certificate it holds keeps working until it first presents the new one.
+     */
+    suspend fun renewTerminal(link: TerminalLink, terminalId: String, req: CertificateRequest): Terminal =
+        send("POST", "/v1/terminals/$terminalId/certificate", json.encodeToString(CertificateRequest.serializer(), req), emptyMap(),
+            Terminal.serializer(), link.url, link.http)
+
     // ---- calls with a session ----
 
     /**
@@ -111,6 +129,8 @@ class GoonersPayApi(
         private val onKey: (NostrKeys) -> Unit = {},
         /** Play Integrity tokens for card sales; null where the phone has none to give. */
         private val integrity: IntegrityTokens? = null,
+        /** The terminal host, once the terminal holds its certificate: card sales go there. */
+        private val terminal: () -> TerminalLink? = { null },
     ) {
         private val mutex = Mutex()
         @Volatile var session: Session = initial
@@ -186,8 +206,19 @@ class GoonersPayApi(
         suspend fun authorize(req: TerminalAuthorization): TerminalResult {
             val body = json.encodeToString(TerminalAuthorization.serializer(), req)
             val token = integrity?.token(requestHash(body))
-            return call("POST", "/v1/terminal/authorizations", body, TerminalResult.serializer(),
-                token?.let { mapOf("Play-Integrity-Token" to it) } ?: emptyMap())
+            val extra = token?.let { mapOf("Play-Integrity-Token" to it) } ?: emptyMap()
+            // With its certificate, the terminal speaks for itself: no session on the terminal host.
+            terminal()?.let { link -> return send("POST", "/v1/terminal/authorizations", body, extra, TerminalResult.serializer(), link.url, link.http) }
+            return call("POST", "/v1/terminal/authorizations", body, TerminalResult.serializer(), extra)
+        }
+
+        /**
+         * The first certificate of this device's terminal (docs/02 §8), asked with the session;
+         * later ones are renewals over mutual TLS (GoonersPayApi.renewTerminal).
+         */
+        suspend fun certifyTerminal(req: CertificateRequest): Terminal {
+            val id = session.terminalId ?: error("this device has no terminal")
+            return call("POST", "/v1/terminals/$id/certificate", json.encodeToString(CertificateRequest.serializer(), req), Terminal.serializer())
         }
 
         suspend fun balance(): Balance = call("GET", "/v1/accounts/${session.accountId}/balance", null, Balance.serializer())

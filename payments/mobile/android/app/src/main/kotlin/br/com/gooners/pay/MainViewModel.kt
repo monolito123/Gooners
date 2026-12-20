@@ -37,6 +37,8 @@ import br.com.gooners.pay.security.KeyVault
 import br.com.gooners.pay.security.UnlockCancelled
 import br.com.gooners.pay.security.UnlockReason
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -208,10 +210,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }.also { journal()?.signPending(key) }
         }
         val a = api.Authed({ unlocker.withKeys { c.vault.load(KeyVault.DEVICE) } }, dpop, session,
-            onKey = { journal()?.signPending(it) }, integrity = c.playIntegrity)
+            onKey = { journal()?.signPending(it) }, integrity = c.playIntegrity, terminal = { c.terminalCertificates.link() })
         authed = a
         // Play prepares its token provider in seconds; doing it now spares the first sale the wait.
         c.playIntegrity?.let { play -> viewModelScope.launch { runCatching { play.prepare() } } }
+        keepTerminalCertificate(api, a)
         settings.deviceId = session.deviceId
         settings.merchantId = session.merchantId
         if (settings.merchantRootPub.isEmpty()) {
@@ -220,6 +223,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             journal()?.append("session_start")
         }
         syncJournal()
+    }
+
+    private var certificateKeeper: Job? = null
+
+    /**
+     * The terminal's certificate (docs/05 §2.4): its first one now, then a renewal over mutual
+     * TLS whenever a third of its 30 days is left, checked every few hours while the app runs. A
+     * platform without a terminal CA (501) takes the sandbox's sales with the session.
+     */
+    private fun keepTerminalCertificate(api: GoonersPayApi, a: GoonersPayApi.Authed) {
+        certificateKeeper?.cancel()
+        certificateKeeper = viewModelScope.launch {
+            while (true) {
+                runCatching { c.terminalCertificates.ensure(api, a) }
+                delay(6 * 3600 * 1000L)
+            }
+        }
     }
 
     /** Uploads signed journal entries; the platform's answer says what it still lacks. */
@@ -450,6 +470,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun forget() {
+        certificateKeeper?.cancel()
+        c.terminalCertificates.forget()
         authed = null
         journal = null
         c.journalStore.delete()

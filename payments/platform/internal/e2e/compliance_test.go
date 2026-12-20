@@ -161,8 +161,9 @@ func TestComplianceForDigitalAssets(t *testing.T) {
 	if _, err := st.svc.BuildDeCripto(ctx, time.Now()); !errors.Is(err, payments.ErrConflict) {
 		t.Fatalf("a filed month is not rewritten: %v", err)
 	}
-	// December's file carries the year-end balances and the CARF identification.
-	dec, err := st.svc.BuildDeCripto(ctx, time.Date(time.Now().Year(), time.December, 10, 12, 0, 0, 0, time.UTC))
+	// A December's file carries the year-end balances and the CARF identification. Next year's:
+	// this year's is, in December, the month just filed.
+	dec, err := st.svc.BuildDeCripto(ctx, time.Date(time.Now().Year()+1, time.December, 10, 12, 0, 0, 0, time.UTC))
 	if err != nil {
 		t.Fatal(err)
 	}

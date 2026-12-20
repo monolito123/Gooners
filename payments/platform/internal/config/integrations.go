@@ -45,11 +45,14 @@ func (c *Config) Integrations() []Integration {
 			i.State, i.Detail = Off, "PUBLIC_API_URL is not an https address (the sandbox's plain HTTP)"
 		}
 		add(i)
-		t := Integration{Name: "Terminal listener (mTLS)", For: "card sales from terminals presenting their certificate (in production, phones too)", Settings: []string{"TERMINAL_ADDR", "TERMINAL_TLS_CERT/KEY/CA"}}
-		if c.TerminalAddr != "" && c.TerminalTLS != nil {
-			t.State, t.Detail = Live, c.TerminalAddr
-		} else {
+		t := Integration{Name: "Terminal listener (mTLS)", For: "card sales from terminals presenting their certificate (in production, phones too)", Settings: []string{"TERMINAL_ADDR", "TERMINAL_TLS_CERT/KEY/CA", "PUBLIC_TERMINAL_URL"}}
+		switch {
+		case c.TerminalAddr == "" || c.TerminalTLS == nil:
 			t.State, t.Detail = Off, "no TERMINAL_ADDR: terminals with certificates cannot connect"
+		case c.TerminalPublicURL == "":
+			t.State, t.Detail = Partial, c.TerminalAddr+", but no PUBLIC_TERMINAL_URL: the apps are not told where to send card sales"
+		default:
+			t.State, t.Detail = Live, c.TerminalPublicURL
 		}
 		add(t)
 		ca := Integration{Name: "Terminal CA", For: "issuing terminals' certificates from their CSRs (POST /v1/terminals)", Settings: []string{"TERMINAL_CA_CERT", "TERMINAL_CA_KMS_KEY_ID (or TERMINAL_CA_KEY outside production)"}}

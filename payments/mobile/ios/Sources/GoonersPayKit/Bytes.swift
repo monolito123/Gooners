@@ -60,6 +60,21 @@ public func sha256(_ data: Data) -> Data { Data(SHA256.hash(data: data)) }
 
 public func sha256(_ text: String) -> Data { sha256(Data(text.utf8)) }
 
+/// One DER element: tag, length, value.
+func der(_ tag: UInt8, _ value: Data) -> Data {
+    var out = Data([tag])
+    let n = value.count
+    if n < 0x80 {
+        out.append(UInt8(n))
+    } else {
+        var len = withUnsafeBytes(of: UInt32(n).bigEndian, Array.init).drop { $0 == 0 }
+        if len.isEmpty { len = [0] }
+        out.append(0x80 | UInt8(len.count))
+        out.append(contentsOf: len)
+    }
+    return out + value
+}
+
 /// A JSON string literal with the escaping of JavaScript's JSON.stringify and of the platform:
 /// \" \\ \n \r \t \b \f as short escapes, other control characters as \u00xx, the rest raw.
 func jsonString(_ s: String) -> String {

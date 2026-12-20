@@ -1,3 +1,4 @@
+import Crypto
 import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
@@ -20,7 +21,10 @@ private final class Counter: StanSource, @unchecked Sendable {
 /// The app's protocol against a live sandbox (go run ./cmd/smoke -serve FILE, then
 /// GOONERSPAY_SANDBOX=FILE). Skipped when the variable is not set.
 final class SandboxIntegrationTests: XCTestCase {
-    struct Info: Decodable { var apiUrl, apiKey, devCardKey: String }
+    struct Info: Decodable {
+        var apiUrl, apiKey, devCardKey: String
+        var terminalUrl: String?
+    }
 
     @MainActor
     func testEnrollLoginSellAndPayOut() async throws {
@@ -83,6 +87,22 @@ final class SandboxIntegrationTests: XCTestCase {
         XCTAssertTrue(paid.method.contains("5555") || paid.method.contains("4444"), paid.method)
         XCTAssertTrue(paid.claimURL?.contains("#k=") ?? false)
         XCTAssertEqual(paid.returnsIn, .seconds(4)) // back to the keypad by itself (docs/06 §5)
+
+        // The terminal's certificate (docs/05 §2.4): a CSR for a key of its own (the Secure
+        // Enclave's on a phone, a software key here), signed by the platform's terminal CA. Card
+        // sales over mutual TLS with it are the app's (URLSession with the keychain identity):
+        // URLSession on Linux cannot present a client certificate, and the Android test covers them.
+        let terminalKey = P256.Signing.PrivateKey()
+        let ownTerminal = await authed.session.terminalId
+        let terminalID = try XCTUnwrap(ownTerminal)
+        let csr = try TerminalCertificate.csr(terminalID: terminalID, publicKey: terminalKey.publicKey) { try terminalKey.signature(for: $0).derRepresentation }
+        let issued = try await authed.certifyTerminal(CertificateRequest(csr: csr))
+        XCTAssertEqual(issued.terminalId, terminalID)
+        XCTAssertEqual(issued.terminalUrl, info.terminalUrl)
+        let certificates = TerminalCertificate.certificates(pem: try XCTUnwrap(issued.certificate))
+        XCTAssertEqual(certificates.count, 1)
+        XCTAssertEqual(sha256(certificates[0]).hex, issued.certificateSha256)
+        XCTAssertNotNil(certificates[0].range(of: terminalKey.publicKey.derRepresentation)) // for this key
 
         // Pix: a dynamic QR whose amount the app checks before showing it.
         checkout.nextSale()

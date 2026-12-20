@@ -13,6 +13,7 @@ import br.com.gooners.pay.security.IntegrityProvider
 import br.com.gooners.pay.security.KeyAttestationIntegrity
 import br.com.gooners.pay.security.KeyVault
 import br.com.gooners.pay.security.PlayIntegrityTokens
+import br.com.gooners.pay.security.TerminalCertificates
 import br.com.gooners.pay.security.Unlocker
 import java.io.File
 
@@ -32,6 +33,8 @@ class AppContainer(context: Context) {
         BuildConfig.PLAY_CLOUD_PROJECT.takeIf { it > 0 }?.let { PlayIntegrityTokens(context, it) }
     }
     val posture = AndroidPosture(context)
+    /** The terminal's mutual-TLS key and certificate (docs/05 §2.4). */
+    val terminalCertificates by lazy { TerminalCertificates(context) }
     val feedback = br.com.gooners.pay.ui.Feedback(context, settings)
 
     fun api(url: String = settings.apiUrl): GoonersPayApi {

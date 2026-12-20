@@ -27,7 +27,7 @@ The sandbox runs every point on a simulator or a stand-in, which is why the whol
 |---|-------------|-----|--------|------------|
 | 1 | PostgreSQL 16 | Ledger, payments, everything | Built | Required |
 | 2 | Public HTTPS endpoint | Partners, console, apps | Built | Required |
-| 3 | Terminal mTLS listener and terminal CA (AWS KMS key) | Card sales from terminals and, in production, phones | Built (platform); the apps' CSR and mutual-TLS client to build | Required for card sales |
+| 3 | Terminal mTLS listener and terminal CA (AWS KMS key) | Card sales from terminals and, in production, phones | Built (platform and apps) | Required for card sales |
 | 4 | Card scheme host (sponsor acquirer, then Visa, Mastercard) | Card authorizations | Built transport; dialect to transcribe | Required |
 | 5 | Sponsor's settlement report and chargeback files | Card reconciliation, disputes | Manual (CSV import) | Required |
 | 6 | Pix PSP (API Pix) and its webhook | Pix charges, refunds, daily reconciliation | Built | Required |
@@ -76,7 +76,7 @@ The startup check refuses to run outside the sandbox without an https `PUBLIC_AP
 - **The platform's terminal CA.** Create an AWS KMS key (`ECC_NIST_P256`, `SIGN_VERIFY`) and a CA certificate for it, then set `TERMINAL_CA_CERT` and `TERMINAL_CA_KMS_KEY_ID` (with `AWS_REGION`). Put the CA certificate in `TERMINAL_TLS_CA`; the platform refuses to start otherwise. Terminals then send a CSR: a smart POS through its merchant's `POST /v1/terminals`, a phone through `POST /v1/terminals/{id}/certificate` with its session. Renewal (30-day certificates) goes through the same route over the terminal's own connection. Grant the platform's role `kms:GetPublicKey` and `kms:Sign` on the key only; every certificate it signs is in CloudTrail.
 - **An external terminal PKI.** Register each certificate's SHA-256 in `certificate_sha256`.
 
-What remains is the apps' side. Generate the terminal key in the Android Keystore with the terminal's attestation challenge, or in the Secure Enclave on iPhone. Send its CSR. Then use the certificate for authorizations on the terminal host. Until then, phones sell cards only in the sandbox.
+Set `PUBLIC_TERMINAL_URL` to the listener's `https://` address as phones reach it, with a server certificate phones trust. The apps are built for it: each generates its terminal key (Android Keystore with the terminal's attestation challenge, or the Secure Enclave), sends its CSR with its session, sells cards over mutual TLS at the `terminal_url` the response names, and renews there. Without `PUBLIC_TERMINAL_URL` phones sell cards only in the sandbox.
 
 **23. Prometheus.** Set `METRICS_ADDR` on the internal network only. The alerts to configure are in [operations-runbook.md §3](operations-runbook.md#3-alerts).
 
@@ -376,7 +376,7 @@ The code to write, smallest first. Contracts and certifications run alongside ([
 4. **The card readers:**
    - the MPoC SDK adapter on Android (#15);
    - Tap to Pay or a BLE reader on iPhone (#16);
-   - the apps' terminal key, CSR and mutual-TLS client (#3). The platform side is built: the terminal CA, issuance and renewal.
+   - ~~the apps' terminal key, CSR and mutual-TLS client~~ (#3): built. What remains is the terminal host's public address (`PUBLIC_TERMINAL_URL`) with a certificate phones trust.
 5. **The sponsor's dialect file** (#4) and the converter for its report and chargeback files (#5).
 6. ~~Operator SSO in front of the commands~~ (#24): built. What remains is a back-office UI. ~~The KYB registry check~~ (#25): built. What remains is a provider for individuals' identity, liveness and PEP.
 7. **Later:** OpenTimestamps (#20). These are built: ~~Play Integrity~~ (#14; linking the app to its Cloud project in the Play Console remains), ~~the partner token service~~ (#22), ~~RFC 3161 time stamps~~ (#20), and ~~the WORM audit copies~~ (#33).

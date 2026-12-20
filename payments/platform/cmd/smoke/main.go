@@ -204,6 +204,7 @@ func main() {
 		// The terminal host and the terminal CA that signs terminals' CSRs.
 		"TERMINAL_ADDR=" + terminalAddr, "TERMINAL_TLS_CERT=" + p("platform-server.pem"), "TERMINAL_TLS_KEY=" + p("platform-server.key"),
 		"TERMINAL_TLS_CA=" + p("terminal-ca.pem"), "TERMINAL_CA_CERT=" + p("terminal-ca.pem"), "TERMINAL_CA_KEY=" + p("terminal-ca.key"),
+		"PUBLIC_TERMINAL_URL=https://" + terminalAddr,
 	}
 	procs = append(procs, start(env, "platform", "serve"))
 	waitTCP(apiAddr)
@@ -237,8 +238,11 @@ func main() {
 	m := call("POST", "/v1/merchants", map[string]any{"legal": map[string]any{"document": map[string]any{"type": "cnpj", "number": "12345678000195"},
 		"legal_name": "Cafe Aurora Ltda", "trade_name": "Café Aurora", "mcc": "5812", "city": "São Paulo"}, "scheme_mid": "000000004127731"}, 201)
 	if *serve != "" {
+		// The terminal host's server certificate is signed by the sandbox's own CA (tls_ca_pem):
+		// the apps' tests trust it to send card sales over mutual TLS.
+		caPEM, _ := os.ReadFile(p("ca.pem"))
 		info, _ := json.MarshalIndent(map[string]any{"api_url": api, "api_key": key, "tenant": tenant, "merchant_id": m["id"], "account_id": m["account_id"],
-			"dev_card_key": devKey, "metrics_url": "http://" + metricsAddr + "/metrics"}, "", "  ")
+			"dev_card_key": devKey, "metrics_url": "http://" + metricsAddr + "/metrics", "terminal_url": "https://" + terminalAddr, "tls_ca_pem": string(caPEM)}, "", "  ")
 		if err := os.WriteFile(*serve, info, 0o600); err != nil {
 			fail("write %s: %v", *serve, err)
 		}

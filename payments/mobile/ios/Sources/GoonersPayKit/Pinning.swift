@@ -35,19 +35,4 @@ public struct CertificatePins: Sendable, Equatable {
             return nil
         }
     }
-
-    /// One DER element: tag, length, value.
-    private static func der(_ tag: UInt8, _ value: Data) -> Data {
-        var out = Data([tag])
-        let n = value.count
-        if n < 0x80 {
-            out.append(UInt8(n))
-        } else {
-            var len = withUnsafeBytes(of: UInt32(n).bigEndian, Array.init).drop { $0 == 0 }
-            if len.isEmpty { len = [0] }
-            out.append(0x80 | UInt8(len.count))
-            out.append(contentsOf: len)
-        }
-        return out + value
-    }
 }

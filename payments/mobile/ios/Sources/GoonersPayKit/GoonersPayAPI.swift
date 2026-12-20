@@ -92,15 +92,16 @@ public final class GoonersPayAPI: Sendable {
         return d
     }()
 
-    func send<T: Decodable>(_ method: String, _ path: String, body: Data?, headers: [String: String]) async throws -> T {
-        guard let url = URL(string: baseURL + path) else { throw URLError(.badURL) }
+    /// Sends a request to the platform or, with `link`, to the terminal host.
+    func send<T: Decodable>(_ method: String, _ path: String, body: Data?, headers: [String: String], via link: TerminalLink? = nil) async throws -> T {
+        guard let url = URL(string: (link?.url ?? baseURL) + path) else { throw URLError(.badURL) }
         var req = URLRequest(url: url)
         req.httpMethod = method
         req.httpBody = body
         if body != nil { req.setValue("application/json", forHTTPHeaderField: "Content-Type") }
         if method == "POST" { req.setValue(UUID().uuidString.lowercased(), forHTTPHeaderField: "Idempotency-Key") }
         for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
-        let (data, response) = try await session.data(for: req)
+        let (data, response) = if let link { try await link.transport(req) } else { try await session.data(for: req) }
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         guard (200..<300).contains(http.statusCode) else {
             throw APIError(status: http.statusCode, problem: try? Self.decoder.decode(Problem.self, from: data))
@@ -125,12 +126,20 @@ public final class GoonersPayAPI: Sendable {
         return try await send("POST", "/v1/auth/nostr", body: body, headers: ["Authorization": NIP98.header(event)])
     }
 
+    /// Renews a terminal's certificate over its mutual-TLS link (docs/02 §8). The certificate it
+    /// holds keeps working until it first presents the new one.
+    public func renewTerminal(_ link: TerminalLink, terminalID: String, _ req: CertificateRequest) async throws -> Terminal {
+        try await send("POST", "/v1/terminals/\(terminalID)/certificate", body: Self.encoder.encode(req), headers: [:], via: link)
+    }
+
     /// A logged-in device. The device key is asked for only to sign a login and wiped right
     /// after, so between logins it stays wrapped behind the user's biometrics (docs/05 §3.6).
     /// `onKey` runs while the device key is unwrapped for a login: it signs pending journal entries.
+    /// `terminal` gives the terminal host once the terminal holds its certificate: card sales go there.
     public func authed(deviceKey: @escaping @Sendable () async throws -> NostrKeys, dpop: P256Signer, session: Session,
-                       onKey: @escaping @Sendable (NostrKeys) -> Void = { _ in }) -> Authed {
-        Authed(api: self, deviceKey: deviceKey, dpop: dpop, session: session, now: clock, onKey: onKey)
+                       onKey: @escaping @Sendable (NostrKeys) -> Void = { _ in },
+                       terminal: @escaping @Sendable () -> TerminalLink? = { nil }) -> Authed {
+        Authed(api: self, deviceKey: deviceKey, dpop: dpop, session: session, now: clock, onKey: onKey, terminal: terminal)
     }
 
     /// A device session that logs in again when it expires or is refused.
@@ -140,15 +149,18 @@ public final class GoonersPayAPI: Sendable {
         private let dpop: P256Signer
         private let now: @Sendable () -> Int64
         private let onKey: @Sendable (NostrKeys) -> Void
+        private let terminal: @Sendable () -> TerminalLink?
         public private(set) var session: Session
         private var expiresAt: Int64
         private var renewing: Task<Session, Error>?
         private var assertionSigner: (@Sendable (Data) async throws -> Data)?
 
         init(api: GoonersPayAPI, deviceKey: @escaping @Sendable () async throws -> NostrKeys, dpop: P256Signer, session: Session,
-             now: @escaping @Sendable () -> Int64, onKey: @escaping @Sendable (NostrKeys) -> Void) {
+             now: @escaping @Sendable () -> Int64, onKey: @escaping @Sendable (NostrKeys) -> Void,
+             terminal: @escaping @Sendable () -> TerminalLink? = { nil }) {
             self.api = api
             self.onKey = onKey
+            self.terminal = terminal
             self.deviceKey = deviceKey
             self.dpop = dpop
             self.session = session
@@ -246,7 +258,18 @@ public final class GoonersPayAPI: Sendable {
             if let sign = assertionSigner {
                 headers["App-Attest-Assertion"] = try await sign(sha256(body)).base64EncodedString()
             }
+            // With its certificate the terminal speaks for itself: no session on the terminal host.
+            if let link = terminal() {
+                return try await api.send("POST", "/v1/terminal/authorizations", body: body, headers: headers, via: link)
+            }
             return try await call("POST", "/v1/terminal/authorizations", body: body, headers: headers)
+        }
+
+        /// The first certificate of this device's terminal (docs/02 §8), asked with the session.
+        /// Later ones are renewals over mutual TLS (GoonersPayAPI.renewTerminal).
+        public func certifyTerminal(_ req: CertificateRequest) async throws -> Terminal {
+            guard let id = session.terminalId else { throw TerminalCertificate.Failure.noTerminal }
+            return try await call("POST", "/v1/terminals/\(id)/certificate", body: encode(req))
         }
 
         public func balance() async throws -> Balance { try await call("GET", "/v1/accounts/\(session.accountId)/balance") }

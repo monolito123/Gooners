@@ -49,7 +49,9 @@ type Config struct {
 	QuoteTTL        time.Duration
 	RelayURL        string
 	NIP05Domain     string
-	Now             func() time.Time
+	// TerminalURL is the terminal listener's address (https), sent with each certificate.
+	TerminalURL string
+	Now         func() time.Time
 	// MaxPaymentAmount caps one payment intent (centavos), limiting what a stolen credential
 	// can charge or move in one request. Default R$ 1.000.000,00; never above MaxAmount.
 	MaxPaymentAmount int64
@@ -387,6 +389,8 @@ type Terminal struct {
 	CertificateSHA256    string     `json:"certificate_sha256,omitempty"`
 	CertificateExpiresAt *time.Time `json:"certificate_expires_at,omitempty"`
 	KeySecurityLevel     string     `json:"key_security_level,omitempty"`
+	// URL is where the terminal sends its card sales over mutual TLS with that certificate.
+	URL string `json:"terminal_url,omitempty"`
 }
 
 // RegisterTerminal creates a terminal ID (DE 41) bound to a certificate the terminal PKI
