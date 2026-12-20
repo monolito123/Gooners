@@ -94,6 +94,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val screen: StateFlow<Screen> = _screen.asStateFlow()
     private val _tab = MutableStateFlow(Tab.CHARGE)
     val tab: StateFlow<Tab> = _tab.asStateFlow()
+    private val _sunlightAuto = MutableStateFlow(settings.sunlightAuto)
+    /** The sunlight theme follows the light sensor (docs/06 §3). */
+    val sunlightAuto: StateFlow<Boolean> = _sunlightAuto.asStateFlow()
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
     private val _message = MutableStateFlow<String?>(null)
@@ -415,6 +418,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setApprovalTone(on: Boolean) {
         settings.approvalTone = on
+    }
+
+    fun setSunlightAuto(on: Boolean) {
+        settings.sunlightAuto = on
+        _sunlightAuto.value = on
     }
 
     fun setAcceptsCrypto(on: Boolean) {

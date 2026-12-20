@@ -9,6 +9,7 @@ struct GoonersPayApp: App {
         WindowGroup {
             RootView()
                 .environment(model)
+                .modifier(SunlightTheme())
                 // Amounts, QR codes and the root key backup stay out of the app switcher.
                 .overlay {
                     if phase != .active {

@@ -92,5 +92,20 @@ class Settings(context: Context) {
         }
     }
 
-    fun clear() = prefs.edit { clear() }
+    /**
+     * The sunlight theme follows the light sensor: the merchant accepted it once, or turned it
+     * on in Ajustes (docs/06 §3). A choice about this phone's screen, so unpairing keeps it.
+     */
+    var sunlightAuto: Boolean
+        get() = prefs.getBoolean(SUNLIGHT_AUTO, false)
+        set(v) = prefs.edit { putBoolean(SUNLIGHT_AUTO, v) }
+
+    fun clear() {
+        val sunlight = sunlightAuto
+        prefs.edit { clear(); putBoolean(SUNLIGHT_AUTO, sunlight) }
+    }
+
+    private companion object {
+        const val SUNLIGHT_AUTO = "sunlight_auto"
+    }
 }

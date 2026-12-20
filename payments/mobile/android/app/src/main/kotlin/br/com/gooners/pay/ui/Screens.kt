@@ -10,6 +10,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -23,6 +24,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.SuggestionChip
+import androidx.compose.material3.SuggestionChipDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.runtime.mutableIntStateOf
@@ -72,10 +74,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -119,11 +121,16 @@ import br.com.gooners.pay.core.statements.Statement
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 
+/** The app; [bright] is the light sensor's verdict, for the sunlight offer (docs/06 §3). */
 @Composable
-fun AppRoot(vm: MainViewModel) {
+fun AppRoot(vm: MainViewModel, bright: Boolean = false) {
     val screen by vm.screen.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
+    val sunlightAuto by vm.sunlightAuto.collectAsStateWithLifecycle()
+    // "Agora não" holds until the light drops; the next bright spell offers again.
+    var offerDismissed by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(bright) { if (!bright) offerDismissed = false }
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(message) {
         message?.let {
@@ -134,6 +141,9 @@ fun AppRoot(vm: MainViewModel) {
     Scaffold(snackbarHost = { SnackbarHost(snackbar) }) { pad ->
         Column(Modifier.fillMaxSize().padding(pad)) {
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth()) else Spacer(Modifier.height(4.dp))
+            if (screen == Screen.Home && bright && !sunlightAuto && !offerDismissed) {
+                SunlightOffer(accept = { vm.setSunlightAuto(true) }, dismiss = { offerDismissed = true })
+            }
             when (val s = screen) {
                 Screen.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                 Screen.Setup -> SetupScreen(vm, busy)
@@ -141,6 +151,24 @@ fun AppRoot(vm: MainViewModel) {
                 is Screen.AwaitingApproval -> AwaitingApprovalScreen(s, busy, vm::checkApproval, vm::unpair)
                 Screen.Home -> HomeScreen(vm)
             }
+        }
+    }
+}
+
+/**
+ * Offered when the light sensor reads bright sun; once accepted the theme follows the light by
+ * itself. Drawn in the theme's own text colour as background, the strongest contrast it has.
+ */
+@Composable
+private fun SunlightOffer(accept: () -> Unit, dismiss: () -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().background(semantic.textPrimary).padding(horizontal = 16.dp, vertical = 8.dp)
+            .semantics { liveRegion = LiveRegionMode.Polite },
+    ) {
+        Text("Sol forte? O tema para sol deixa a tela branca, com letras pretas e maiores.", color = semantic.canvas)
+        Row(Modifier.align(Alignment.End), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(dismiss, colors = ButtonDefaults.textButtonColors(contentColor = semantic.canvas)) { Text("Agora não") }
+            Button(accept, colors = ButtonDefaults.buttonColors(containerColor = semantic.canvas, contentColor = semantic.textPrimary)) { Text("Usar sempre") }
         }
     }
 }
@@ -161,7 +189,17 @@ private fun Hint(text: String) = Text(text, style = MaterialTheme.typography.bod
 
 @Composable
 private fun PrimaryButton(text: String, enabled: Boolean = true, onClick: () -> Unit) =
-    Button(onClick, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = Tokens.TouchMin)) { Text(text) }
+    Button(onClick, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = Tokens.TouchMin), colors = filledColors(),
+        elevation = filledElevation(), border = controlBorder) { Text(text) }
+
+/** A filled button's colours: in sunlight, mint with a black label (docs/06 §3). */
+@Composable
+private fun filledColors() =
+    if (LocalSunlight.current) ButtonDefaults.buttonColors(containerColor = semantic.actionFill, contentColor = semantic.onAction) else ButtonDefaults.buttonColors()
+
+/** No shadow under a pressed button in sunlight. */
+@Composable
+private fun filledElevation() = if (LocalSunlight.current) null else ButtonDefaults.buttonElevation()
 
 // ---- pairing ----
 
@@ -208,7 +246,7 @@ private fun AwaitingApprovalScreen(s: Screen.AwaitingApproval, busy: Boolean, ch
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { QrCode(s.npub, "Código deste aparelho") }
     Text(s.npub, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
     PrimaryButton("Continuar", enabled = !busy, onClick = check)
-    TextButton(cancel, Modifier.fillMaxWidth()) { Text("Cancelar pareamento") }
+    TextButton(cancel, Modifier.fillMaxWidth(), border = controlBorder) { Text("Cancelar pareamento") }
 }
 
 // ---- home ----
@@ -235,7 +273,7 @@ private fun HomeScreen(vm: MainViewModel) {
             tabs.forEach { t ->
                 NavigationBarItem(t == tab, { vm.select(t) }, icon = { Icon(TabIcons.getValue(t), contentDescription = null) }, label = { Text(t.label) },
                     colors = NavigationBarItemDefaults.colors(selectedIconColor = semantic.textPrimary, selectedTextColor = semantic.textPrimary,
-                        indicatorColor = semantic.surfaceRaised, unselectedIconColor = semantic.textSecondary, unselectedTextColor = semantic.textSecondary))
+                        indicatorColor = if (LocalSunlight.current) semantic.actionFill else semantic.surfaceRaised, unselectedIconColor = semantic.textSecondary, unselectedTextColor = semantic.textSecondary))
             }
         }
     }
@@ -258,7 +296,7 @@ private fun Amount(m: Money, modifier: Modifier = Modifier, scale: Float = 1f) =
 
 @Composable
 private fun SecondaryButton(text: String, enabled: Boolean = true, onClick: () -> Unit) =
-    OutlinedButton(onClick, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = Tokens.CtaHeight)) { Text(text) }
+    OutlinedButton(onClick, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = Tokens.CtaHeight), border = outlinedBorder(enabled)) { Text(text) }
 
 @Composable
 private fun ChargeTab(vm: MainViewModel) {
@@ -290,7 +328,7 @@ private fun ChargeTab(vm: MainViewModel) {
                     }
                     if (i == 0) PrimaryButton(label) { co.choose(m, parcelas) } else SecondaryButton(label) { co.choose(m, parcelas) }
                 }
-                TextButton(co::back, Modifier.fillMaxWidth()) { Text("Voltar") }
+                TextButton(co::back, Modifier.fillMaxWidth(), border = controlBorder) { Text("Voltar") }
             }
             is CheckoutState.WaitingForCard -> {
                 Amount(s.amount)
@@ -299,7 +337,7 @@ private fun ChargeTab(vm: MainViewModel) {
                 Text("Aproxime o cartão", style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                 Hint(s.readerName)
                 Spacer(Modifier.weight(1f))
-                TextButton(co::back, Modifier.fillMaxWidth()) { Text("Cancelar") }
+                TextButton(co::back, Modifier.fillMaxWidth(), border = controlBorder) { Text("Cancelar") }
             }
             is CheckoutState.Authorizing -> {
                 LaunchedEffect(Unit) { vm.feedback.cardDetected(view) }
@@ -312,7 +350,7 @@ private fun ChargeTab(vm: MainViewModel) {
                 Text("Aguardando o pagamento. A tela muda sozinha quando cair.", textAlign = TextAlign.Center,
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                 Spacer(Modifier.weight(1f))
-                TextButton(co::back, Modifier.fillMaxWidth()) { Text("Cancelar") }
+                TextButton(co::back, Modifier.fillMaxWidth(), border = controlBorder) { Text("Cancelar") }
             }
             is CheckoutState.CryptoQr -> {
                 Amount(s.amount)
@@ -326,7 +364,7 @@ private fun ChargeTab(vm: MainViewModel) {
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                 Spacer(Modifier.weight(1f))
                 if (BuildConfig.DEBUG) SecondaryButton("Simular pagamento (sandbox)") { vm.simulateCrypto(s.intentId) }
-                TextButton(co::back, Modifier.fillMaxWidth()) { Text("Cancelar") }
+                TextButton(co::back, Modifier.fillMaxWidth(), border = controlBorder) { Text("Cancelar") }
             }
             is CheckoutState.Approved -> ApprovedView(s, co, vm.feedback)
             is CheckoutState.Undoing -> Waiting(s.amount, "Cancelando a venda…", null)
@@ -338,7 +376,7 @@ private fun ChargeTab(vm: MainViewModel) {
                 Text(s.message, textAlign = TextAlign.Center)
                 Spacer(Modifier.weight(1f))
                 if (!s.done && s.sale != null) PrimaryButton("Tentar de novo", onClick = co::cancelSale)
-                if (s.done) PrimaryButton("Nova venda", onClick = co::nextSale) else TextButton(co::nextSale, Modifier.fillMaxWidth()) { Text("Voltar ao teclado") }
+                if (s.done) PrimaryButton("Nova venda", onClick = co::nextSale) else TextButton(co::nextSale, Modifier.fillMaxWidth(), border = controlBorder) { Text("Voltar ao teclado") }
             }
             is CheckoutState.Declined -> DeclinedView(s, co, vm.feedback)
             is CheckoutState.Reviewing -> {
@@ -358,10 +396,12 @@ private fun ChargeTab(vm: MainViewModel) {
 @Composable
 private fun ChargeButton(enabled: Boolean, repeat: PayMethod?, onClick: () -> Unit, onLongClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
+    val sunlight = LocalSunlight.current
     Surface(
-        color = if (enabled) colors.primary else colors.surfaceVariant,
-        contentColor = if (enabled) colors.onPrimary else colors.onSurfaceVariant,
+        color = if (!enabled) colors.surfaceVariant else if (sunlight) semantic.actionFill else colors.primary,
+        contentColor = if (!enabled) colors.onSurfaceVariant else if (sunlight) semantic.onAction else colors.onPrimary,
         shape = MaterialTheme.shapes.extraLarge,
+        border = controlBorder,
         modifier = Modifier.fillMaxWidth().heightIn(min = Tokens.CtaHeight).combinedClickable(
             enabled = enabled, role = Role.Button, onClickLabel = "Escolher a forma de pagamento",
             onLongClickLabel = repeat?.let { "Cobrar direto no ${it.label}" }, onLongClick = repeat?.let { { onLongClick() } }, onClick = onClick,
@@ -377,7 +417,10 @@ private fun ChargeButton(enabled: Boolean, repeat: PayMethod?, onClick: () -> Un
 /** The amounts a counter types most, one tap each. */
 @Composable
 private fun QuickAmounts(set: (Money) -> Unit) = Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-    listOf(1_000L, 2_000L, 5_000L, 10_000L).forEach { c -> SuggestionChip({ set(Money(c)) }, label = { Text(Money(c).format().removeSuffix(",00")) }) }
+    listOf(1_000L, 2_000L, 5_000L, 10_000L).forEach { c ->
+        SuggestionChip({ set(Money(c)) }, label = { Text(Money(c).format().removeSuffix(",00")) },
+            border = controlBorder ?: SuggestionChipDefaults.suggestionChipBorder(enabled = true))
+    }
 }
 
 /** Parcelas: 1× unless the cashier taps another, and only for credit (docs/06 §5). */
@@ -387,7 +430,7 @@ private fun InstallmentPicker(amount: Money, selected: Int, onSelect: (Int) -> U
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         listOf(1, 2, 3, 4, 6, 10, 12).forEach { n ->
             val each = Money(amount.centavos / n)
-            FilterChip(selected == n, { onSelect(n) }, label = { Text(if (n == 1) "À vista" else "${n}× ${each.format()}") })
+            ChoiceChip(selected == n, { onSelect(n) }, label = { Text(if (n == 1) "À vista" else "${n}× ${each.format()}") })
         }
     }
 }
@@ -395,7 +438,7 @@ private fun InstallmentPicker(amount: Money, selected: Int, onSelect: (Int) -> U
 /** Where to tap the card, pulsing unless the system asks for less motion. */
 @Composable
 private fun TapTarget(reduceMotion: Boolean) {
-    val pulse = rememberInfiniteTransition(label = "tap").animateFloat(1f, 1.12f, infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "pulse")
+    val pulse = rememberInfiniteTransition(label = "tap").animateFloat(1f, 1.12f, infiniteRepeatable(tween(motion(900)), RepeatMode.Reverse), label = "pulse")
     val color = MaterialTheme.colorScheme.primary
     Box(
         Modifier.size(140.dp).graphicsLayer { val k = if (reduceMotion) 1f else pulse.value; scaleX = k; scaleY = k }
@@ -411,12 +454,15 @@ private fun ColumnScope.ApprovedView(s: CheckoutState.Approved, co: CheckoutCont
     val reduce = remember { feedback.reduceMotion() }
     val draw = remember(s.intentId) { Animatable(if (reduce) 1f else 0f) }
     val bounce = remember(s.intentId) { Animatable(1f) }
+    val drawMillis = motion(400)
+    val upMillis = motion(120)
+    val downMillis = motion(160)
     LaunchedEffect(s.intentId) {
         feedback.approved(view)
         if (!reduce) {
-            draw.animateTo(1f, tween(400))
-            bounce.animateTo(1.04f, tween(120))
-            bounce.animateTo(1f, tween(160))
+            draw.animateTo(1f, tween(drawMillis))
+            bounce.animateTo(1.04f, tween(upMillis))
+            bounce.animateTo(1f, tween(downMillis))
         }
     }
     CheckMark(draw.value)
@@ -437,7 +483,7 @@ private fun ColumnScope.ApprovedView(s: CheckoutState.Approved, co: CheckoutCont
     Spacer(Modifier.weight(1f))
     s.returnsInMillis?.let { ReturnBar(s.intentId, it) }
     PrimaryButton("Nova venda", onClick = co::nextSale)
-    TextButton(co::cancelSale, Modifier.fillMaxWidth().heightIn(min = Tokens.TouchMin)) { Text("Cancelar venda", color = MaterialTheme.colorScheme.error) }
+    TextButton(co::cancelSale, Modifier.fillMaxWidth().heightIn(min = Tokens.TouchMin), border = controlBorder) { Text("Cancelar venda", color = MaterialTheme.colorScheme.error) }
 }
 
 @Composable
@@ -471,9 +517,10 @@ private fun ReturnBar(key: String, millis: Long) {
 private fun ColumnScope.DeclinedView(s: CheckoutState.Declined, co: CheckoutController, feedback: Feedback) {
     val view = LocalView.current
     val shake = remember(s) { Animatable(0f) }
+    val shakeMillis = motion(50)
     LaunchedEffect(s) {
         feedback.declined(view)
-        if (!feedback.reduceMotion()) listOf(2f, -2f, 2f, 0f).forEach { shake.animateTo(it, tween(50)) }
+        if (!feedback.reduceMotion()) listOf(2f, -2f, 2f, 0f).forEach { shake.animateTo(it, tween(shakeMillis)) }
     }
     Text("Não aprovado", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.error,
         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive })
@@ -481,7 +528,7 @@ private fun ColumnScope.DeclinedView(s: CheckoutState.Declined, co: CheckoutCont
     Text(s.message, textAlign = TextAlign.Center)
     Spacer(Modifier.weight(1f))
     PrimaryButton("Tentar de novo", onClick = co::back)
-    TextButton(co::nextSale, Modifier.fillMaxWidth()) { Text("Nova venda") }
+    TextButton(co::nextSale, Modifier.fillMaxWidth(), border = controlBorder) { Text("Nova venda") }
 }
 
 @Composable
@@ -523,7 +570,7 @@ private fun TestCardPicker(reader: SandboxCardReader) {
     var card by remember { mutableStateOf(reader.card) }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         SandboxCardReader.TestCard.entries.forEach { c ->
-            FilterChip(card == c, { reader.card = c; card = c }, label = { Text(c.label) })
+            ChoiceChip(card == c, { reader.card = c; card = c }, label = { Text(c.label) })
         }
     }
 }
@@ -545,6 +592,7 @@ private fun Keypad(onDigit: (Int) -> Unit, onBackspace: () -> Unit) {
                         },
                         modifier = Modifier.size(width = 96.dp, height = Tokens.KeypadKey)
                             .semantics { contentDescription = if (k == "⌫") "Apagar" else k },
+                        border = outlinedBorder(),
                     ) { Text(k, fontSize = 26.sp) }
                 }
             }
@@ -608,7 +656,7 @@ private fun MoneyTab(vm: MainViewModel) {
                     if (b.reserved > 0) Hint("Reserva de garantia: ${Money(b.reserved).format()}")
                 }
             }
-            TextButton(vm::refreshMoney) { Text("Atualizar") }
+            TextButton(vm::refreshMoney, border = controlBorder) { Text("Atualizar") }
         }
         item {
             SectionTitle("Extratos diários")
@@ -655,7 +703,7 @@ private fun PayoutCard(vm: MainViewModel, m: MoneyState, busy: Boolean, close: (
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.fillMaxWidth())
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("cpf" to "CPF", "cnpj" to "CNPJ", "email" to "E-mail", "phone" to "Telefone", "evp" to "Aleatória").forEach { (v, l) ->
-                        FilterChip(keyType == v, { keyType = v }, label = { Text(l) })
+                        ChoiceChip(keyType == v, { keyType = v }, label = { Text(l) })
                     }
                 }
                 OutlinedTextField(key, { key = it }, label = { Text("Chave Pix") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -663,7 +711,7 @@ private fun PayoutCard(vm: MainViewModel, m: MoneyState, busy: Boolean, close: (
                 PrimaryButton("Ver tarifa e valor final", enabled = !busy && parsed != null && parsed.centavos > 0 && key.isNotBlank()) {
                     vm.quotePayout(parsed!!, keyType, key)
                 }
-                TextButton(close, Modifier.fillMaxWidth()) { Text("Fechar") }
+                TextButton(close, Modifier.fillMaxWidth(), border = controlBorder) { Text("Fechar") }
             } else {
                 Text("Saque de ${Money(q.amount).format()}")
                 Text("Tarifa: ${Money(q.feeTotal).format()}")
@@ -671,7 +719,7 @@ private fun PayoutCard(vm: MainViewModel, m: MoneyState, busy: Boolean, close: (
                 Hint("Para ${m.destination?.key.orEmpty()}.")
                 Countdown(q.expiresAt)
                 PrimaryButton("Confirmar saque", enabled = !busy, onClick = vm::confirmPayout)
-                TextButton(vm::cancelQuote, Modifier.fillMaxWidth()) { Text("Desistir") }
+                TextButton(vm::cancelQuote, Modifier.fillMaxWidth(), border = controlBorder) { Text("Desistir") }
             }
             m.lastPayout?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
         }
@@ -726,7 +774,7 @@ private fun AssetsTab(vm: MainViewModel) {
                         Text("${units(acc.amount)} ${acc.currency}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     }
                     // Progressive disclosure: the bank details one tap down.
-                    TextButton({ open = !open }) { Text(if (open) "Ocultar dados para receber" else "Dados para receber do exterior") }
+                    TextButton({ open = !open }, border = controlBorder) { Text(if (open) "Ocultar dados para receber" else "Dados para receber do exterior") }
                     if (open) {
                         val r = acc.receive
                         listOfNotNull("Titular" to r.holder, "Banco" to r.bank, r.iban?.let { "IBAN" to it }, r.bic?.let { "BIC/SWIFT" to it },
@@ -762,7 +810,7 @@ private fun AssetsTab(vm: MainViewModel) {
             Hint("${if (o.side == "buy") "Compra" else "Venda"} de ${o.quantity} ${o.ticker}: liquida ${Wording.day(o.settlesOn, today)}")
         }
         item {
-            TextButton(vm::refreshAssets) { Text("Atualizar") }
+            TextButton(vm::refreshAssets, border = controlBorder) { Text("Atualizar") }
             Spacer(Modifier.height(16.dp))
         }
     }
@@ -780,11 +828,11 @@ private fun ConvertCard(vm: MainViewModel, a: AssetsState, busy: Boolean) {
             val q = a.quote
             if (q == null) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(side == "buy", { side = "buy" }, label = { Text("Comprar com reais") })
-                    FilterChip(side == "sell", { side = "sell" }, label = { Text("Vender por reais") })
+                    ChoiceChip(side == "buy", { side = "buy" }, label = { Text("Comprar com reais") })
+                    ChoiceChip(side == "sell", { side = "sell" }, label = { Text("Vender por reais") })
                 }
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("USDT", "USDC", "BTC", "ETH", "USD", "EUR", "GBP").forEach { x -> FilterChip(asset == x, { asset = x }, label = { Text(x) }) }
+                    listOf("USDT", "USDC", "BTC", "ETH", "USD", "EUR", "GBP").forEach { x -> ChoiceChip(asset == x, { asset = x }, label = { Text(x) }) }
                 }
                 OutlinedTextField(amount, { amount = it }, singleLine = true, modifier = Modifier.fillMaxWidth(),
                     label = { Text(if (side == "buy") "Quanto em reais (ex.: 150,00)" else "Quanto em $asset") },
@@ -799,7 +847,7 @@ private fun ConvertCard(vm: MainViewModel, a: AssetsState, busy: Boolean) {
                 Text((if (q.side == "buy") "Sai da conta: " else "Entra na conta: ") + Money(q.total).format(), fontWeight = FontWeight.Bold)
                 Countdown(q.expiresAt)
                 PrimaryButton("Confirmar", enabled = !busy, onClick = vm::confirmConversion)
-                TextButton(vm::cancelConversion, Modifier.fillMaxWidth()) { Text("Desistir") }
+                TextButton(vm::cancelConversion, Modifier.fillMaxWidth(), border = controlBorder) { Text("Desistir") }
             }
             a.done?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
         }
@@ -812,7 +860,7 @@ private fun StatementDialog(s: Statement, onClose: () -> Unit) {
     val c = s.check
     AlertDialog(
         onDismissRequest = onClose,
-        confirmButton = { TextButton(onClose) { Text("Fechar") } },
+        confirmButton = { TextButton(onClose, border = controlBorder) { Text("Fechar") } },
         title = { Text("Extrato de ${s.date}") },
         text = {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -867,25 +915,25 @@ private fun DevicesTab(vm: MainViewModel) {
                         Text(d.label + if (dn == own) " (este aparelho)" else "")
                         Hint("${d.platform} · ${dn.take(16)}…")
                     }
-                    if (dn != own) TextButton({ vm.removeDevice(d.pubkeyHex) }, enabled = !busy) { Text("Remover") }
+                    if (dn != own) TextButton({ vm.removeDevice(d.pubkeyHex) }, enabled = !busy, border = controlBorder) { Text("Remover") }
                 }
             }
         }
         HorizontalDivider()
         Text("Adicionar aparelho", style = MaterialTheme.typography.titleMedium)
         Hint("No novo aparelho, use um código de pareamento. Ele mostra um código npub: leia-o com a câmera ou cole-o aqui.")
-        OutlinedButton(vm::newEnrollmentCode, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Gerar código de pareamento") }
+        OutlinedButton(vm::newEnrollmentCode, enabled = !busy, modifier = Modifier.fillMaxWidth(), border = outlinedBorder(!busy)) { Text("Gerar código de pareamento") }
         val scan = rememberLauncherForActivityResult(ScanContract()) { result ->
             result.contents?.trim()?.takeIf { it.startsWith("npub1") }?.let { npub = it }
         }
         OutlinedButton({
             scan.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE).setPrompt("Leia o código do novo aparelho")
                 .setBeepEnabled(false).setOrientationLocked(false))
-        }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Ler o código do novo aparelho") }
+        }, enabled = !busy, modifier = Modifier.fillMaxWidth(), border = outlinedBorder(!busy)) { Text("Ler o código do novo aparelho") }
         OutlinedTextField(npub, { npub = it }, label = { Text("Código do aparelho (npub…)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(label, { label = it }, label = { Text("Nome (ex.: Caixa 2)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("android" to "Android", "ios" to "iPhone").forEach { (v, l) -> FilterChip(platform == v, { platform = v }, label = { Text(l) }) }
+            listOf("android" to "Android", "ios" to "iPhone").forEach { (v, l) -> ChoiceChip(platform == v, { platform = v }, label = { Text(l) }) }
         }
         PrimaryButton("Autorizar aparelho", enabled = !busy && npub.startsWith("npub1")) {
             vm.addDevice(npub, platform, label)
@@ -910,14 +958,19 @@ private fun SettingsTab(vm: MainViewModel) = Page {
     var crypto by remember { mutableStateOf(vm.settings.acceptsCrypto) }
     SwitchRow("Som de aprovação sempre ligado", "Toca mesmo no silencioso: útil num balcão movimentado.", tone) { tone = it; vm.setApprovalTone(it) }
     SwitchRow("Aceitar cripto", "O cliente paga em USDT na rede Tron; você recebe em reais, com tarifa de 1,5%.", crypto) { crypto = it; vm.setAcceptsCrypto(it) }
+    if (hasLightSensor()) {
+        val sunlight by vm.sunlightAuto.collectAsStateWithLifecycle()
+        SwitchRow("Tema para sol forte", "Tela branca, letras pretas e maiores e botões contornados quando o sensor de luz detecta sol forte.",
+            sunlight, vm::setSunlightAuto)
+    }
     HorizontalDivider()
     if (!confirm) {
-        OutlinedButton({ confirm = true }, Modifier.fillMaxWidth()) { Text("Desparear este aparelho") }
+        OutlinedButton({ confirm = true }, Modifier.fillMaxWidth(), border = outlinedBorder()) { Text("Desparear este aparelho") }
     } else {
         Text("As chaves deste aparelho serão apagadas." + if (vm.isOwner) " Sem a chave raiz anotada, você não poderá autorizar novos aparelhos." else "",
             color = MaterialTheme.colorScheme.error)
-        Button(vm::unpair, Modifier.fillMaxWidth()) { Text("Apagar chaves e desparear") }
-        TextButton({ confirm = false }, Modifier.fillMaxWidth()) { Text("Cancelar") }
+        Button(vm::unpair, Modifier.fillMaxWidth(), colors = filledColors(), elevation = filledElevation(), border = controlBorder) { Text("Apagar chaves e desparear") }
+        TextButton({ confirm = false }, Modifier.fillMaxWidth(), border = controlBorder) { Text("Cancelar") }
     }
     Hint("goonersPAY ${BuildConfig.VERSION_NAME}")
 }

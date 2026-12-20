@@ -6,6 +6,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -298,11 +299,26 @@ fun MethodMix(v: Today.SalesView, modifier: Modifier = Modifier) {
     }
 }
 
+/**
+ * One choice among a few. In the sunlight theme it has the black outline of every control, and
+ * the chosen one is filled in mint: the near-white of the other themes would not show on white.
+ */
+@Composable
+fun ChoiceChip(selected: Boolean, onClick: () -> Unit, label: @Composable () -> Unit, modifier: Modifier = Modifier) = FilterChip(
+    selected, onClick, label = label, modifier = modifier,
+    colors = if (LocalSunlight.current) {
+        FilterChipDefaults.filterChipColors(selectedContainerColor = semantic.actionFill, selectedLabelColor = semantic.onAction)
+    } else {
+        FilterChipDefaults.filterChipColors()
+    },
+    border = controlBorder ?: FilterChipDefaults.filterChipBorder(enabled = true, selected = selected),
+)
+
 /** The period the sales card shows: one row of choices above everything it scopes. */
 @Composable
 fun PeriodPicker(selected: Int, onSelect: (Int) -> Unit) = Row(horizontalArrangement = Arrangement.spacedBy(Space.Sm)) {
     listOf(1 to "Hoje", 7 to "7 dias", 30 to "30 dias").forEach { (days, label) ->
-        FilterChip(selected == days, { onSelect(days) }, label = { Text(label) }, modifier = Modifier.heightIn(min = Tokens.TouchMin))
+        ChoiceChip(selected == days, { onSelect(days) }, label = { Text(label) }, modifier = Modifier.heightIn(min = Tokens.TouchMin))
     }
 }
 

@@ -38,20 +38,21 @@ struct HomeView: View {
         @Bindable var model = model
         return TabView(selection: $model.tab) {
             ChargeView()
+                .sunlitBars()
                 .tabItem { Label("Cobrar", systemImage: AppIcon.charge) }
                 .tag(HomeTab.charge)
-            NavigationStack { MoneyView().navigationTitle("Dinheiro") }
+            NavigationStack { MoneyView().navigationTitle("Dinheiro").sunlitBars() }
                 .tabItem { Label("Dinheiro", systemImage: AppIcon.money) }
                 .tag(HomeTab.money)
-            NavigationStack { AssetsView().navigationTitle("Ativos") }
+            NavigationStack { AssetsView().navigationTitle("Ativos").sunlitBars() }
                 .tabItem { Label("Ativos", systemImage: AppIcon.assets) }
                 .tag(HomeTab.assets)
             if model.isOwner {
-                NavigationStack { DevicesView().navigationTitle("Aparelhos") }
+                NavigationStack { DevicesView().navigationTitle("Aparelhos").sunlitBars() }
                     .tabItem { Label("Aparelhos", systemImage: AppIcon.devices) }
                     .tag(HomeTab.devices)
             }
-            NavigationStack { SettingsView().navigationTitle("Ajustes") }
+            NavigationStack { SettingsView().navigationTitle("Ajustes").sunlitBars() }
                 .tabItem { Label("Ajustes", systemImage: AppIcon.settings) }
                 .tag(HomeTab.settings)
         }

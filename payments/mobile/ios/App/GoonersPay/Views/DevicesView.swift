@@ -100,6 +100,13 @@ struct SettingsView: View {
                             .font(.footnote).foregroundStyle(Theme.textSecondary)
                     }
                 }
+                Toggle(isOn: Binding(get: { Appearance.shared.sunlight }, set: { Appearance.shared.set(sunlight: $0) })) {
+                    VStack(alignment: .leading) {
+                        Text("Tema para sol forte")
+                        Text("Tela branca, letras pretas e maiores e botões contornados. Liga e desliga também pelo sol na tela de cobrança.")
+                            .font(.footnote).foregroundStyle(Theme.textSecondary)
+                    }
+                }
             } footer: {
                 Text("Aprovação e recusa têm som e vibração diferentes, para o caixa sentir o resultado sem olhar. Os sons seguem a chave de silêncio.")
             }

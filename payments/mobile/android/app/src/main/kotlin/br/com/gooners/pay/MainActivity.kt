@@ -11,15 +11,18 @@ import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG
 import androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL
 import androidx.biometric.BiometricPrompt
+import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import br.com.gooners.pay.security.ScreenWatch
 import br.com.gooners.pay.security.UnlockReason
 import br.com.gooners.pay.ui.AppRoot
 import br.com.gooners.pay.ui.GoonersPayTheme
+import br.com.gooners.pay.ui.rememberBrightLight
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 
@@ -35,7 +38,12 @@ class MainActivity : FragmentActivity() {
         // Other apps' overlays are not drawn over the checkout (overlay malware, docs/07 §3.3).
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) window.setHideOverlayWindows(true)
         enableEdgeToEdge()
-        setContent { GoonersPayTheme { AppRoot(vm) } }
+        setContent {
+            // The sunlight theme follows the light sensor once the merchant has accepted it (docs/06 §3).
+            val bright by rememberBrightLight()
+            val sunlightAuto by vm.sunlightAuto.collectAsStateWithLifecycle()
+            GoonersPayTheme(sunlight = bright && sunlightAuto) { AppRoot(vm, bright) }
+        }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 vm.unlocker.request.collect { r -> if (r != null && r.second !== prompting) prompt(r.first, r.second) }

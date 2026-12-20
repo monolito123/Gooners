@@ -10,6 +10,7 @@ struct ChargeView: View {
         GeometryReader { geo in
             ScrollView {
                 VStack(spacing: 16) {
+                    SunlightControl()
                     content(co)
                 }
                 .padding()
@@ -38,7 +39,7 @@ struct ChargeView: View {
             Text("Aproxime o cartão").font(.title2)
             Text(readerName).foregroundStyle(Theme.textSecondary)
             Spacer()
-            Button("Cancelar") { co.back() }.frame(minHeight: Theme.touchMin)
+            Button("Cancelar") { co.back() }.quietAction()
         case let .authorizing(amount):
             Waiting(amount: amount, title: "Autorizando…", detail: "Não remova o cartão ainda.")
             CardDetected() // a light tick when the card is read (docs/06 §7)
@@ -48,7 +49,7 @@ struct ChargeView: View {
             QRCodeView(text: brCode, label: "QR Code Pix de \(amount.spoken())")
             ProgressView("Aguardando o pagamento. A tela muda sozinha quando cair.")
             Spacer()
-            Button("Cancelar") { co.back() }.frame(minHeight: Theme.touchMin)
+            Button("Cancelar") { co.back() }.quietAction()
         case let .cryptoQR(amount, c):
             AmountText(amount: amount)
             Text("Peça ao cliente para ler com a carteira dele e enviar exatamente:").foregroundStyle(Theme.textSecondary).multilineTextAlignment(.center)
@@ -61,7 +62,7 @@ struct ChargeView: View {
             ProgressView("Aguardando a transferência. Você recebe em reais.")
             Spacer()
             if model.isSandbox { Button("Simular pagamento (sandbox)") { model.simulateCrypto(c.intentID) }.buttonStyle(.secondary) }
-            Button("Cancelar") { co.back() }.frame(minHeight: Theme.touchMin)
+            Button("Cancelar") { co.back() }.quietAction()
         case let .approved(sale):
             ApprovedView(sale: sale, stay: co.stay, next: co.nextSale, cancel: co.cancelSale)
         case let .undoing(amount):
@@ -73,7 +74,7 @@ struct ChargeView: View {
             Text(message).multilineTextAlignment(.center)
             Spacer()
             if !done, sale != nil { Button("Tentar de novo") { co.cancelSale() }.buttonStyle(.primary) }
-            if done { Button("Nova venda") { co.nextSale() }.buttonStyle(.primary) } else { Button("Voltar ao teclado") { co.nextSale() }.frame(minHeight: Theme.touchMin) }
+            if done { Button("Nova venda") { co.nextSale() }.buttonStyle(.primary) } else { Button("Voltar ao teclado") { co.nextSale() }.quietAction() }
         case let .declined(amount, message):
             DeclinedView(amount: amount, message: message, retry: co.back, next: co.nextSale)
         case let .reviewing(amount, message):
@@ -131,6 +132,7 @@ private struct ChargeButton: View {
                 .frame(maxWidth: .infinity, minHeight: Theme.ctaHeight)
                 .foregroundStyle(Theme.onAction)
                 .background(Theme.action.opacity(enabled ? 1 : 0.4), in: RoundedRectangle(cornerRadius: 14))
+                .sunlitOutline(cornerRadius: 14)
                 .contentShape(Rectangle())
                 .onTapGesture { if enabled { charge() } }
                 .onLongPressGesture(minimumDuration: 0.5) {
@@ -161,7 +163,7 @@ private struct QuickAmounts: View {
         HStack(spacing: 8) {
             ForEach([1_000, 2_000, 5_000, 10_000] as [Int64], id: \.self) { c in
                 Button(Money(c).format().replacingOccurrences(of: ",00", with: "")) { set(Money(c)) }
-                    .buttonStyle(.bordered)
+                    .choice()
                     .frame(minHeight: Theme.touchMin)
             }
         }
@@ -198,8 +200,7 @@ private struct MethodSheet: View {
                     ForEach([1, 2, 3, 4, 6, 10, 12], id: \.self) { n in
                         let label = n == 1 ? "À vista" : "\(n)× \(Money(amount.centavos / Int64(n)).format())"
                         Button(label) { parcelas = n }
-                            .buttonStyle(.bordered)
-                            .tint(parcelas == n ? Theme.actionText : Theme.textSecondary)
+                            .choice(selected: parcelas == n)
                             .accessibilityAddTraits(parcelas == n ? .isSelected : [])
                     }
                 }
@@ -212,13 +213,14 @@ private struct MethodSheet: View {
                 Button(label(m)) { choose(m, parcelas) }.buttonStyle(.secondary)
             }
         }
-        Button("Voltar") { back() }.frame(minHeight: Theme.touchMin)
+        Button("Voltar") { back() }.quietAction()
     }
 }
 
 /// Where to tap the card, pulsing unless the system asks for less motion.
 private struct TapTarget: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.sunlight) private var sunlight
     @State private var pulse = false
 
     var body: some View {
@@ -227,7 +229,7 @@ private struct TapTarget: View {
             .frame(width: 140, height: 140)
             .overlay(Text("Aproxime\naqui").multilineTextAlignment(.center).font(.headline).foregroundStyle(Theme.actionText))
             .scaleEffect(pulse && !reduceMotion ? 1.12 : 1)
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.9).repeatForever(autoreverses: true), value: pulse)
+            .animation(reduceMotion ? nil : .easeInOut(duration: sunlight ? 0.45 : 0.9).repeatForever(autoreverses: true), value: pulse)
             .onAppear { pulse = true }
             .accessibilityLabel("Área do cartão")
     }
@@ -242,6 +244,7 @@ private struct ApprovedView: View {
     let next: @MainActor () -> Void
     let cancel: @MainActor () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.sunlight) private var sunlight
     @State private var drawn: CGFloat = 0
     @State private var scale: CGFloat = 1
     @State private var shownAt = Date()
@@ -252,6 +255,21 @@ private struct ApprovedView: View {
             .fill(Theme.positive)
             .frame(width: 80, height: 80)
             .accessibilityHidden(true)
+            .sensoryFeedback(.success, trigger: appeared)
+            .onAppear {
+                appeared = true
+                shownAt = Date()
+                model.sounds.play(.approved, ignoringSilentSwitch: model.settings.approvalTone)
+                if reduceMotion {
+                    drawn = 1
+                } else {
+                    // Half as long in the sunlight theme (docs/06 §3).
+                    let k = sunlight ? 0.5 : 1
+                    withAnimation(.easeOut(duration: 0.4 * k)) { drawn = 1 }
+                    withAnimation(.easeOut(duration: 0.12 * k).delay(0.4 * k)) { scale = 1.04 }
+                    withAnimation(.easeIn(duration: 0.16 * k).delay(0.52 * k)) { scale = 1 }
+                }
+            }
         Text("Aprovado").font(.largeTitle.bold()).foregroundStyle(Theme.positive)
         AmountText(amount: sale.amount, scale: scale)
         Text(sale.method).foregroundStyle(Theme.textSecondary)
@@ -277,20 +295,8 @@ private struct ApprovedView: View {
             Text("Volta para o teclado sozinho").font(.footnote).foregroundStyle(Theme.textSecondary)
         }
         Button("Nova venda") { next() }.buttonStyle(.primary)
-        Button("Cancelar venda", role: .destructive) { cancel() }.frame(minHeight: Theme.touchMin)
-            .sensoryFeedback(.success, trigger: appeared)
-            .onAppear {
-                appeared = true
-                shownAt = Date()
-                model.sounds.play(.approved, ignoringSilentSwitch: model.settings.approvalTone)
-                if reduceMotion {
-                    drawn = 1
-                } else {
-                    withAnimation(.easeOut(duration: 0.4)) { drawn = 1 }
-                    withAnimation(.easeOut(duration: 0.12).delay(0.4)) { scale = 1.04 }
-                    withAnimation(.easeIn(duration: 0.16).delay(0.52)) { scale = 1 }
-                }
-            }
+        // Its look changes with the sunlight theme, so the sound and animation hang on the check.
+        Button("Cancelar venda", role: .destructive) { cancel() }.quietAction()
     }
 }
 
@@ -321,6 +327,7 @@ private struct DeclinedView: View {
     let retry: @MainActor () -> Void
     let next: @MainActor () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.sunlight) private var sunlight
     @State private var shakes: CGFloat = 0
 
     var body: some View {
@@ -330,12 +337,12 @@ private struct DeclinedView: View {
             .sensoryFeedback(.error, trigger: shakes)
             .onAppear {
                 model.sounds.play(.declined)
-                withAnimation(.linear(duration: 0.2)) { shakes = 1 }
+                withAnimation(.linear(duration: sunlight ? 0.1 : 0.2)) { shakes = 1 }
             }
         Text(message).multilineTextAlignment(.center)
         Spacer()
         Button("Tentar de novo") { retry() }.buttonStyle(.primary)
-        Button("Nova venda") { next() }.frame(minHeight: Theme.touchMin)
+        Button("Nova venda") { next() }.quietAction()
     }
 }
 
@@ -431,6 +438,7 @@ struct KeypadView: View {
                     Text(k).font(.system(size: 28, weight: .medium, design: .rounded))
                         .frame(maxWidth: .infinity, minHeight: Theme.keypadKey)
                         .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12))
+                        .sunlitOutline(cornerRadius: 12)
                 }
                 .foregroundStyle(Theme.textPrimary)
                 .accessibilityLabel(k == "⌫" ? "Apagar" : k)
