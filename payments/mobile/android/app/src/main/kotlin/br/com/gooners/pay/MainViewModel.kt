@@ -207,8 +207,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 api.login(key, dpop, deviceId, c.integrity.evidence(key.publicKeyHex))
             }.also { journal()?.signPending(key) }
         }
-        val a = api.Authed({ unlocker.withKeys { c.vault.load(KeyVault.DEVICE) } }, dpop, session, onKey = { journal()?.signPending(it) })
+        val a = api.Authed({ unlocker.withKeys { c.vault.load(KeyVault.DEVICE) } }, dpop, session,
+            onKey = { journal()?.signPending(it) }, integrity = c.playIntegrity)
         authed = a
+        // Play prepares its token provider in seconds; doing it now spares the first sale the wait.
+        c.playIntegrity?.let { play -> viewModelScope.launch { runCatching { play.prepare() } } }
         settings.deviceId = session.deviceId
         settings.merchantId = session.merchantId
         if (settings.merchantRootPub.isEmpty()) {

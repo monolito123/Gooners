@@ -21,6 +21,10 @@ android {
         // The platform's published receipts and transparency keys (hex, comma-separated): when
         // set, statements must be signed by them. Empty in the sandbox, whose keys are throwaway.
         buildConfigField("String", "PLATFORM_KEYS", "\"${providers.gradleProperty("goonerspay.platformKeys").getOrElse("")}\"")
+        // Play Integrity (docs/05 §2.4): the Google Cloud project number linked to the app in
+        // the Play Console, set for builds Play distributes with -Pgoonerspay.playCloudProject=…
+        // Zero: the app asks Play for no tokens (debug builds, side-loaded builds).
+        buildConfigField("long", "PLAY_CLOUD_PROJECT", "${providers.gradleProperty("goonerspay.playCloudProject").getOrElse("0").toLong()}L")
     }
 
     buildTypes {
@@ -69,4 +73,5 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.zxing.core)
     implementation(libs.zxing.embedded) // the owner's phone reads a new phone's npub QR
+    implementation(libs.play.integrity) // a Play Integrity token with each card sale
 }

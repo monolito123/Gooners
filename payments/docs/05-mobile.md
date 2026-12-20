@@ -175,6 +175,8 @@ Tap-to-phone on a consumer phone is safe only if the platform can tell, continuo
 | Play Integrity | Device recognition (`MEETS_STRONG_INTEGRITY` with `PLAY_INTEGRITY_STRONG`, `MEETS_DEVICE_INTEGRITY` minimum), app recognition and signing certificate, licensing | With each card sale: a standard request whose `requestHash` is the SHA-256 of the authorization's body, decoded by Google on the platform | Refuse the sale (`403 integrity_refused`) and offer Pix and payment links |
 | MPoC SDK attestation and monitoring | Runtime protections (hooking, debugger, emulator, overlay and accessibility abuse, screen recording), SDK integrity, kernel integrity | Continuously by the SDK and its attestation-and-monitoring backend | SDK stops accepting cards. The platform disables the terminal |
 
+The app prepares Play's token provider at login, with the Google Cloud project number linked to it in the Play Console (`-Pgoonerspay.playCloudProject`). Just before each card authorization it asks for a token over that body and sends it in `Play-Integrity-Token`. A stale provider is prepared again once. A phone that cannot get a token (no Play services, a build Play did not install) sends none, and a platform that requires one refuses the sale.
+
 ```kotlin
 // :core:security — terminal key with hardware attestation (StrongBox when present)
 fun generateTerminalKey(challenge: ByteArray): List<X509Certificate> {

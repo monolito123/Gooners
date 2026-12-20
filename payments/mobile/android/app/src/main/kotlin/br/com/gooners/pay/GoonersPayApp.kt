@@ -12,6 +12,7 @@ import br.com.gooners.pay.security.AndroidPosture
 import br.com.gooners.pay.security.IntegrityProvider
 import br.com.gooners.pay.security.KeyAttestationIntegrity
 import br.com.gooners.pay.security.KeyVault
+import br.com.gooners.pay.security.PlayIntegrityTokens
 import br.com.gooners.pay.security.Unlocker
 import java.io.File
 
@@ -26,6 +27,10 @@ class AppContainer(context: Context) {
     val vault = KeyVault(context)
     val unlocker = Unlocker()
     val integrity: IntegrityProvider by lazy { KeyAttestationIntegrity(vault) }
+    /** Play Integrity tokens with each card sale, in builds Play distributes (docs/05 §2.4). */
+    val playIntegrity: PlayIntegrityTokens? by lazy {
+        BuildConfig.PLAY_CLOUD_PROJECT.takeIf { it > 0 }?.let { PlayIntegrityTokens(context, it) }
+    }
     val posture = AndroidPosture(context)
     val feedback = br.com.gooners.pay.ui.Feedback(context, settings)
 

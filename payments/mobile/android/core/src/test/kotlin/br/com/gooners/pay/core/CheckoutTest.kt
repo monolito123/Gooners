@@ -1,7 +1,9 @@
 package br.com.gooners.pay.core
 
 import br.com.gooners.pay.core.api.GoonersPayApi
+import br.com.gooners.pay.core.api.IntegrityTokens
 import br.com.gooners.pay.core.api.Session
+import br.com.gooners.pay.core.api.requestHash
 import br.com.gooners.pay.core.checkout.CheckoutController
 import br.com.gooners.pay.core.checkout.CheckoutState
 import br.com.gooners.pay.core.checkout.CryptoChoice
@@ -29,6 +31,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** The two-tap checkout of docs/06 §5, against a scripted platform. */
 class CheckoutTest {
@@ -44,6 +47,8 @@ class CheckoutTest {
     private val seen = CopyOnWriteArrayList<String>()
     @Volatile private var cancelFails = false
     @Volatile private var paidStatus = "captured"
+    /** Each card authorization's body and Play-Integrity-Token header. */
+    private val authorizations = CopyOnWriteArrayList<Pair<String, String?>>()
 
     @After
     fun stop() {
@@ -54,11 +59,12 @@ class CheckoutTest {
     private fun intent(status: String, extra: String = "") =
         """{"id":"pi_1","status":"$status","amount":12990,"merchant_id":"mer_1","channel":"crypto"$extra}"""
 
-    private fun platform(): GoonersPayApi.Authed {
+    private fun platform(integrity: IntegrityTokens? = null): GoonersPayApi.Authed {
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val line = "${request.method} ${request.url.encodedPath}"
                 seen += line + " " + request.body?.utf8().orEmpty()
+                if (line == "POST /v1/terminal/authorizations") authorizations += request.body?.utf8().orEmpty() to request.headers["Play-Integrity-Token"]
                 val body = when (line) {
                     "POST /v1/payment-intents" -> intent("requires_payment_method")
                     "POST /v1/payment-intents/pi_1/confirm" -> intent("requires_action",
@@ -75,7 +81,7 @@ class CheckoutTest {
         server.start()
         val api = GoonersPayApi(server.url("/").toString(), OkHttpClient())
         val session = Session("tok", "DPoP", 3600, "mer_1", "dev_1", "T0000001", "acc_1")
-        return api.Authed({ NostrKeys.generate() }, SoftwareSigner(), session)
+        return api.Authed({ NostrKeys.generate() }, SoftwareSigner(), session, integrity = integrity)
     }
 
     private fun controller(authed: () -> GoonersPayApi.Authed, memory: InMemoryMethods = InMemoryMethods(), crypto: CryptoChoice? = CryptoChoice()) =
@@ -174,5 +180,33 @@ class CheckoutTest {
         val done = withTimeout(5_000) { c.state.first { it is CheckoutState.Cancelled && it.done } } as CheckoutState.Cancelled
         assertEquals("Venda cancelada. O cliente não será cobrado.", done.message)
         assertTrue(seen.toString(), seen.count { it.startsWith("POST /v1/payment-intents/pi_1/cancel") } == 2)
+    }
+
+    @Test
+    fun aCardSaleCarriesAPlayIntegrityTokenRequestedOverItsExactBody() = runBlocking {
+        // The platform's RequestHash: SHA-256 in lowercase hex (internal/attest/playintegrity.go).
+        assertEquals("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", requestHash("abc"))
+        val asked = CopyOnWriteArrayList<String>()
+        val give = AtomicBoolean(true)
+        val authed = platform(IntegrityTokens { hash -> asked += hash; if (give.get()) "token-for-$hash" else null })
+        val c = controller({ authed })
+        listOf(1, 2, 9, 9, 0).forEach(c::digit)
+        c.charge()
+        c.choose(PayMethod.DEBIT)
+        withTimeout(5_000) { c.state.first { it is CheckoutState.Approved } }
+        val (body, header) = authorizations.single()
+        assertEquals(requestHash(body), asked.single())
+        assertEquals("token-for-${requestHash(body)}", header)
+
+        // Play has no token to give (no Play services): the sale goes without one, and the
+        // platform decides.
+        give.set(false)
+        c.nextSale()
+        listOf(5, 0, 0).forEach(c::digit)
+        c.charge()
+        c.choose(PayMethod.DEBIT)
+        withTimeout(5_000) { c.state.first { it is CheckoutState.Approved } }
+        assertEquals(2, authorizations.size)
+        assertNull(authorizations[1].second)
     }
 }

@@ -7,6 +7,8 @@ import br.com.gooners.pay.core.journal.Journal
 import br.com.gooners.pay.core.journal.JournalStatus
 import br.com.gooners.pay.core.nostr.Event
 import br.com.gooners.pay.core.nostr.NostrKeys
+import br.com.gooners.pay.core.sha256
+import br.com.gooners.pay.core.toHex
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -32,6 +34,20 @@ fun interface Clock {
 }
 
 val SystemClock = Clock { System.currentTimeMillis() / 1000 }
+
+/**
+ * Google Play Integrity (docs/05 §2.4): a standard integrity token requested over one request's
+ * exact body. The platform has Google decode it and refuses a card sale from an app Play did
+ * not distribute, signed with another key, or on a phone that fails Google's checks. Null when
+ * Play cannot give one (no Play services, a build Play did not install): the platform decides
+ * whether that sale goes on.
+ */
+fun interface IntegrityTokens {
+    suspend fun token(requestHash: String): String?
+}
+
+/** The requestHash of a body: its SHA-256 in lowercase hex, as the platform recomputes it. */
+fun requestHash(body: String): String = sha256(body).toHex()
 
 private val JSON = "application/json".toMediaType()
 
@@ -93,6 +109,8 @@ class GoonersPayApi(
         initial: Session,
         /** Runs while the device key is unwrapped for a login: signs pending journal entries. */
         private val onKey: (NostrKeys) -> Unit = {},
+        /** Play Integrity tokens for card sales; null where the phone has none to give. */
+        private val integrity: IntegrityTokens? = null,
     ) {
         private val mutex = Mutex()
         @Volatile var session: Session = initial
@@ -113,10 +131,12 @@ class GoonersPayApi(
             session
         }
 
-        private suspend fun <T> call(method: String, path: String, body: String?, out: KSerializer<T>): T {
+        private suspend fun <T> call(
+            method: String, path: String, body: String?, out: KSerializer<T>, extra: Map<String, String> = emptyMap(),
+        ): T {
             suspend fun attempt(s: Session): T {
                 val proof = Dpop.proof(dpop, method, baseUrl + path, s.token, clock.now())
-                return send(method, path, body, mapOf("Authorization" to "DPoP ${s.token}", "DPoP" to proof), out)
+                return send(method, path, body, extra + mapOf("Authorization" to "DPoP ${s.token}", "DPoP" to proof), out)
             }
             return try {
                 attempt(current())
@@ -159,8 +179,16 @@ class GoonersPayApi(
 
         suspend fun executeConversion(id: String): Conversion = call("POST", "/v1/conversions/$id/execute", null, Conversion.serializer())
 
-        suspend fun authorize(req: TerminalAuthorization): TerminalResult =
-            call("POST", "/v1/terminal/authorizations", json.encodeToString(TerminalAuthorization.serializer(), req), TerminalResult.serializer())
+        /**
+         * A card sale. With Play Integrity, the token is requested over this exact body and
+         * travels in Play-Integrity-Token; the platform checks it was asked for this sale.
+         */
+        suspend fun authorize(req: TerminalAuthorization): TerminalResult {
+            val body = json.encodeToString(TerminalAuthorization.serializer(), req)
+            val token = integrity?.token(requestHash(body))
+            return call("POST", "/v1/terminal/authorizations", body, TerminalResult.serializer(),
+                token?.let { mapOf("Play-Integrity-Token" to it) } ?: emptyMap())
+        }
 
         suspend fun balance(): Balance = call("GET", "/v1/accounts/${session.accountId}/balance", null, Balance.serializer())
 

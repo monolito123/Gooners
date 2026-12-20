@@ -38,7 +38,7 @@ The sandbox runs every point on a simulator or a stand-in, which is why the whol
 | 11 | Signer service (`cmd/signer`) in an enclave or confidential VM | Receipt and transparency signatures | Built; to deploy | Required |
 | 12 | Apple App Attest | Trusting iPhones | Built | Required |
 | 13 | Android key attestation and Google's status list | Trusting Android phones | Built | Required |
-| 14 | Play Integrity | A second Android signal | Built (platform); the app's token request to build | Optional |
+| 14 | Play Integrity | A second Android signal | Built (platform and app) | Optional |
 | 15 | Android card reading (licensed MPoC SDK) | Tap on Android | Interface | Required for cards on Android |
 | 16 | iPhone card reading (Tap to Pay on iPhone, or a BLE PCI PTS reader) | Tap on iPhone | Interface | Required for cards on iPhone |
 | 17 | App release settings (API URL, pins, platform keys) and the stores | Shipping the apps | Built | Required |
@@ -195,7 +195,7 @@ The platform fetches Google's revocation list from `ANDROID_ATTESTATION_STATUS` 
 
 **14. Play Integrity.** Built on the platform. Set `PLAY_INTEGRITY=on` with Google credentials for the app's Cloud project: `GOOGLE_APPLICATION_CREDENTIALS`, or the metadata server's identity (scope `playintegrity`). `ANDROID_SIGNING_DIGESTS` names the app's signing certificates. `PLAY_INTEGRITY_STRONG=on` asks for `MEETS_STRONG_INTEGRITY`.
 
-Every card sale from an Android phone whose device attested with key attestation must carry `Play-Integrity-Token`. That is a standard integrity token requested with `requestHash` = the SHA-256 of the authorization's body in hex. The platform has Google decode it (`decodeIntegrityToken`) and checks five things: this app and package, this request, fresh (ten minutes), Play-recognized and signed with the platform's key, and a device meeting integrity. Otherwise `403 integrity_refused`. What remains is the app's side: prepare a `StandardIntegrityTokenProvider` with the Cloud project number, and request a token per sale.
+Every card sale from an Android phone whose device attested with key attestation must carry `Play-Integrity-Token`. That is a standard integrity token requested with `requestHash` = the SHA-256 of the authorization's body in hex. The platform has Google decode it (`decodeIntegrityToken`) and checks five things: this app and package, this request, fresh (ten minutes), Play-recognized and signed with the platform's key, and a device meeting integrity. Otherwise `403 integrity_refused`. The Android app prepares a `StandardIntegrityTokenProvider` at login with the Cloud project number (`-Pgoonerspay.playCloudProject`, mobile README) and requests a token per sale. What remains is the Play Console: link the app to the Cloud project and enable the API there.
 
 **15. Card reading on Android.** The seam is `CardReader` in `mobile/android/core/.../sandbox/CardReading.kt`, chosen in `AppContainer.reader()` (`GoonersPayApp.kt`). Only `SandboxCardReader` exists. What remains:
 
@@ -379,6 +379,6 @@ The code to write, smallest first. Contracts and certifications run alongside ([
    - the apps' terminal key, CSR and mutual-TLS client (#3). The platform side is built: the terminal CA, issuance and renewal.
 5. **The sponsor's dialect file** (#4) and the converter for its report and chargeback files (#5).
 6. ~~Operator SSO in front of the commands~~ (#24): built. What remains is a back-office UI. ~~The KYB registry check~~ (#25): built. What remains is a provider for individuals' identity, liveness and PEP.
-7. **Later:** Play Integrity (#14) and OpenTimestamps (#20). These are built: ~~the partner token service~~ (#22), ~~RFC 3161 time stamps~~ (#20), and ~~the WORM audit copies~~ (#33).
+7. **Later:** OpenTimestamps (#20). These are built: ~~Play Integrity~~ (#14; linking the app to its Cloud project in the Play Console remains), ~~the partner token service~~ (#22), ~~RFC 3161 time stamps~~ (#20), and ~~the WORM audit copies~~ (#33).
 
 `platform integrations -strict` passing in the production environment is the sign that everything the settings can show is in place; production's startup check enforces the same list.

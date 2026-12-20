@@ -13,6 +13,7 @@ okhttp = "5.5.0"
 secp256k1 = "0.24.0"
 zxing = "3.5.4"
 zxingEmbedded = "4.3.0"
+playIntegrity = "1.6.0"
 junit = "4.13.2"
 
 [libraries]
@@ -39,6 +40,7 @@ secp256k1-jni-jvm = { module = "fr.acinq.secp256k1:secp256k1-kmp-jni-jvm", versi
 secp256k1-jni-android = { module = "fr.acinq.secp256k1:secp256k1-kmp-jni-android", version.ref = "secp256k1" }
 zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
 zxing-embedded = { module = "com.journeyapps:zxing-android-embedded", version.ref = "zxingEmbedded" }
+play-integrity = { module = "com.google.android.play:integrity", version.ref = "playIntegrity" }
 junit = { module = "junit:junit", version.ref = "junit" }
 
 [plugins]
