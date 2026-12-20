@@ -10,6 +10,13 @@ import br.com.gooners.pay.core.checkout.CryptoChoice
 import br.com.gooners.pay.core.checkout.InMemoryMethods
 import br.com.gooners.pay.core.checkout.PayMethod
 import br.com.gooners.pay.core.nostr.NostrKeys
+import br.com.gooners.pay.core.mpoc.Dukpt
+import br.com.gooners.pay.core.mpoc.MpocCardReader
+import br.com.gooners.pay.core.mpoc.MpocRequest
+import br.com.gooners.pay.core.mpoc.MpocResult
+import br.com.gooners.pay.core.mpoc.MpocSdk
+import br.com.gooners.pay.core.sandbox.CardReadException
+import br.com.gooners.pay.core.sandbox.CardReader
 import br.com.gooners.pay.core.sandbox.SandboxCardReader
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -84,9 +91,11 @@ class CheckoutTest {
         return api.Authed({ NostrKeys.generate() }, SoftwareSigner(), session, integrity = integrity)
     }
 
-    private fun controller(authed: () -> GoonersPayApi.Authed, memory: InMemoryMethods = InMemoryMethods(), crypto: CryptoChoice? = CryptoChoice()) =
-        CheckoutController(authed, { SandboxCardReader(ByteArray(32)) }, { "000001" }, scope, pixPollMillis = 20,
-            memory = memory, cryptoOffer = { crypto }, autoReturnMillis = 300)
+    private fun controller(
+        authed: () -> GoonersPayApi.Authed, memory: InMemoryMethods = InMemoryMethods(), crypto: CryptoChoice? = CryptoChoice(),
+        reader: () -> CardReader = { SandboxCardReader(ByteArray(32)) },
+    ) = CheckoutController(authed, reader, { "000001" }, scope, pixPollMillis = 20,
+        memory = memory, cryptoOffer = { crypto }, autoReturnMillis = 300)
 
     @Test
     fun theLastMethodComesFirst() {
@@ -180,6 +189,33 @@ class CheckoutTest {
         val done = withTimeout(5_000) { c.state.first { it is CheckoutState.Cancelled && it.done } } as CheckoutState.Cancelled
         assertEquals("Venda cancelada. O cliente não será cobrado.", done.message)
         assertTrue(seen.toString(), seen.count { it.startsWith("POST /v1/payment-intents/pi_1/cancel") } == 2)
+    }
+
+    @Test
+    fun aCardTheReaderCouldNotReadEndsWithTheReadersSentenceAndCancelsTheIntent() = runBlocking {
+        val authed = platform()
+        val sdk = object : MpocSdk {
+            override val readerName = "SDK de teste"
+            override val format = Dukpt.FORMAT_TDES
+            override suspend fun readCard(request: MpocRequest) = MpocResult.Failed(MpocResult.Reason.TIMED_OUT)
+        }
+        val c = controller({ authed }, reader = { MpocCardReader(sdk) })
+        listOf(1, 2, 9, 9, 0).forEach(c::digit)
+        c.charge()
+        c.choose(PayMethod.CREDIT)
+        val declined = withTimeout(5_000) { c.state.first { it is CheckoutState.Declined } } as CheckoutState.Declined
+        assertEquals(MpocResult.Reason.TIMED_OUT.message, declined.message)
+        // Nothing was sent for authorization, so the app cancels the intent itself.
+        withTimeout(5_000) { while (seen.none { it.startsWith("POST /v1/payment-intents/pi_1/cancel") }) delay(10) }
+        assertTrue(authorizations.isEmpty())
+
+        // A phone without a reader says so, rather than blaming the connection.
+        val none = controller({ authed }, reader = { throw CardReadException("Nenhum leitor de cartão disponível neste aparelho. Use Pix.") })
+        listOf(5, 0, 0).forEach(none::digit)
+        none.charge()
+        none.choose(PayMethod.DEBIT)
+        val noReader = withTimeout(5_000) { none.state.first { it is CheckoutState.Declined } } as CheckoutState.Declined
+        assertEquals("Nenhum leitor de cartão disponível neste aparelho. Use Pix.", noReader.message)
     }
 
     @Test

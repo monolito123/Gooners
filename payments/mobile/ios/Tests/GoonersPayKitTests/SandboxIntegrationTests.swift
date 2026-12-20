@@ -18,6 +18,13 @@ private final class Counter: StanSource, @unchecked Sendable {
     }
 }
 
+/// A reader whose card was taken away before it was read.
+private struct Unread: CardReader {
+    static let message = "O cartão não foi aproximado a tempo. Nenhum valor foi cobrado. Tente de novo."
+    let name = "Leitor de teste"
+    func read(amount: Money, application: EmvApplication) async throws -> EncryptedCard { throw CardReadError(Self.message) }
+}
+
 /// The app's protocol against a live sandbox (go run ./cmd/smoke -serve FILE, then
 /// GOONERSPAY_SANDBOX=FILE). Skipped when the variable is not set.
 final class SandboxIntegrationTests: XCTestCase {
@@ -87,6 +94,20 @@ final class SandboxIntegrationTests: XCTestCase {
         XCTAssertTrue(paid.method.contains("5555") || paid.method.contains("4444"), paid.method)
         XCTAssertTrue(paid.claimURL?.contains("#k=") ?? false)
         XCTAssertEqual(paid.returnsIn, .seconds(4)) // back to the keypad by itself (docs/06 §5)
+
+        // A reader that reads nothing (the customer took the card away): the cashier sees the
+        // reader's sentence, and the app cancels the intent nothing was sent for.
+        let unread = CheckoutController(api: { authed }, reader: { Unread() }, stan: Counter(), pixPoll: .milliseconds(200), journal: { journal })
+        for d in [7, 0, 0] { unread.digit(d) }
+        unread.charge()
+        unread.card(.debit)
+        var ended = unread.state
+        for _ in 0..<100 where !ended.isFinal {
+            try await Task.sleep(for: .milliseconds(100))
+            ended = unread.state
+        }
+        guard case let .declined(_, message) = ended else { return XCTFail("\(ended)") }
+        XCTAssertEqual(message, Unread.message)
 
         // The terminal's certificate (docs/05 §2.4): a CSR for a key of its own (the Secure
         // Enclave's on a phone, a software key here), signed by the platform's terminal CA. Card

@@ -117,6 +117,7 @@ import br.com.gooners.pay.core.checkout.CheckoutState
 import br.com.gooners.pay.core.nostr.Bech32
 import br.com.gooners.pay.core.sandbox.EmvApplication
 import br.com.gooners.pay.core.sandbox.SandboxCardReader
+import br.com.gooners.pay.core.sandbox.TestCardChoice
 import br.com.gooners.pay.core.statements.Statement
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
@@ -218,7 +219,7 @@ private fun SetupScreen(vm: MainViewModel, busy: Boolean) = Page {
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth())
     if (BuildConfig.DEBUG) {
         OutlinedTextField(cardKey, { cardKey = it }, label = { Text("Chave de cartão do sandbox (opcional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-        Hint("Com a chave de desenvolvimento do sandbox, o app simula a leitura de cartões de teste.")
+        Hint("Com a dev_card_key do sandbox, o app simula a leitura de cartões de teste; com a card_bdk, simula um leitor MPoC certificado, que cifra o cartão em DUKPT.")
     }
     PrimaryButton("Parear", enabled = !busy && code.isNotBlank() && !vm.needsScreenLock) { vm.pair(url, code, cardKey) }
 }
@@ -315,7 +316,7 @@ private fun ChargeTab(vm: MainViewModel) {
             is CheckoutState.ChoosingMethod -> {
                 Amount(s.amount)
                 Hint("Como o cliente vai pagar?")
-                vm.sandboxReader?.let { TestCardPicker(it) }
+                vm.testCards?.let { TestCardPicker(it) }
                 Spacer(Modifier.weight(1f))
                 var parcelas by remember(s.amount) { mutableIntStateOf(1) }
                 if (PayMethod.CREDIT in s.methods) InstallmentPicker(s.amount, parcelas) { parcelas = it }
@@ -566,7 +567,7 @@ private fun Waiting(amount: Money, title: String, detail: String?) {
 }
 
 @Composable
-private fun TestCardPicker(reader: SandboxCardReader) {
+private fun TestCardPicker(reader: TestCardChoice) {
     var card by remember { mutableStateOf(reader.card) }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         SandboxCardReader.TestCard.entries.forEach { c ->

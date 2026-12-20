@@ -136,8 +136,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val ownNpub: String? get() = c.vault.publicKey(KeyVault.DEVICE)?.let(Bech32::npub)
     val needsScreenLock: Boolean get() = !c.vault.userAuthRequired && !BuildConfig.DEBUG
 
-    /** The sandbox reader, when this phone is paired with the sandbox, to pick the test card. */
-    val sandboxReader get() = c.sandboxReaderOrNull()
+    /** The sandbox's test reader, when this phone is paired with the sandbox, to pick the test card. */
+    val testCards get() = c.testCardsOrNull()
 
     init {
         resume()
@@ -260,13 +260,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun pair(apiUrl: String, code: String, sandboxCardKey: String) = run {
         check(!needsScreenLock) { "Configure um bloqueio de tela (PIN, padrão ou biometria) antes de parear." }
+        val cardKey = sandboxCardKey.trim().lowercase()
+        check(cardKey.isEmpty() || AppContainer.isSandboxCardKey(cardKey)) {
+            "A chave de cartão do sandbox tem 64 dígitos hexadecimais (dev_card_key) ou 32 (card_bdk)."
+        }
         val url = apiUrl.trim().trimEnd('/')
         check(BuildConfig.DEBUG || url.startsWith("https://", ignoreCase = true)) { "O endereço da plataforma precisa começar com https://." }
         val api = c.api(url)
         val enrollment = api.lookupEnrollment(code.trim())
         forget()
         settings.apiUrl = url
-        settings.sandboxCardKey = sandboxCardKey.trim().lowercase()
+        settings.sandboxCardKey = cardKey
         settings.merchantId = enrollment.merchantId
         settings.tradeName = enrollment.tradeName
         val device = NostrKeys.generate()

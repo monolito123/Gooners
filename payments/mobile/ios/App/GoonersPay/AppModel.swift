@@ -18,12 +18,11 @@ enum HomeTab: Hashable {
 }
 
 enum AppError: LocalizedError {
-    case loggedOut, noReader, noScreenLock, notHTTPS, alreadyListed, removeSelf, notAnAmount
+    case loggedOut, noScreenLock, notHTTPS, alreadyListed, removeSelf, notAnAmount
 
     var errorDescription: String? {
         switch self {
         case .loggedOut: "Sessão encerrada. Abra o app novamente."
-        case .noReader: "Nenhum leitor de cartão disponível neste aparelho. Use Pix."
         case .noScreenLock: "Configure um código no iPhone antes de parear: ele protege as chaves da loja."
         case .notHTTPS: "O endereço da plataforma precisa começar com https://."
         case .alreadyListed: "Este aparelho já está autorizado."
@@ -116,7 +115,10 @@ final class AppModel {
                 return a
             },
             reader: {
-                guard let r = box.sandboxReader(key: settings.sandboxCardKey) else { throw AppError.noReader }
+                // Tap to Pay on iPhone plugs in here once it is offered (Reader/TapToPayReader.swift).
+                guard let r = box.sandboxReader(key: settings.sandboxCardKey) else {
+                    throw CardReadError("Nenhum leitor de cartão disponível neste aparelho. Use Pix.")
+                }
                 return r
             },
             stan: settings.stan,
@@ -153,7 +155,7 @@ final class AppModel {
     var ownNpub: String? { settings.devicePubkey.isEmpty ? nil : try? Bech32.npub(settings.devicePubkey) }
 
     /// The sandbox reader, when this phone is paired with the sandbox, to pick the test card.
-    /// Production plugs in ProximityReader (Tap to Pay on iPhone) or a PCI PTS reader instead.
+    /// Production plugs in Tap to Pay on iPhone (TapToPayReader) or a PCI PTS reader instead.
     var sandboxReader: SandboxCardReader? { box.sandboxReader(key: settings.sandboxCardKey) }
 
     /// The API client, pinned to the platform's keys when the build carries pins.

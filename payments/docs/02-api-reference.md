@@ -397,9 +397,9 @@ Sent by the MPoC SDK inside the merchant app to `terminal.goonerspay.example` ov
   "local_time": "2026-10-29T14:42:08-03:00",
   "emv_application": "credit",
   "sred": {
-    "format": "mpoc-sdk-v2",
+    "format": "dukpt-tdes-cbc-tlv-v1",
     "ksn": "FFFF9876543210E00011",
-    "ciphertext": "q83vEjRWeJq83vEjRWeJq83vEjRWeJq83vEjRWeJq83vEjRWeJ"
+    "ciphertext": "U59arBpUamQeR6jNq75kUGTgPrk/7HZijzVD8dCIPsBhZTga+QASAhUJ6Sy7RJK9AiGOd6GV8AOeRhbb96gSZ+x9WpBmrAl67Dnq6/J/bE2Ihx++SeV0bxxxvenx15rRMByPtnJmH38="
   },
   "pin": null,
   "device_risk": {
@@ -434,6 +434,18 @@ Sent by the MPoC SDK inside the merchant app to `terminal.goonerspay.example` ov
 ```
 
 `status` is `approved`, `declined` (with `decline_code`), `pin_required` (re-present with PIN on glass), or `timeout` (the platform has already queued a reversal; the app asks for another tap).
+
+**Card data formats.** `sred.format` says how the reader encrypted the card:
+
+| Format | What it is | Who decrypts it |
+|---|---|---|
+| `dukpt-tdes-cbc-tlv-v1` | The card's EMV data objects (BER-TLV), zero-padded, TDES-CBC with a zero IV under the transaction's DUKPT data key (ANSI X9.24-1:2009); `ksn` has 20 hex digits | The payment HSM; in the sandbox, the BDK in memory (`CARDDATA_BDK_HEX`) |
+| `dukpt-aes128-cbc-tlv-v1` | The same under AES DUKPT (ANSI X9.24-3:2017); `ksn` has 24 hex digits | The payment HSM only |
+| `dev-aesgcm-v1` | The sandbox's development format | The sandbox only; production refuses it |
+
+The example's blob is real: under the ANSI X9.24-1 test BDK `0123456789ABCDEFFEDCBA9876543210` it decrypts to a Visa test card ending in 0119 (AID A0000000031010) and the sale's EMV data. A format the platform has no decryptor for is refused with `422`, and the payment intent fails; a Tap to Pay on iPhone blob, which has no `ksn`, needs its payment service provider's decryptor first.
+
+**Online PIN is not built for readers.** Only the development format carries a PIN block today (its `pin_block`). A reader's PIN block is encrypted under the transaction's DUKPT PIN key and must be translated by the payment HSM to the PIN key shared with the acquirer; that translation is not built, and the separate `pin` field is reserved and ignored. Until it is, a card that asks for its PIN (`pin_required`) cannot finish with a DUKPT reader.
 
 **App Attest assertion.** An iPhone attested with App Attest sends `App-Attest-Assertion`, the assertion its attested Secure Enclave key makes over SHA-256 of the exact request body, with a counter that only goes up. Without it, from another key, over another body, or with a counter already used, the request gets `403` (`assertion-invalid`) before anything reaches the card network. Android needs no assertion: its sessions are pinned to the hardware key it attested, which signs every DPoP proof.
 

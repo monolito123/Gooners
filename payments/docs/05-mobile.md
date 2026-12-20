@@ -83,6 +83,8 @@ flowchart LR
 
 The MPoC SDK is reachable **only** from `:core:acceptance`, behind an interface. Feature modules never see card data or SDK types, which keeps the PCI-relevant surface in one auditable module.
 
+**What the reference app builds.** The seam, in [`android/core`](../mobile/android/core) package `mpoc`: an `MpocSdk` interface (read a card for an amount and application; failures as reasons, each with the cashier's sentence), an `MpocCardReader` that forwards the SDK's blob only in a format the platform decrypts (`dukpt-tdes-cbc-tlv-v1` or `dukpt-aes128-cbc-tlv-v1`, [02 §4.5](02-api-reference.md#45-post-v1terminalauthorizations-card-present-cde)), and an `MpocSdkProvider` the app finds through `ServiceLoader`, so the vendor's SDK arrives as a module of its own in the builds that carry it. The sandbox has an emulated SDK that encrypts test cards under TDES DUKPT (ANSI X9.24-1), checked against the platform's own vectors, so the readers' real format runs end to end. The vendor's module is not built: it comes with the MPoC contract.
+
 ### 2.3 Checkout state machine
 
 ```mermaid
@@ -463,7 +465,9 @@ final class CheckoutModel {
 ```
 
 ```swift
-// Acceptance/TapToPayAcceptor.swift — sketch; check names against the ProximityReader docs for your Xcode version.
+// Acceptance/TapToPayAcceptor.swift — sketch. The reference app's version, compiled by CI against the
+// iOS SDK, is mobile/ios/App/GoonersPay/Reader/TapToPayReader.swift: it also links the merchant's account
+// on first use, cancels the read when the cashier goes back and gives every read error a sentence.
 import ProximityReader
 
 actor TapToPayAcceptor {

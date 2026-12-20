@@ -39,8 +39,8 @@ The sandbox runs every point on a simulator or a stand-in, which is why the whol
 | 12 | Apple App Attest | Trusting iPhones | Built | Required |
 | 13 | Android key attestation and Google's status list | Trusting Android phones | Built | Required |
 | 14 | Play Integrity | A second Android signal | Built (platform and app) | Optional |
-| 15 | Android card reading (licensed MPoC SDK) | Tap on Android | Interface | Required for cards on Android |
-| 16 | iPhone card reading (Tap to Pay on iPhone, or a BLE PCI PTS reader) | Tap on iPhone | Interface | Required for cards on iPhone |
+| 15 | Android card reading (licensed MPoC SDK) | Tap on Android | Built (the seam, and a DUKPT emulator for the sandbox); Contract (the vendor's SDK) | Required for cards on Android |
+| 16 | iPhone card reading (Tap to Pay on iPhone, or a BLE PCI PTS reader) | Tap on iPhone | Built (the Tap to Pay adapter, not offered); Contract (Apple's entitlement, a provider) | Required for cards on iPhone |
 | 17 | App release settings (API URL, pins, platform keys) and the stores | Shipping the apps | Built | Required |
 | 18 | Nostr relays | Customer receipts, merchant copies, the public root | Built (client, and `relaysim` for the sandbox); production relays to run or contract | Required |
 | 19 | Receipt claim page and NIP-05 file | Opening the receipt QR | Built (served by the platform at `/c` and `/.well-known/nostr.json`) | Required |
@@ -197,18 +197,18 @@ The platform fetches Google's revocation list from `ANDROID_ATTESTATION_STATUS` 
 
 Every card sale from an Android phone whose device attested with key attestation must carry `Play-Integrity-Token`. That is a standard integrity token requested with `requestHash` = the SHA-256 of the authorization's body in hex. The platform has Google decode it (`decodeIntegrityToken`) and checks five things: this app and package, this request, fresh (ten minutes), Play-recognized and signed with the platform's key, and a device meeting integrity. Otherwise `403 integrity_refused`. The Android app prepares a `StandardIntegrityTokenProvider` at login with the Cloud project number (`-Pgoonerspay.playCloudProject`, mobile README) and requests a token per sale. What remains is the Play Console: link the app to the Cloud project and enable the API there.
 
-**15. Card reading on Android.** The seam is `CardReader` in `mobile/android/core/.../sandbox/CardReading.kt`, chosen in `AppContainer.reader()` (`GoonersPayApp.kt`). Only `SandboxCardReader` exists. What remains:
+**15. Card reading on Android.** The seam is `MpocSdk` in `mobile/android/core/.../mpoc/Mpoc.kt`: read one card for an amount and application, return the SDK's blob and KSN, or a failure reason (each reason has the cashier's sentence). `MpocCardReader` turns it into the app's `CardReader` and forwards only blobs the platform decrypts (`dukpt-tdes-cbc-tlv-v1` with a 20-digit KSN, or `dukpt-aes128-cbc-tlv-v1` with a 24-digit one, in whole cipher blocks). The app finds the SDK through `MpocSdkProvider` (`ServiceLoader`) and prefers it over the sandbox's readers in `AppContainer.reader()` (`GoonersPayApp.kt`). For the sandbox, `EmulatedMpoc` encrypts test cards under TDES DUKPT with the sandbox's public BDK (`card_bdk` in the smoke stack's output), and the platform's `SoftwareDUKPT` decrypts them: the Kotlin sandbox test sells that way. What remains:
 
-- An adapter from a licensed PCI MPoC SDK (EMV contactless kernels, PIN on glass) to `CardReader`, in its own module ([05 §2.2](../docs/05-mobile.md#22-module-graph)).
+- The vendor's module: its SDK (EMV contactless kernels, PIN on glass) wrapped as an `MpocSdk` and registered as an `MpocSdkProvider` ([05 §2.2](../docs/05-mobile.md#22-module-graph)). The blob format is the one the vendor and the payment HSM (#10) agree on at the key ceremony.
 - The SDK vendor's attestation-and-monitoring backend.
-- A `carddata.Decryptor` (#10) for the SDK's encrypted format.
+- Online PIN: the payment HSM's translation of the reader's PIN block to the acquirer's PIN key ([02 §4.5](../docs/02-api-reference.md#45-post-v1terminalauthorizations-card-present-cde)).
 
-**16. Card reading on iPhone.** The seam is `CardReader` in `mobile/ios/Sources/GoonersPayKit/CardReading.swift`, chosen in `AppModel` (`sandboxReader`). Only `SandboxCardReader` exists. What remains is one of two routes:
+**16. Card reading on iPhone.** The seam is `CardReader` in `mobile/ios/Sources/GoonersPayKit/CardReading.swift`, chosen in `AppModel`. `TapToPayReader` (`mobile/ios/App/GoonersPay/Reader/TapToPayReader.swift`) is the Tap to Pay adapter, compiled by CI against the iOS SDK: it prepares a `PaymentCardReader` session with a reader token, links the merchant's account on first use, reads with `readPaymentCard`, cancels the read when the cashier goes back, and returns the provider's blob as `sred.format` `apple-ttp-v1` without a `ksn`. It is not offered yet. What remains is one of two routes:
 
 - **Tap to Pay on iPhone** through Apple's ProximityReader. It needs:
   - Apple's entitlement (`com.apple.developer.proximity-reader.payment.acceptance`);
   - a payment provider Apple has enabled, which issues the reader token the app passes to ProximityReader and decrypts the card data it returns;
-  - the matching `carddata.Decryptor`.
+  - a platform endpoint that hands the phone that token, and the matching `carddata.Decryptor` for `apple-ttp-v1`.
 - **A BLE PCI PTS reader**, with its vendor SDK.
 
 See [05 §3.2](../docs/05-mobile.md#32-acceptance-modes-and-fallback).
@@ -374,8 +374,9 @@ The code to write, smallest first. Contracts and certifications run alongside ([
 2. ~~The receipt claim page and the NIP-05 file~~ (#19): built. What remains is two production relays (#18) and the public host for `/c`.
 3. ~~The three key adapters~~ (#9–#11): built. What remains is the payment HSM's key ceremony with the reader vendors and deploying the signer.
 4. **The card readers:**
-   - the MPoC SDK adapter on Android (#15);
-   - Tap to Pay or a BLE reader on iPhone (#16);
+   - ~~the MPoC seam on Android~~ (#15): built, with a DUKPT emulator the sandbox sells through. What remains is the vendor's SDK module, which needs its contract;
+   - ~~the Tap to Pay adapter on iPhone~~ (#16): built, not offered. What remains is Apple's entitlement, a provider for reader tokens and blobs, the token endpoint and the provider's decryptor (or a BLE reader instead);
+   - online PIN for readers: the payment HSM's PIN translation;
    - ~~the apps' terminal key, CSR and mutual-TLS client~~ (#3): built. What remains is the terminal host's public address (`PUBLIC_TERMINAL_URL`) with a certificate phones trust.
 5. **The sponsor's dialect file** (#4) and the converter for its report and chargeback files (#5).
 6. ~~Operator SSO in front of the commands~~ (#24): built. What remains is a back-office UI. ~~The KYB registry check~~ (#25): built. What remains is a provider for individuals' identity, liveness and PEP.

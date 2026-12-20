@@ -12,6 +12,7 @@ import br.com.gooners.pay.core.api.TerminalResult
 import br.com.gooners.pay.core.journal.Journal
 import br.com.gooners.pay.core.pix.BrCode
 import br.com.gooners.pay.core.risk.RiskMonitor
+import br.com.gooners.pay.core.sandbox.CardReadException
 import br.com.gooners.pay.core.sandbox.CardReader
 import br.com.gooners.pay.core.sandbox.EmvApplication
 import br.com.gooners.pay.core.sandbox.base64Ciphertext
@@ -291,6 +292,9 @@ class CheckoutController(
             } catch (e: kotlinx.coroutines.CancellationException) {
                 abandon(intentId, sent)
                 throw e
+            } catch (e: CardReadException) {
+                abandon(intentId, sent)
+                fail(amount, e.message ?: "Não deu para ler o cartão. Nenhum valor foi cobrado. Tente de novo.")
             } catch (e: ApiException) {
                 abandon(intentId, sent)
                 fail(amount, e.problem?.detail?.takeIf { e.status == 409 }

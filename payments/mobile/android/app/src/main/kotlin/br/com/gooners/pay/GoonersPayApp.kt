@@ -4,10 +4,15 @@ import android.app.Application
 import android.content.Context
 import br.com.gooners.pay.core.api.GoonersPayApi
 import br.com.gooners.pay.core.hexToBytes
+import br.com.gooners.pay.core.mpoc.EmulatedMpoc
+import br.com.gooners.pay.core.mpoc.MpocCardReader
+import br.com.gooners.pay.core.sandbox.CardReadException
 import br.com.gooners.pay.core.sandbox.CardReader
 import br.com.gooners.pay.core.sandbox.SandboxCardReader
+import br.com.gooners.pay.core.sandbox.TestCardChoice
 import br.com.gooners.pay.data.FileJournalStore
 import br.com.gooners.pay.data.Settings
+import br.com.gooners.pay.reader.MpocSdkProvider
 import br.com.gooners.pay.security.AndroidPosture
 import br.com.gooners.pay.security.IntegrityProvider
 import br.com.gooners.pay.security.KeyAttestationIntegrity
@@ -45,19 +50,37 @@ class AppContainer(context: Context) {
     }
 
     /**
-     * The card reader. Production plugs in the licensed MPoC SDK here; until then only the
-     * sandbox reader exists, and only when the sandbox's card key is configured.
+     * The card reader: a licensed MPoC SDK when this build carries one (docs/05 §2.2, see
+     * MpocSdkProvider). Otherwise, in the sandbox only, a test reader chosen by the sandbox card
+     * key the phone was paired with: the development key (64 hex digits) gives the
+     * development-format reader, the sandbox's BDK (32 hex digits) an emulated MPoC SDK that
+     * sends TDES DUKPT, as certified readers do.
      */
     fun reader(): CardReader {
+        mpoc?.let { return it }
         val key = settings.sandboxCardKey
-        check(key.length == 64) { "Nenhum leitor de cartão disponível neste aparelho. Use Pix." }
-        sandboxReader?.takeIf { sandboxKey == key }?.let { return it }
-        return SandboxCardReader(key.hexToBytes()).also { sandboxReader = it; sandboxKey = key }
+        testReader?.takeIf { testKey == key }?.let { return it.first }
+        val made: Pair<CardReader, TestCardChoice> = when {
+            !isSandboxCardKey(key) -> throw CardReadException("Nenhum leitor de cartão disponível neste aparelho. Use Pix.")
+            key.length == 64 -> SandboxCardReader(key.hexToBytes()).let { it to it }
+            else -> EmulatedMpoc(key.hexToBytes()).let { MpocCardReader(it) to it }
+        }
+        testReader = made
+        testKey = key
+        return made.first
     }
 
-    private var sandboxReader: SandboxCardReader? = null
-    private var sandboxKey = ""
+    /** The licensed MPoC SDK's reader, when this build carries one and it runs on this phone. */
+    private val mpoc: CardReader? by lazy { MpocSdkProvider.load(context)?.let(::MpocCardReader) }
 
-    /** The sandbox reader, to choose which test card it taps. */
-    fun sandboxReaderOrNull(): SandboxCardReader? = runCatching { reader() as? SandboxCardReader }.getOrNull()
+    private var testReader: Pair<CardReader, TestCardChoice>? = null
+    private var testKey = ""
+
+    /** The sandbox's test reader, to choose which test card it taps. */
+    fun testCardsOrNull(): TestCardChoice? = runCatching { reader() }.getOrNull()?.let { r -> testReader?.takeIf { it.first === r }?.second }
+
+    companion object {
+        /** A sandbox card key: the development key (64 hex digits) or the sandbox's BDK (32). */
+        fun isSandboxCardKey(key: String): Boolean = (key.length == 64 || key.length == 32) && key.all { it in '0'..'9' || it in 'a'..'f' }
+    }
 }

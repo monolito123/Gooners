@@ -17,14 +17,58 @@ enum class EmvApplication(val wire: String) { CREDIT("credit"), DEBIT("debit") }
 data class EncryptedCard(val format: String, val ksn: String, val ciphertext: ByteArray)
 
 /**
- * Where card data comes from. In production this is the licensed MPoC SDK (Android) or
- * ProximityReader / a PCI PTS reader (iOS): they encrypt inside their secure boundary and the
- * app only forwards the blob (docs/05 §2.2: feature code never sees card data or SDK types).
+ * Where card data comes from. In production this is the licensed MPoC SDK (Android, through
+ * br.com.gooners.pay.core.mpoc.MpocCardReader) or ProximityReader / a PCI PTS reader (iOS):
+ * they encrypt inside their secure boundary and the app only forwards the blob (docs/05 §2.2:
+ * feature code never sees card data or SDK types).
  */
 interface CardReader {
     /** Human-readable name shown on the waiting screen. */
     val name: String
+
+    /** Throws [CardReadException] when no card was read: nothing was sent, so nothing was charged. */
     suspend fun read(amount: Money, application: EmvApplication): EncryptedCard
+}
+
+/**
+ * No card data: the read timed out, the customer cancelled, the card is not supported, or this
+ * phone has no reader. message is the cashier's sentence, in pt-BR, and says nothing was charged.
+ */
+class CardReadException(message: String) : Exception(message)
+
+/** A sandbox reader whose test card the cashier chooses. */
+interface TestCardChoice {
+    var card: SandboxCardReader.TestCard
+}
+
+/**
+ * The test cards one sandbox reader holds. Each deck has its own copy of each test card: the
+ * test card's BIN and last four digits around random middle digits, and its own transaction
+ * counter (ATC, EMV tag 9F36). The platform's card-level fraud rules (velocity, counter
+ * continuity) then see one customer's card, not a number every sandbox user shares.
+ */
+class TestCardDeck {
+    private val issued = mutableMapOf<SandboxCardReader.TestCard, Pair<String, Int>>()
+
+    /** This deck's PAN for [c]. */
+    @Synchronized
+    fun panOf(c: SandboxCardReader.TestCard): String = issued.getOrPut(c) { SandboxCardReader.personalize(c.pan) to 0 }.first
+
+    /** Taps [c]: its PAN and the ATC of this tap. */
+    @Synchronized
+    fun tap(c: SandboxCardReader.TestCard): Pair<String, Int> {
+        val (pan, atc) = issued.getOrPut(c) { SandboxCardReader.personalize(c.pan) to 0 }
+        return (pan to atc + 1).also { issued[c] = it }
+    }
+
+    companion object {
+        /**
+         * The EMV data of a test tap: a fixed cryptogram (9F26), cryptogram information (9F27),
+         * unpredictable number (9F37), the tap's ATC (9F36), date (9A) and transaction type (9C).
+         */
+        fun emv(atc: Int): String =
+            "9F2608A1B2C3D4E5F607089F2701809F3704C0FFEE119F3602" + "%04X".format(atc and 0xFFFF) + "9A032610299C0100"
+    }
 }
 
 /** Clear card data in the development format: field names and order match the platform's carddata.Card. */
@@ -65,27 +109,13 @@ object DevFormat {
  * the whole checkout runs against the sandbox without card hardware. The platform refuses
  * this format in production; the sandbox's key is public.
  */
-class SandboxCardReader(private val devKey: ByteArray, var card: TestCard = TestCard.VISA_CREDIT) : CardReader {
+class SandboxCardReader(private val devKey: ByteArray, override var card: TestCard = TestCard.VISA_CREDIT) : CardReader, TestCardChoice {
     override val name = "Leitor de teste (sandbox)"
     private var ksnCounter = 0
+    private val deck = TestCardDeck()
 
-    /**
-     * Each reader holds its own copy of each test card: the test card's BIN and last four
-     * digits around random middle digits, and its own transaction counter (ATC, EMV tag
-     * 9F36). The platform's card-level fraud rules (velocity, counter continuity) then see one
-     * customer's card, not a number every sandbox user shares.
-     */
-    private val issued = mutableMapOf<TestCard, Pair<String, Int>>()
-
-    /** This reader's PAN for [c]. */
-    @Synchronized
-    fun panOf(c: TestCard): String = issued.getOrPut(c) { personalize(c.pan) to 0 }.first
-
-    @Synchronized
-    private fun nextTap(c: TestCard): Pair<String, Int> {
-        val (pan, atc) = issued.getOrPut(c) { personalize(c.pan) to 0 }
-        return (pan to atc + 1).also { issued[c] = it }
-    }
+    /** This reader's PAN for [c] (see [TestCardDeck]). */
+    fun panOf(c: TestCard): String = deck.panOf(c)
 
     enum class TestCard(val pan: String, val aid: String, val label: String) {
         VISA_CREDIT("4111111111111111", "A0000000031010", "Visa crédito"),
@@ -95,10 +125,9 @@ class SandboxCardReader(private val devKey: ByteArray, var card: TestCard = Test
 
     override suspend fun read(amount: Money, application: EmvApplication): EncryptedCard {
         val c = card
-        val (pan, atc) = nextTap(c)
+        val (pan, atc) = deck.tap(c)
         val ksn = synchronized(this) { ksnCounter++; "FFFF9876543210E" + ksnCounter.toString().padStart(5, '0') }
-        val dev = DevCard(pan = pan, expiry = "2911", aid = c.aid,
-            emv = "9F2608A1B2C3D4E5F607089F2701809F3704C0FFEE119F3602" + "%04X".format(atc and 0xFFFF) + "9A032610299C0100")
+        val dev = DevCard(pan = pan, expiry = "2911", aid = c.aid, emv = TestCardDeck.emv(atc))
         return EncryptedCard(DevFormat.NAME, ksn, DevFormat.encrypt(devKey, ksn, dev))
     }
 

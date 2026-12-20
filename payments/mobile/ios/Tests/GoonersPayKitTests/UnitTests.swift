@@ -9,6 +9,12 @@ final class UnitTests: XCTestCase {
         for s in ["", ",50", "1,234", "12.34", "1.23,00", "abc", "-5", "1,2,3", "12345678901"] { XCTAssertNil(Money.parseReais(s), s) }
     }
 
+    func testAmountInReais() {
+        XCTAssertEqual(Money(12990).reais, Decimal(string: "129.9", locale: Locale(identifier: "en_US_POSIX")))
+        XCTAssertEqual(Money(5).reais, Decimal(string: "0.05", locale: Locale(identifier: "en_US_POSIX")))
+        XCTAssertEqual(Money(100_000_00).reais, Decimal(100_000))
+    }
+
     func testKeypadEntry() {
         var m = Money.zero
         for d in [1, 2, 9, 9, 0] { m = m.typed(d) }

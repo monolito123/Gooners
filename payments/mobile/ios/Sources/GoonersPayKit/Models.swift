@@ -142,7 +142,8 @@ public struct PaymentIntent: Codable, Sendable, Equatable {
 
 public struct Sred: Codable, Sendable, Equatable {
     public var format: String
-    public var ksn: String
+    /// The DUKPT key serial number; nil for a format without one (a Tap to Pay provider's blob).
+    public var ksn: String?
     public var ciphertext: String
 }
 

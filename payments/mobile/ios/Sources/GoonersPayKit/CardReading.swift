@@ -7,11 +7,17 @@ public enum EmvApplication: String, Sendable, CaseIterable {
 }
 
 /// Card data encrypted on the device for the platform's decryptor; the app never sees it in
-/// the clear in production.
+/// the clear in production. ksn is empty when the format has none (a Tap to Pay provider's blob).
 public struct EncryptedCard: Sendable, Equatable {
     public var format: String
     public var ksn: String
     public var ciphertext: Data
+
+    public init(format: String, ksn: String, ciphertext: Data) {
+        self.format = format
+        self.ksn = ksn
+        self.ciphertext = ciphertext
+    }
 }
 
 /// Where card data comes from. In production this is ProximityReader (Tap to Pay on iPhone)
@@ -20,7 +26,18 @@ public struct EncryptedCard: Sendable, Equatable {
 public protocol CardReader: Sendable {
     /// Shown on the waiting screen.
     var name: String { get }
+    /// Throws CardReadError when no card was read: nothing was sent, so nothing was charged.
     func read(amount: Money, application: EmvApplication) async throws -> EncryptedCard
+}
+
+/// No card data: the read timed out, the customer cancelled, the card is not supported, or this
+/// phone has no reader. message is the cashier's sentence, in pt-BR, and says nothing was charged.
+public struct CardReadError: LocalizedError, Sendable, Equatable {
+    public let message: String
+
+    public init(_ message: String) { self.message = message }
+
+    public var errorDescription: String? { message }
 }
 
 /// Clear card data in the development format: fields and order match the platform's carddata.Card.

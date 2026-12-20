@@ -51,6 +51,9 @@ public struct Money: Hashable, Sendable, Comparable, CustomStringConvertible {
         return parts.isEmpty ? "zero real" : parts.joined(separator: " e ")
     }
 
+    /// The amount in reais, for APIs that take a decimal (ProximityReader's transaction request).
+    public var reais: Decimal { Decimal(centavos) / 100 }
+
     /// API Pix and BR Code form: "129.90".
     public func decimal() -> String {
         let c = centavos % 100

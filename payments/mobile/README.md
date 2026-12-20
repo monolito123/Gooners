@@ -46,7 +46,11 @@ Both apps refuse to pair a phone without a screen lock in release builds, keep s
 
 Android also hides other apps' overlays from its window (Android 12+) and notes touches that reach it through one.
 
-Card reading is behind one interface (`CardReader`). Production plugs in the licensed MPoC SDK on Android and ProximityReader (Tap to Pay on iPhone) or a PCI PTS reader on iOS; they encrypt inside their secure boundary and the app only forwards the blob. Until those contracts exist, the only reader is the **sandbox reader**: it "taps" scheme test cards in the development format the sandbox decrypts, which the platform refuses in production. Each reader holds its own copy of each test card (the test card's BIN and last four digits, random digits between) with its own transaction counter, so the fraud shield's card rules see one customer's card rather than a number every sandbox user shares.
+Card reading is behind one interface (`CardReader`). Production plugs in the licensed MPoC SDK on Android and ProximityReader (Tap to Pay on iPhone) or a PCI PTS reader on iOS; they encrypt inside their secure boundary and the app only forwards the blob. A read that ends without card data (timed out, cancelled, a card that cannot be read contactless, no reader) throws `CardReadException` / `CardReadError` with the cashier's sentence, and the app cancels the intent it opened.
+
+- **Android, the MPoC seam.** A licensed SDK is wrapped as an `MpocSdk` (`android/core`, package `mpoc`) in a module of its own that registers an `MpocSdkProvider` (META-INF/services); the app prefers it over any test reader. `MpocCardReader` forwards its blob after checking that the platform can read it: the format (`dukpt-tdes-cbc-tlv-v1` or `dukpt-aes128-cbc-tlv-v1`), a KSN of 20 or 24 hex digits, whole cipher blocks. No SDK module exists yet: it comes with the MPoC provider's contract.
+- **iPhone, Tap to Pay.** `TapToPayReader` (the app's `Reader` folder) prepares a `PaymentCardReader` session with a reader token, links the merchant's account on first use, reads with `readPaymentCard` and maps every read error to a sentence; CI compiles it against the iOS SDK. It is not offered: it needs Apple's Tap to Pay entitlement, a payment service provider that issues reader tokens and decrypts its blobs (`apple-ttp-v1`, which has no KSN), and a platform endpoint for those tokens.
+- **The sandbox's readers.** Paired with the sandbox's `dev_card_key`, the app taps scheme test cards in the development format, which the platform refuses in production. Paired with its `card_bdk` instead (Android), an **emulated MPoC SDK** encrypts the test card's EMV data under TDES DUKPT, as a certified reader does, and the sandbox decrypts it with that BDK: the readers' real format end to end. Each reader holds its own copy of each test card (the test card's BIN and last four digits, random digits between) with its own transaction counter, so the fraud shield's card rules see one customer's card rather than a number every sandbox user shares.
 
 ## Run it against the sandbox
 
@@ -54,16 +58,16 @@ Card reading is behind one interface (`CardReader`). Production plugs in the lic
 # 1. The sandbox: platform, card scheme and Pix PSP simulators, on a fresh database.
 cd payments/platform
 DATABASE_URL=postgres://… go run ./cmd/smoke -serve /tmp/sandbox.json
-# /tmp/sandbox.json now holds api_url, a partner api_key, dev_card_key and a merchant.
+# /tmp/sandbox.json now holds api_url, a partner api_key, dev_card_key, card_bdk and a merchant.
 
 # 2. Tests of both cores, including the whole protocol against that sandbox.
 cd ../mobile/android && GOONERSPAY_SANDBOX=/tmp/sandbox.json ./gradlew :core:test
 cd ../ios && GOONERSPAY_SANDBOX=/tmp/sandbox.json swift test
 ```
 
-The integration tests create a merchant and an enrollment code with the partner key, then enroll a phone, log in, sell by card and by Pix, pay out, add a cashier phone and remove it. Both get the terminal's certificate from a CSR they build; the Kotlin test then sells and renews over mutual TLS (URLSession on Linux cannot present a client certificate). Without `GOONERSPAY_SANDBOX` they are skipped and the conformance tests still run.
+The integration tests create a merchant and an enrollment code with the partner key, then enroll a phone, log in, sell by card and by Pix, pay out, add a cashier phone and remove it. The Kotlin test also sells through the emulated MPoC SDK (TDES DUKPT), and the Swift test checks that a card the reader did not read ends with the reader's sentence and a cancelled intent. Both get the terminal's certificate from a CSR they build; the Kotlin test then sells and renews over mutual TLS (URLSession on Linux cannot present a client certificate). Without `GOONERSPAY_SANDBOX` they are skipped and the conformance tests still run.
 
-**Android app.** JDK 21 and the Android SDK (platform 37). `./gradlew :app:assembleDebug` builds `app/build/outputs/apk/debug/app-debug.apk`. On an emulator the default platform address is `http://10.0.2.2:8080` (the host machine); debug builds allow cleartext to it. Create an enrollment code (`POST /v1/merchants/{id}/enrollment-codes` with the partner key), type it in the app, and paste the sandbox's `dev_card_key` to enable the sandbox reader.
+**Android app.** JDK 21 and the Android SDK (platform 37). `./gradlew :app:assembleDebug` builds `app/build/outputs/apk/debug/app-debug.apk`. On an emulator the default platform address is `http://10.0.2.2:8080` (the host machine); debug builds allow cleartext to it. Create an enrollment code (`POST /v1/merchants/{id}/enrollment-codes` with the partner key), type it in the app, and paste the sandbox's `dev_card_key` to enable the sandbox reader, or its `card_bdk` for the emulated MPoC reader.
 
 **iOS app.** Xcode 16.3 or later and [XcodeGen](https://github.com/yonaskolb/XcodeGen) 2.46: `cd ios/App && xcodegen generate && open GoonersPay.xcodeproj`. The simulator has no Secure Enclave, so there the keys are kept in the keychain unwrapped (development only); run on a device to use the Enclave and Face ID.
 
@@ -73,7 +77,7 @@ Built and tested: pairing, the root key backup, NIP-98 login with DPoP sessions,
 
 Not built yet, in the order they matter:
 
-1. **Real card acceptance**: the MPoC SDK adapter (Android) and ProximityReader (iOS), which need the vendor contract and Apple's Tap to Pay entitlement.
+1. **Real card acceptance**: the seams are built (above), not what plugs into them: the MPoC SDK module (Android), which needs the vendor's contract and SDK, and Tap to Pay on iPhone, which needs Apple's entitlement, a payment service provider for its reader tokens and blobs, and the platform's endpoint for the tokens. Online PIN for readers also waits on the payment HSM's PIN translation ([02 §4.5](../docs/02-api-reference.md#45-post-v1terminalauthorizations-card-present-cde)).
 2. **Offline sales**: static Pix QR and cash sales recorded offline (the journal already queues; the sale screens need the network).
 3. Localization beyond pt-BR.
 4. B3 orders from the phone (the web console places them today).

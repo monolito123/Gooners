@@ -3305,14 +3305,23 @@ components:
 
     EncryptedBlob:
       type: object
-      required: [format, ksn, ciphertext]
+      required: [format, ciphertext]
       properties:
         format:
           type: string
+          description: >-
+            How the reader encrypted the card. `dukpt-tdes-cbc-tlv-v1`: the card's EMV data
+            objects (BER-TLV), zero-padded, TDES-CBC with a zero IV under the transaction's DUKPT
+            data key (ANSI X9.24-1:2009). `dukpt-aes128-cbc-tlv-v1`: the same under AES DUKPT
+            (ANSI X9.24-3:2017), decrypted only by the payment HSM. `dev-aesgcm-v1`: the sandbox's
+            development format, refused in production. A format the platform has no decryptor
+            for is refused with 422, and the payment intent fails.
         ksn:
           type: string
           pattern: "^[0-9A-F]{20,24}$"
-          description: DUKPT key serial number.
+          description: >-
+            DUKPT key serial number (20 hex digits for TDES, 24 for AES). Every DUKPT and
+            development blob has one; a Tap to Pay provider's blob has none.
         ciphertext:
           type: string
           contentEncoding: base64

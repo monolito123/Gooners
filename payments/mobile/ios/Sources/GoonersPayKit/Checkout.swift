@@ -322,7 +322,8 @@ public final class CheckoutController {
                 sent = true
                 let result = try await authed.authorize(TerminalAuthorization(
                     paymentIntentId: intent.id, terminalId: terminal, stan: stanValue, emvApplication: application.rawValue,
-                    localTime: Self.utcNow(), sred: Sred(format: card.format, ksn: card.ksn, ciphertext: card.ciphertext.base64EncodedString()),
+                    localTime: Self.utcNow(), sred: Sred(format: card.format, ksn: card.ksn.isEmpty ? nil : card.ksn,
+                                                         ciphertext: card.ciphertext.base64EncodedString()),
                     journalEventId: tap?.id, deviceRisk: DeviceRisk(score: Double(report.milli) / 1000, model: report.model, signals: report.signals)))
                 risk.result(result.status)
                 log("auth_result", intent.id, amount, ["result": Self.journalResult(result.status), "stan": stanValue])
@@ -338,6 +339,9 @@ public final class CheckoutController {
                 }
             } catch is CancellationError {
                 abandon(intentID, sent: sent)
+            } catch let e as CardReadError {
+                abandon(intentID, sent: sent)
+                fail(amount, e.message)
             } catch let e as APIError {
                 abandon(intentID, sent: sent)
                 fail(amount, e.status == 409 ? e.message : "A goonersPAY não autorizou agora. Nenhum valor foi cobrado. Tente de novo ou use Pix.")

@@ -13,6 +13,8 @@ import br.com.gooners.pay.core.journal.Journal
 import br.com.gooners.pay.core.journal.MemoryJournalStore
 import br.com.gooners.pay.core.nostr.NostrKeys
 import br.com.gooners.pay.core.pix.BrCode
+import br.com.gooners.pay.core.mpoc.EmulatedMpoc
+import br.com.gooners.pay.core.mpoc.MpocCardReader
 import br.com.gooners.pay.core.sandbox.EmvApplication
 import br.com.gooners.pay.core.sandbox.SandboxCardReader
 import br.com.gooners.pay.core.terminal.TerminalCertificate
@@ -89,6 +91,19 @@ class SandboxIntegrationTest {
         val done = withTimeout(30_000) { controller.state.first { it is CheckoutState.Approved || it is CheckoutState.Declined } }
         assertTrue("$done", done is CheckoutState.Approved)
         assertTrue((done as CheckoutState.Approved).claimUrl!!.contains("#k="))
+
+        // The same sale as a licensed MPoC SDK sends it: TDES DUKPT under the sandbox's BDK, which
+        // the platform decrypts as it would with the payment HSM.
+        info["card_bdk"]?.jsonPrimitive?.content?.let { bdk ->
+            val mpoc = CheckoutController({ authed }, { MpocCardReader(EmulatedMpoc(bdk.hexToBytes(), SandboxCardReader.TestCard.ELO)) },
+                { (stan.incrementAndGet() % 1_000_000).toString().padStart(6, '0') }, this, pixPollMillis = 200, journal = { journal })
+            listOf(4, 2, 0, 0).forEach(mpoc::digit)
+            mpoc.charge()
+            mpoc.card(EmvApplication.DEBIT)
+            val r = withTimeout(30_000) { mpoc.state.first { it is CheckoutState.Approved || it is CheckoutState.Declined } }
+            assertTrue("$r", r is CheckoutState.Approved)
+            assertTrue((r as CheckoutState.Approved).method, r.method.contains("7013"))
+        }
 
         // The terminal's certificate (docs/05 §2.4): a CSR for the phone's terminal key, signed by the
         // platform's terminal CA; then card sales over mutual TLS with it, without the session.
