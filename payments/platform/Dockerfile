@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # Multi-stage build: static binaries on a distroless, non-root base image.
-FROM golang:1.26.10-bookworm AS build
+FROM golang:1.26.12-bookworm AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download

@@ -2,7 +2,7 @@ module github.com/monolito123/Gooners/payments/platform
 
 go 1.26.0
 
-toolchain go1.26.10
+toolchain go1.26.12
 
 require (
 	github.com/btcsuite/btcd/btcec/v2 v2.5.0
