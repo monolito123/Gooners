@@ -486,6 +486,8 @@ A refund is funded from the merchant's available balance. When the balance is sh
 
 ### 4.7 Payment methods (vault, CDE)
 
+**Not built: it belongs to card-not-present.** A stored card is only ever charged without the card in hand, so this endpoint comes with the card-not-present stack and not before it: an EMVCo-certified 3DS server and the directory servers' enrollment through the sponsor ([01 §4](01-acquiring-engine.md#4-emv-3-d-secure-card-not-present)), network-token requestor onboarding with Visa (VTS) and Mastercard (MDES) ([01 §5](01-acquiring-engine.md#5-tokenization-vts-and-mdes)), hosted fields that keep card numbers off merchants' servers, and the sponsor's approval for online sales. Each is a contract or a certification with a counterparty, not code this repository can finish alone. Until then the vault host does not route it (`404`) and `confirm` with a card answers `501`. The vault itself is built and in use: card-present sales store their card numbers in it, encrypted with data keys the KMS key wraps, for refunds and the fraud shield's card fingerprints.
+
 `POST https://vault.goonerspay.example/v1/payment-methods` (from hosted fields or a PCI-compliant partner):
 
 ```json

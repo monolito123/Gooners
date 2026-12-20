@@ -59,6 +59,7 @@ The sandbox runs every point on a simulator or a stand-in, which is why the whol
 | 32 | A B3 broker, and brapi.dev quotes | Shares and positions | Contract (broker); Built (brapi) | With B3 |
 | 33 | WORM storage for the audit trail (S3 Object Lock) | Keeping the audit trail ten years beyond the database's reach | Built | Required |
 | 34 | Pre-dispute alerts (Mastercard Ethoca, Visa Verifi CDRN and RDR) | Refunding disputed sales before they become chargebacks | Contract (adapter to translate) | Recommended |
+| 35 | Card-not-present: an EMVCo-certified 3DS server, network tokens (VTS, MDES), hosted fields and the vault's `/v1/payment-methods` | Online card payments and stored cards | Missing (contracts and certifications) | With online card payments |
 
 ## 2. Infrastructure
 
@@ -156,6 +157,13 @@ POST {REGISTRAR_URL}/effects/cancel     {"id":"…"}           → 204
 ```
 
 What remains is a translator to the registrar the platform joins (CERC, Núclea, B3 or TAG), plus participation in the arrangement. `PLATFORM_DOCUMENT` is the platform's CNPJ. Production requires both settings. See [07 §1.6](../docs/07-enhancements.md#16-registrar-interplay).
+
+**35. Card-not-present.** Not built, and it cannot be finished here alone: every piece is a counterparty's.
+
+- **3-D Secure.** An EMVCo-certified 3DS server, licensed from a vendor or used as a service, and its enrollment with the Visa and Mastercard directory servers through the sponsor. The API's `confirm` with a card answers `501` until it exists ([01 §4](../docs/01-acquiring-engine.md#4-emv-3-d-secure-card-not-present)).
+- **Network tokens.** Token requestor onboarding with VTS and MDES, through the sponsor or as a member ([01 §5](../docs/01-acquiring-engine.md#5-tokenization-vts-and-mdes)).
+- **Stored cards.** `/v1/payment-methods` on the vault host ([02 §4.7](../docs/02-api-reference.md#47-payment-methods-vault-cde)), with hosted fields so that card numbers never touch merchants' servers. It is only useful with the two above, so it is not routed (`404`). The vault it would write to is built: card-present sales already keep their card numbers there.
+- **The sponsor's approval** for online sales, which brings its own risk rules and certification scripts.
 
 ## 4. Keys and card data
 
@@ -365,7 +373,7 @@ POST {BROKER_URL}/orders           → Execution   (idempotent by client_id)
 
 The code to write, smallest first. Contracts and certifications run alongside ([README](README.md#recommended-order)).
 
-1. **Translators for the contracts:**
+1. **Translators for the contracts.** Each is a translation from the generic contract the platform already speaks, built and tested against its simulator, to one counterparty's own API. That API's specification and test credentials come with the contract, so none is written ahead of it: a translator written against a guessed API would be wrong in the details certification checks. Each is one adapter file once the counterparty's API is in hand:
    - payout bank (#7);
    - registrar (#8);
    - with crypto: travel-rule network (#29), and the screening and analytics providers if used (#27, #28);
@@ -380,6 +388,7 @@ The code to write, smallest first. Contracts and certifications run alongside ([
    - ~~the apps' terminal key, CSR and mutual-TLS client~~ (#3): built. What remains is the terminal host's public address (`PUBLIC_TERMINAL_URL`) with a certificate phones trust.
 5. **The sponsor's dialect file** (#4) and the converter for its report and chargeback files (#5).
 6. ~~Operator SSO in front of the commands~~ (#24): built. What remains is a back-office UI. ~~The KYB registry check~~ (#25): built. What remains is a provider for individuals' identity, liveness and PEP.
-7. **Later:** OpenTimestamps (#20). These are built: ~~Play Integrity~~ (#14; linking the app to its Cloud project in the Play Console remains), ~~the partner token service~~ (#22), ~~RFC 3161 time stamps~~ (#20), and ~~the WORM audit copies~~ (#33).
+7. **Card-not-present** (#35): the 3DS server, network tokens, then stored cards. Each starts with a counterparty's contract or certification.
+8. **Later:** OpenTimestamps (#20). These are built: ~~Play Integrity~~ (#14; linking the app to its Cloud project in the Play Console remains), ~~the partner token service~~ (#22), ~~RFC 3161 time stamps~~ (#20), and ~~the WORM audit copies~~ (#33).
 
 `platform integrations -strict` passing in the production environment is the sign that everything the settings can show is in place; production's startup check enforces the same list.
