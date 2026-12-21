@@ -103,7 +103,35 @@ class SandboxIntegrationTest {
             val r = withTimeout(30_000) { mpoc.state.first { it is CheckoutState.Approved || it is CheckoutState.Declined } }
             assertTrue("$r", r is CheckoutState.Approved)
             assertTrue((r as CheckoutState.Approved).method, r.method.contains("7013"))
+
+            // Online PIN: the sandbox issuer asks for the PIN of amounts ending in 65. The customer
+            // taps again and types it; the platform translates the reader's PIN block to the
+            // network's key, and the issuer checks it.
+            val pinReader = EmulatedMpoc(bdk.hexToBytes(), SandboxCardReader.TestCard.MASTERCARD)
+            val pinSales = CheckoutController({ authed }, { MpocCardReader(pinReader) },
+                { (stan.incrementAndGet() % 1_000_000).toString().padStart(6, '0') }, this, pixPollMillis = 200, journal = { journal })
+            suspend fun sellWithPin(digits: List<Int>): CheckoutState {
+                digits.forEach(pinSales::digit)
+                pinSales.charge()
+                pinSales.card(EmvApplication.DEBIT)
+                return withTimeout(30_000) { pinSales.state.first { it is CheckoutState.Approved || it is CheckoutState.Declined } }
+                    .also { pinSales.nextSale() }
+            }
+            val withPin = sellWithPin(listOf(2, 5, 0, 6, 5))
+            assertTrue("$withPin", withPin is CheckoutState.Approved)
+            pinReader.testPin = "4321"
+            assertEquals(CheckoutState.Declined(Money(31_065), "Senha incorreta. Tente de novo."), sellWithPin(listOf(3, 1, 0, 6, 5)))
         }
+
+        // The development format carries the PIN inside its blob.
+        val devPin = CheckoutController({ authed }, { SandboxCardReader(info["dev_card_key"]!!.jsonPrimitive.content.hexToBytes(), SandboxCardReader.TestCard.ELO) },
+            { (stan.incrementAndGet() % 1_000_000).toString().padStart(6, '0') }, this, pixPollMillis = 200, journal = { journal })
+        listOf(2, 7, 0, 6, 5).forEach(devPin::digit)
+        devPin.charge()
+        devPin.card(EmvApplication.CREDIT)
+        val devPinDone = withTimeout(30_000) { devPin.state.first { it is CheckoutState.Approved || it is CheckoutState.Declined } }
+        assertTrue("$devPinDone", devPinDone is CheckoutState.Approved)
+        devPin.nextSale()
 
         // The terminal's certificate (docs/05 §2.4): a CSR for the phone's terminal key, signed by the
         // platform's terminal CA; then card sales over mutual TLS with it, without the session.

@@ -335,7 +335,9 @@ private fun ChargeTab(vm: MainViewModel) {
                 Amount(s.amount)
                 Spacer(Modifier.height(24.dp))
                 TapTarget(vm.feedback.reduceMotion())
-                Text("Aproxime o cartão", style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                Text(if (s.pin) "Aproxime de novo e digite a senha" else "Aproxime o cartão", style = MaterialTheme.typography.titleLarge,
+                    textAlign = TextAlign.Center, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                if (s.pin) Hint("O banco do cliente pediu a senha do cartão. Nada foi cobrado ainda.")
                 Hint(s.readerName)
                 Spacer(Modifier.weight(1f))
                 TextButton(co::back, Modifier.fillMaxWidth(), border = controlBorder) { Text("Cancelar") }

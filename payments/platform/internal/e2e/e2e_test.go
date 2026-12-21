@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -48,6 +49,7 @@ import (
 	"github.com/monolito123/Gooners/payments/platform/pkg/brcode"
 	"github.com/monolito123/Gooners/payments/platform/pkg/iso8583"
 	"github.com/monolito123/Gooners/payments/platform/pkg/nostr"
+	"github.com/monolito123/Gooners/payments/platform/pkg/pinblock"
 )
 
 func TestMain(m *testing.M) { testpg.Main(m) }
@@ -81,6 +83,9 @@ type stack struct {
 	relay                        *relay.Relay // the sandbox relay receipts are published to
 	handler                      http.Handler // the API, to serve it again over TLS
 	relayURL                     string
+	// bdk is the readers' base derivation key (TDES DUKPT, decrypted in software); pinKey is the
+	// PIN key shared with the network, which the simulated issuer checks DE 52 with.
+	bdk, pinKey []byte
 }
 
 // syncBuffer collects logs from concurrent goroutines.
@@ -112,12 +117,13 @@ func newStack(t *testing.T, opts ...any) *stack {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	pool := testpg.Pool(t)
-	st := &stack{t: t, hooks: make(chan delivered, 64), devKey: rnd(32), logs: &syncBuffer{}}
+	st := &stack{t: t, hooks: make(chan delivered, 64), devKey: rnd(32), bdk: rnd(16), pinKey: rnd(16), logs: &syncBuffer{}}
 	log := slog.New(slog.NewTextHandler(st.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
 	// Scheme host simulator and the switch.
 	codec := iso8583.NewCodec(dialects.MustLoad(dialects.Generic))
 	st.sim = schemesim.New(codec)
+	st.sim.PINKey = st.pinKey
 	addr, err := st.sim.Listen("127.0.0.1:0", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -154,11 +160,14 @@ func newStack(t *testing.T, opts ...any) *stack {
 	pix := apipix.New(apipix.Config{BaseURL: psp.URL + "/api/v2", TokenURL: psp.URL + "/oauth/token", ClientID: "platform", ClientSecret: "s3cret", TLS: clientTLS, Logger: log})
 	sender := pixout.NewHTTPSender(pixout.HTTPConfig{BaseURL: psp.URL + "/api/v2", Token: pix.Token, TLS: clientTLS})
 
-	dec, _ := carddata.NewDev(st.devKey)
+	dev, _ := carddata.NewDev(st.devKey)
+	dev.NetworkPINKey = st.pinKey
+	readers := carddata.SoftwareDUKPT{BDK: st.bdk, NetworkPINKey: st.pinKey}
+	dec := carddata.Formats{carddata.DevFormat: dev, carddata.FormatDUKPTTDES: readers}
 	signer, _ := nostr.GenerateKeys()
 	st.transparencyKey, _ = nostr.GenerateKeys()
 	deps := payments.Deps{
-		Pool: pool, Ledger: ledger.New(pool, log), Switch: st.sw, Vault: v, Decryptor: dec, Pix: pix, Payout: sender,
+		Pool: pool, Ledger: ledger.New(pool, log), Switch: st.sw, Vault: v, Decryptor: dec, PINs: carddata.PINFormats{carddata.PINFormatDUKPTTDES: readers}, Pix: pix, Payout: sender,
 		Receipts: &receipts.Issuer{Author: signer, ClaimBase: "https://r.goonerspay.example/c"}, Transparency: st.transparencyKey, Logger: log,
 		Exchanges: &exchange.Router{Venues: []exchange.Exchange{exchange.NewMemory("simex")}}, FX: fx.NewMemory(), Broker: brokerage.NewMemory(),
 		Screener: screening.Set{screening.SandboxAddresses, screening.SandboxNames}, TravelRule: travelrule.Sandbox{},
@@ -309,7 +318,7 @@ type tapOpts struct {
 	pi, terminal, pan, aid, app, stan string
 	atc, want                         int // want 0: any HTTP status
 	deviceRisk                        map[string]any
-	pinBlock                          string // an online PIN block, as a terminal that asked for the PIN sends it
+	pin                               string // the PIN the cardholder entered, inside the development blob
 }
 
 func (st *stack) tapWith(o tapOpts) (int, map[string]any) {
@@ -326,8 +335,15 @@ func (st *stack) tapBody(o tapOpts) map[string]any {
 		o.stan = fmt.Sprintf("%06d", stan)
 	}
 	ksn := fmt.Sprintf("FFFF9876543210E%05d", len(o.stan)+int(time.Now().UnixNano()%90000))
-	blob, err := carddata.DevEncrypt(st.devKey, ksn, carddata.Card{PAN: o.pan, Expiry: "2911", AID: o.aid, PINBlockHex: o.pinBlock,
-		EMVHex: fmt.Sprintf("9F2608A1B2C3D4E5F607089F2701809F3704C0FFEE119F3602%04X9A032610299C0100", o.atc&0xFFFF)})
+	card := carddata.Card{PAN: o.pan, Expiry: "2911", AID: o.aid, EMVHex: fmt.Sprintf("9F2608A1B2C3D4E5F607089F2701809F3704C0FFEE119F3602%04X9A032610299C0100", o.atc&0xFFFF)}
+	if o.pin != "" { // the development format carries the clear format 0 block
+		blk, err := pinblock.Format0(o.pin, o.pan)
+		if err != nil {
+			st.t.Fatal(err)
+		}
+		card.PINBlockHex = hex.EncodeToString(blk)
+	}
+	blob, err := carddata.DevEncrypt(st.devKey, ksn, card)
 	if err != nil {
 		st.t.Fatal(err)
 	}

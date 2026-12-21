@@ -13,6 +13,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,6 +28,8 @@ type Card struct {
 	PANSequence string `json:"pan_sequence,omitempty"`
 	EMVHex      string `json:"emv,omitempty"`
 	AID         string `json:"aid,omitempty"`
+	// PINBlockHex is the online PIN, when the cardholder entered one: in a development blob, the
+	// clear format 0 block; once decrypted or translated, the block under the network's PIN key.
 	PINBlockHex string `json:"pin_block,omitempty"`
 }
 
@@ -39,7 +42,16 @@ type Decryptor interface {
 const DevFormat = "dev-aesgcm-v1"
 
 // DevDecryptor implements DevFormat with a shared key. Never use it in production.
-type DevDecryptor struct{ aead cipher.AEAD }
+//
+// A development blob carries the cardholder's PIN, when one was entered, as a clear ISO 9564-1
+// format 0 block in pin_block; the decryptor encrypts it under NetworkPINKey, as the payment
+// HSM translates a reader's, so Card.PINBlockHex is always the block the network receives.
+type DevDecryptor struct {
+	aead cipher.AEAD
+	// NetworkPINKey is the double-length TDES key the network's PIN blocks use (pin.go).
+	// Without it, a blob with a PIN is refused.
+	NetworkPINKey []byte
+}
 
 // NewDev returns a development decryptor.
 func NewDev(key []byte) (*DevDecryptor, error) {
@@ -75,10 +87,24 @@ func (d *DevDecryptor) Decrypt(_ context.Context, format, ksn string, ct []byte)
 		return Card{}, errors.New("carddata: decryption failed")
 	}
 	var c Card
-	if err := json.Unmarshal(pt, &c); err != nil {
+	err = json.Unmarshal(pt, &c)
+	clear(pt)
+	if err != nil {
 		return Card{}, err
 	}
-	clear(pt)
+	if c.PINBlockHex != "" {
+		blk, err := hex.DecodeString(c.PINBlockHex)
+		if err != nil {
+			return Card{}, errors.New("carddata: pin_block is not hex")
+		}
+		defer clear(blk)
+		if len(d.NetworkPINKey) != 16 {
+			return Card{}, errors.New("carddata: a PIN came with the card, but no PIN key is shared with the network")
+		}
+		if c.PINBlockHex, err = reencryptPIN(blk, c.PAN, d.NetworkPINKey); err != nil {
+			return Card{}, err
+		}
+	}
 	return c, nil
 }
 

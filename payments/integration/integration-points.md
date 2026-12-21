@@ -172,16 +172,17 @@ All three adapters are built and wired in `serve` (`cmd/platform/main.go`); the 
 | # | Interface | Development | Production adapter | Settings |
 |---|-----------|-------------|--------------------|----------|
 | 9 | `vault.KEK` (`internal/vault`): `Wrap`, `Unwrap` | `vault.LocalKEK` (`VAULT_KEK_HEX`) | `vault.AWSKMS`, `vault.GCPKMS` | `KEK_PROVIDER`, `KEK_KEY_ID`, `AWS_REGION` |
-| 10 | `carddata.Decryptor` (`internal/carddata`): `Decrypt(format, ksn, ciphertext)` | The phones' development format; TDES DUKPT with the BDK in memory (`CARDDATA_BDK_HEX`) | `carddata.AWSPaymentCryptography` (TDES and AES-128 DUKPT) | `CARDDATA_HSM_KEY_ARN`, `AWS_REGION` |
+| 10 | `carddata.Decryptor` (`internal/carddata`): `Decrypt(format, ksn, ciphertext)`; `carddata.PINTranslator`: `TranslatePIN(pin, pan)` | The phones' development format; TDES DUKPT with the BDK in memory (`CARDDATA_BDK_HEX`), PIN blocks translated to the network's PIN key in memory (`CARDDATA_PIN_KEY_HEX`) | `carddata.AWSPaymentCryptography` (TDES and AES-128 DUKPT: `DecryptData`, and `TranslatePinData` for online PIN) | `CARDDATA_HSM_KEY_ARN`, `CARDDATA_PIN_KEY_ARN`, `AWS_REGION` |
 | 11 | `nostr.Author` (`pkg/nostr`): `SignEvent`, `SharedKey` | Keys in memory (`RECEIPTS_SECRET_HEX`, `TRANSPARENCY_SECRET_HEX`) | `signer.Remote`, over mutual TLS to `cmd/signer`, whose keys are sealed under the KMS key | `SIGNER_URL`, `SIGNER_TLS_CERT/KEY/CA` |
 
 What remains is the counterparties' side:
 
 - a KMS key;
 - the BDK imported into AWS Payment Cryptography through the key ceremony with the reader vendor;
+- for online PIN, the acquirer's PIN key imported from the sponsor's key ceremony with the network ([hsm.md](hsm.md#online-pin));
 - the signer deployed in a Nitro Enclave or confidential VM that alone may use its KMS key.
 
-Production refuses the development settings and starts once the three are configured. Two pieces are not built: PIN translation (`TranslatePinData`), and an on-premises payShield adapter.
+Production refuses the development settings and starts once the KMS key, the BDK and the signer are configured; without the PIN key, a card that asks for its PIN cannot finish. One piece is not built: an on-premises payShield adapter.
 
 ## 5. Phones and apps
 
@@ -205,18 +206,20 @@ The platform fetches Google's revocation list from `ANDROID_ATTESTATION_STATUS` 
 
 Every card sale from an Android phone whose device attested with key attestation must carry `Play-Integrity-Token`. That is a standard integrity token requested with `requestHash` = the SHA-256 of the authorization's body in hex. The platform has Google decode it (`decodeIntegrityToken`) and checks five things: this app and package, this request, fresh (ten minutes), Play-recognized and signed with the platform's key, and a device meeting integrity. Otherwise `403 integrity_refused`. The Android app prepares a `StandardIntegrityTokenProvider` at login with the Cloud project number (`-Pgoonerspay.playCloudProject`, mobile README) and requests a token per sale. What remains is the Play Console: link the app to the Cloud project and enable the API there.
 
-**15. Card reading on Android.** The seam is `MpocSdk` in `mobile/android/core/.../mpoc/Mpoc.kt`: read one card for an amount and application, return the SDK's blob and KSN, or a failure reason (each reason has the cashier's sentence). `MpocCardReader` turns it into the app's `CardReader` and forwards only blobs the platform decrypts (`dukpt-tdes-cbc-tlv-v1` with a 20-digit KSN, or `dukpt-aes128-cbc-tlv-v1` with a 24-digit one, in whole cipher blocks). The app finds the SDK through `MpocSdkProvider` (`ServiceLoader`) and prefers it over the sandbox's readers in `AppContainer.reader()` (`GoonersPayApp.kt`). For the sandbox, `EmulatedMpoc` encrypts test cards under TDES DUKPT with the sandbox's public BDK (`card_bdk` in the smoke stack's output), and the platform's `SoftwareDUKPT` decrypts them: the Kotlin sandbox test sells that way. What remains:
+**15. Card reading on Android.** The seam is `MpocSdk` in `mobile/android/core/.../mpoc/Mpoc.kt`: read one card for an amount and application, return the SDK's blob and KSN, or a failure reason (each reason has the cashier's sentence). `MpocCardReader` turns it into the app's `CardReader` and forwards only blobs the platform decrypts (`dukpt-tdes-cbc-tlv-v1` with a 20-digit KSN, or `dukpt-aes128-cbc-tlv-v1` with a 24-digit one, in whole cipher blocks). The app finds the SDK through `MpocSdkProvider` (`ServiceLoader`) and prefers it over the sandbox's readers in `AppContainer.reader()` (`GoonersPayApp.kt`). For the sandbox, `EmulatedMpoc` encrypts test cards under TDES DUKPT with the sandbox's public BDK (`card_bdk` in the smoke stack's output), and the platform's `SoftwareDUKPT` decrypts them: the Kotlin sandbox test sells that way.
+
+Online PIN goes through the same seam. On `pin_required` the checkout starts a new intent and asks the SDK for the PIN (`MpocRequest.pin`). The SDK returns the PIN block it encrypted under the transaction's DUKPT PIN key, and `MpocCardReader` forwards it only in the PIN format that matches the blob's (one cipher block, a valid KSN). An SDK that took the PIN because the card asked returns it without being asked. In the sandbox, `EmulatedMpoc` types PIN 1234, the platform translates it, and the simulated issuer checks it. What remains:
 
 - The vendor's module: its SDK (EMV contactless kernels, PIN on glass) wrapped as an `MpocSdk` and registered as an `MpocSdkProvider` ([05 §2.2](../docs/05-mobile.md#22-module-graph)). The blob format is the one the vendor and the payment HSM (#10) agree on at the key ceremony.
 - The SDK vendor's attestation-and-monitoring backend.
-- Online PIN: the payment HSM's translation of the reader's PIN block to the acquirer's PIN key ([02 §4.5](../docs/02-api-reference.md#45-post-v1terminalauthorizations-card-present-cde)).
 
-**16. Card reading on iPhone.** The seam is `CardReader` in `mobile/ios/Sources/GoonersPayKit/CardReading.swift`, chosen in `AppModel`. `TapToPayReader` (`mobile/ios/App/GoonersPay/Reader/TapToPayReader.swift`) is the Tap to Pay adapter, compiled by CI against the iOS SDK: it prepares a `PaymentCardReader` session with a reader token, links the merchant's account on first use, reads with `readPaymentCard`, cancels the read when the cashier goes back, and returns the provider's blob as `sred.format` `apple-ttp-v1` without a `ksn`. It is not offered yet. What remains is one of two routes:
+**16. Card reading on iPhone.** The seam is `CardReader` in `mobile/ios/Sources/GoonersPayKit/CardReading.swift`, chosen in `AppModel`. `TapToPayReader` (`mobile/ios/App/GoonersPay/Reader/TapToPayReader.swift`) is the Tap to Pay adapter, compiled by CI against the iOS SDK: it prepares a `PaymentCardReader` session with a reader token, links the merchant's account on first use, reads with `readPaymentCard`, cancels the read when the cashier goes back, and returns the provider's blob as `sred.format` `apple-ttp-v1` without a `ksn`. It is not offered yet. The checkout's online PIN retry (#15) works with any `CardReader`: the sandbox reader carries the PIN in its development blob, and a reader that encrypts the PIN on its own fills `EncryptedCard.pin`. What remains is one of two routes:
 
 - **Tap to Pay on iPhone** through Apple's ProximityReader. It needs:
   - Apple's entitlement (`com.apple.developer.proximity-reader.payment.acceptance`);
   - a payment provider Apple has enabled, which issues the reader token the app passes to ProximityReader and decrypts the card data it returns;
-  - a platform endpoint that hands the phone that token, and the matching `carddata.Decryptor` for `apple-ttp-v1`.
+  - a platform endpoint that hands the phone that token, and the matching `carddata.Decryptor` for `apple-ttp-v1`;
+  - for a PIN the issuer asks for, the provider's PIN token, with which `capturePIN(using:cardReaderTransactionID:)` shows Apple's PIN sheet and returns the card data again with the PIN inside, without a second tap. Until then `TapToPayReader` declines a PIN request with a sentence that says so.
 - **A BLE PCI PTS reader**, with its vendor SDK.
 
 See [05 §3.2](../docs/05-mobile.md#32-acceptance-modes-and-fallback).
@@ -384,7 +387,7 @@ The code to write, smallest first. Contracts and certifications run alongside ([
 4. **The card readers:**
    - ~~the MPoC seam on Android~~ (#15): built, with a DUKPT emulator the sandbox sells through. What remains is the vendor's SDK module, which needs its contract;
    - ~~the Tap to Pay adapter on iPhone~~ (#16): built, not offered. What remains is Apple's entitlement, a provider for reader tokens and blobs, the token endpoint and the provider's decryptor (or a BLE reader instead);
-   - online PIN for readers: the payment HSM's PIN translation;
+   - ~~online PIN for readers~~ (#10, #15): built, translated by the payment HSM and retried once by both apps. What remains is the acquirer's PIN key from the sponsor's key ceremony, and on iPhone the Tap to Pay provider's PIN token;
    - ~~the apps' terminal key, CSR and mutual-TLS client~~ (#3): built. What remains is the terminal host's public address (`PUBLIC_TERMINAL_URL`) with a certificate phones trust.
 5. **The sponsor's dialect file** (#4) and the converter for its report and chargeback files (#5).
 6. ~~Operator SSO in front of the commands~~ (#24): built. What remains is a back-office UI. ~~The KYB registry check~~ (#25): built. What remains is a provider for individuals' identity, liveness and PEP.

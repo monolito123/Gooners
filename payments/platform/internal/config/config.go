@@ -113,11 +113,14 @@ type Config struct {
 	// or gcp-kms, with KEKKeyID. Card data from terminals: the phones' development format
 	// (CARDDATA_DEV_KEY_HEX), readers' TDES DUKPT with the BDK in memory (CARDDATA_BDK_HEX: the
 	// sandbox and certification), or DUKPT in AWS Payment Cryptography (CARDDATA_HSM_KEY_ARN).
-	// SignerURL is the signer service that holds the receipts and transparency keys; SignerTLS
-	// is the platform's client certificate and the signer's CA.
+	// Online PIN blocks are translated to the PIN key the acquirer shares with the network: in
+	// the payment HSM (CARDDATA_PIN_KEY_ARN, a PEK) or, beside the in-memory BDK, in memory
+	// (CARDDATA_PIN_KEY_HEX). SignerURL is the signer service that holds the receipts and
+	// transparency keys; SignerTLS is the platform's client certificate and the signer's CA.
 	KEKProvider, KEKKeyID, AWSRegion string
-	CardDataBDK                      []byte
+	CardDataBDK, CardDataPINKey      []byte
 	CardDataHSMKeyARN                string
+	CardDataPINKeyARN                string
 	SignerURL                        string
 	SignerTLS                        *TLSFiles
 
@@ -304,6 +307,10 @@ func Read() (*Config, error) {
 		return nil, err
 	}
 	c.CardDataHSMKeyARN = os.Getenv("CARDDATA_HSM_KEY_ARN")
+	if c.CardDataPINKey, err = hexEnv("CARDDATA_PIN_KEY_HEX"); err != nil {
+		return nil, err
+	}
+	c.CardDataPINKeyARN = os.Getenv("CARDDATA_PIN_KEY_ARN")
 	c.SignerURL, c.SignerTLS = os.Getenv("SIGNER_URL"), tlsEnv("SIGNER_TLS")
 	c.TerminalCACert, c.TerminalCAKey, c.TerminalCAKMSKeyID = os.Getenv("TERMINAL_CA_CERT"), os.Getenv("TERMINAL_CA_KEY"), os.Getenv("TERMINAL_CA_KMS_KEY_ID")
 	c.HTTPRequestClientCerts, c.ClientCertHeader = os.Getenv("HTTP_TLS_CLIENT_CERTS") == "request", os.Getenv("CLIENT_CERT_HEADER")
@@ -511,6 +518,12 @@ func (c *Config) Validate() error {
 		return errors.New("config: DUKPT data goes either to the payment HSM (CARDDATA_HSM_KEY_ARN) or to the in-memory BDK (CARDDATA_BDK_HEX), not both")
 	case c.CardDataHSMKeyARN != "" && c.AWSRegion == "":
 		return errors.New("config: CARDDATA_HSM_KEY_ARN needs AWS_REGION")
+	case len(c.CardDataPINKey) != 0 && len(c.CardDataPINKey) != 16:
+		return errors.New("config: CARDDATA_PIN_KEY_HEX is a double-length TDES key (16 bytes)")
+	case len(c.CardDataPINKey) != 0 && c.CardDataHSMKeyARN != "":
+		return errors.New("config: with the payment HSM, the network's PIN key lives in it too: set CARDDATA_PIN_KEY_ARN and unset CARDDATA_PIN_KEY_HEX")
+	case c.CardDataPINKeyARN != "" && c.CardDataHSMKeyARN == "":
+		return errors.New("config: CARDDATA_PIN_KEY_ARN translates PIN blocks from the readers' BDK in the payment HSM: set CARDDATA_HSM_KEY_ARN")
 	case c.SignerURL != "" && (!strings.HasPrefix(c.SignerURL, "https://") || c.SignerTLS == nil || c.SignerTLS.Cert == "" || c.SignerTLS.CA == ""):
 		return errors.New("config: the signer is reached over mutual TLS: SIGNER_URL (https) and SIGNER_TLS_CERT/KEY/CA")
 	case c.SignerURL != "" && (len(c.ReceiptsSecret) > 0 || len(c.TransparencySecret) > 0):
@@ -544,8 +557,8 @@ func (c *Config) Validate() error {
 		switch {
 		case c.KEKProvider == "" || c.KEKProvider == "local" || len(c.VaultKEK) > 0:
 			return errors.New("config: production keeps the KEK in a KMS: set KEK_PROVIDER (aws-kms or gcp-kms) and KEK_KEY_ID, and unset VAULT_KEK_HEX (a software KEK)")
-		case len(c.CardDataDevKey) > 0 || len(c.CardDataBDK) > 0:
-			return errors.New("config: production decrypts card data only in the payment HSM: unset the development card decryptor (CARDDATA_DEV_KEY_HEX) and the in-memory BDK (CARDDATA_BDK_HEX)")
+		case len(c.CardDataDevKey) > 0 || len(c.CardDataBDK) > 0 || len(c.CardDataPINKey) > 0:
+			return errors.New("config: production decrypts card data and translates PINs only in the payment HSM: unset the development card decryptor (CARDDATA_DEV_KEY_HEX), the in-memory BDK (CARDDATA_BDK_HEX) and the in-memory PIN key (CARDDATA_PIN_KEY_HEX)")
 		case c.CardDataHSMKeyARN == "":
 			return errors.New("config: production decrypts readers' DUKPT data in the payment HSM: set CARDDATA_HSM_KEY_ARN (AWS Payment Cryptography) and AWS_REGION")
 		case len(c.ReceiptsSecret) > 0 || len(c.TransparencySecret) > 0:

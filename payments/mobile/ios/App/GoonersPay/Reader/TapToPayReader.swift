@@ -31,7 +31,12 @@ final class TapToPayReader: CardReader, @unchecked Sendable {
         self.token = token
     }
 
-    func read(amount: Money, application: EmvApplication) async throws -> EncryptedCard {
+    func read(amount: Money, application: EmvApplication, pin: Bool) async throws -> EncryptedCard {
+        // Tap to Pay takes a PIN the issuer asks for without a second tap: with the PSP's PIN
+        // token for the declined read, PaymentCardReaderSession.capturePIN(using:cardReaderTransactionID:)
+        // shows Apple's PIN sheet and returns the card data again, the PIN inside. That token
+        // comes with the PSP's integration (above), which does not exist yet.
+        if pin { throw CardReadError(Self.noPIN) }
         // The application (credit or debit) goes with the sale; the reader reads the card the same way.
         let session = try await prepared()
         let request = PaymentCardTransactionRequest(amount: amount.reais, currencyCode: "BRL")
@@ -74,6 +79,7 @@ final class TapToPayReader: CardReader, @unchecked Sendable {
     }
 
     static let unread = "Não deu para ler o cartão. Nenhum valor foi cobrado. Tente de novo."
+    static let noPIN = "O banco pediu a senha, que o Tap to Pay no iPhone ainda não pede aqui. Nenhum valor foi cobrado. Use Pix."
 
     static func message(_ e: PaymentCardReaderSession.ReadError) -> String {
         switch e {

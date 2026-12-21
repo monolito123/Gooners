@@ -11,12 +11,17 @@ import br.com.gooners.pay.core.checkout.InMemoryMethods
 import br.com.gooners.pay.core.checkout.PayMethod
 import br.com.gooners.pay.core.nostr.NostrKeys
 import br.com.gooners.pay.core.mpoc.Dukpt
+import br.com.gooners.pay.core.mpoc.EmulatedMpoc
 import br.com.gooners.pay.core.mpoc.MpocCardReader
 import br.com.gooners.pay.core.mpoc.MpocRequest
 import br.com.gooners.pay.core.mpoc.MpocResult
 import br.com.gooners.pay.core.mpoc.MpocSdk
+import br.com.gooners.pay.core.mpoc.PinBlock
 import br.com.gooners.pay.core.sandbox.CardReadException
 import br.com.gooners.pay.core.sandbox.CardReader
+import br.com.gooners.pay.core.sandbox.DevFormat
+import br.com.gooners.pay.core.sandbox.EmvApplication
+import br.com.gooners.pay.core.sandbox.EncryptedCard
 import br.com.gooners.pay.core.sandbox.SandboxCardReader
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -26,6 +31,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -37,6 +45,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
+import java.util.Base64
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -56,6 +66,8 @@ class CheckoutTest {
     @Volatile private var paidStatus = "captured"
     /** Each card authorization's body and Play-Integrity-Token header. */
     private val authorizations = CopyOnWriteArrayList<Pair<String, String?>>()
+    /** The platform's next answers to card authorizations; an approval once they run out. */
+    private val answers = ConcurrentLinkedQueue<String>()
 
     @After
     fun stop() {
@@ -77,7 +89,7 @@ class CheckoutTest {
                     "POST /v1/payment-intents/pi_1/confirm" -> intent("requires_action",
                         ""","next_action":{"type":"crypto_transfer","asset":"USDT","network":"tron","address":"TQ1","amount":"24.054000","uri":"tron:TQ1?amount=24.054","expires_at":"2026-10-31T12:15:00Z"}""")
                     "GET /v1/payment-intents/pi_1" -> intent(paidStatus, ""","receipt":{"claim_url":"https://r.example/c#k=1"}""")
-                    "POST /v1/terminal/authorizations" ->
+                    "POST /v1/terminal/authorizations" -> answers.poll() ?:
                         """{"status":"approved","payment_intent_id":"pi_1","card":{"brand":"visa","last4":"1111"},"settlement":{"mode":"instant","net_available":12576}}"""
                     "POST /v1/payment-intents/pi_1/cancel" -> if (cancelFails) return MockResponse.Builder().code(503).body("{}").build() else intent("canceled")
                     else -> return MockResponse.Builder().code(404).body("{}").build()
@@ -244,5 +256,124 @@ class CheckoutTest {
         withTimeout(5_000) { c.state.first { it is CheckoutState.Approved } }
         assertEquals(2, authorizations.size)
         assertNull(authorizations[1].second)
+    }
+    /** A reader that remembers, for each read, whether it asked for the PIN and what the checkout showed meanwhile. */
+    private class Watching(private val inner: CardReader, private val shown: () -> CheckoutState) : CardReader by inner {
+        val reads = CopyOnWriteArrayList<Pair<Boolean, CheckoutState>>()
+        override suspend fun read(amount: Money, application: EmvApplication, pin: Boolean): EncryptedCard {
+            reads += pin to shown()
+            return inner.read(amount, application, pin)
+        }
+    }
+
+    private fun bodies() = authorizations.map { Json.parseToJsonElement(it.first).jsonObject }
+
+    @Test
+    fun whenTheBankAsksForThePinTheCustomerTapsAgainAndTypesIt() = runBlocking {
+        val authed = platform()
+        answers += PIN_REQUIRED
+        val bdk = "0123456789ABCDEFFEDCBA9876543210".hexToBytes()
+        val mpoc = EmulatedMpoc(bdk)
+        lateinit var c: CheckoutController
+        val reader = Watching(MpocCardReader(mpoc)) { c.state.value }
+        c = controller({ authed }, reader = { reader })
+        listOf(2, 5, 0, 6, 5).forEach(c::digit)
+        c.charge()
+        c.choose(PayMethod.DEBIT)
+        val paid = withTimeout(5_000) { c.state.first { it is CheckoutState.Approved } } as CheckoutState.Approved
+        assertEquals(PayMethod.DEBIT, paid.paidWith)
+        // The first sale ended with pin_required; a second, on its own intent, carried the PIN.
+        assertEquals(listOf(false to CheckoutState.WaitingForCard(Money(25_065), mpoc.readerName),
+            true to CheckoutState.WaitingForCard(Money(25_065), mpoc.readerName, pin = true)), reader.reads.toList())
+        assertEquals(2, seen.count { it.startsWith("POST /v1/payment-intents ") })
+        assertTrue(seen.toString(), seen.none { "/cancel" in it }) // the first intent ended on the platform
+        val (first, second) = bodies()
+        assertNull(first["pin"])
+        val pin = second["pin"]!!.jsonObject
+        val ksn = second["sred"]!!.jsonObject["ksn"]!!.jsonPrimitive.content
+        assertEquals(Dukpt.PIN_FORMAT_TDES, pin["format"]!!.jsonPrimitive.content)
+        assertEquals(ksn, pin["ksn"]!!.jsonPrimitive.content)
+        val pan = mpoc.panOf(SandboxCardReader.TestCard.VISA_CREDIT)
+        assertEquals(Dukpt.encryptPin(bdk, ksn, PinBlock.format0(PinBlock.TEST_PIN, pan)).toHex(),
+            Base64.getDecoder().decode(pin["ciphertext"]!!.jsonPrimitive.content).toHex())
+
+        // The bank asks again after the PIN: the checkout stops there, with no third tap.
+        c.nextSale()
+        authorizations.clear()
+        answers += PIN_REQUIRED
+        answers += PIN_REQUIRED
+        listOf(2, 5, 0, 6, 5).forEach(c::digit)
+        c.charge()
+        c.choose(PayMethod.CREDIT)
+        val declined = withTimeout(5_000) { c.state.first { it is CheckoutState.Declined } } as CheckoutState.Declined
+        assertEquals(CheckoutController.PIN_AGAIN, declined.message)
+        assertEquals(2, authorizations.size)
+    }
+
+    @Test
+    fun theSandboxReaderPutsThePinInItsDevelopmentBlob() = runBlocking {
+        val authed = platform()
+        answers += PIN_REQUIRED
+        val sandbox = SandboxCardReader(ByteArray(32)).apply { testPin = "4321" }
+        val c = controller({ authed }, reader = { sandbox })
+        listOf(2, 5, 0, 6, 5).forEach(c::digit)
+        c.charge()
+        c.choose(PayMethod.CREDIT)
+        withTimeout(5_000) { c.state.first { it is CheckoutState.Approved } }
+        val cards = bodies().map {
+            val sred = it["sred"]!!.jsonObject
+            assertNull(it["pin"])
+            DevFormat.decrypt(ByteArray(32), sred["ksn"]!!.jsonPrimitive.content, Base64.getDecoder().decode(sred["ciphertext"]!!.jsonPrimitive.content))
+        }
+        assertEquals(listOf(null, PinBlock.format0("4321", cards[1].pan).toHex().uppercase()), cards.map { it.pinBlock })
+    }
+
+    @Test
+    fun aPinTheCardAskedForGoesWithTheFirstTapAndIsNotAskedAgain() = runBlocking {
+        val authed = platform()
+        answers += PIN_REQUIRED
+        val pinBlock = ByteArray(8) { 0x5A }
+        val asked = CopyOnWriteArrayList<MpocRequest>()
+        val sdk = object : MpocSdk {
+            override val readerName = "SDK de teste"
+            override val format = Dukpt.FORMAT_TDES
+            override suspend fun readCard(request: MpocRequest) = MpocResult.Read("FFFF9876543210E00001", ByteArray(16), pinBlock).also { asked += request }
+        }
+        val c = controller({ authed }, reader = { MpocCardReader(sdk) })
+        listOf(2, 5, 0, 6, 5).forEach(c::digit)
+        c.charge()
+        c.choose(PayMethod.DEBIT)
+        val declined = withTimeout(5_000) { c.state.first { it is CheckoutState.Declined } } as CheckoutState.Declined
+        assertEquals(CheckoutController.PIN_AGAIN, declined.message)
+        assertEquals(listOf(false), asked.map { it.pin })
+        assertEquals(Base64.getEncoder().encodeToString(pinBlock), bodies().single()["pin"]!!.jsonObject["ciphertext"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun aPinTheCustomerDidNotTypeCancelsOnlyTheNewIntent() = runBlocking {
+        val authed = platform()
+        answers += PIN_REQUIRED
+        val sdk = object : MpocSdk {
+            override val readerName = "SDK de teste"
+            override val format = Dukpt.FORMAT_TDES
+            override suspend fun readCard(request: MpocRequest) =
+                if (request.pin) MpocResult.Failed(MpocResult.Reason.PIN_CANCELLED) else MpocResult.Read("FFFF9876543210E00001", ByteArray(16))
+        }
+        val c = controller({ authed }, reader = { MpocCardReader(sdk) })
+        listOf(2, 5, 0, 6, 5).forEach(c::digit)
+        c.charge()
+        c.choose(PayMethod.DEBIT)
+        val declined = withTimeout(5_000) { c.state.first { it is CheckoutState.Declined } } as CheckoutState.Declined
+        assertEquals(MpocResult.Reason.PIN_CANCELLED.message, declined.message)
+        // The first intent ended with pin_required on the platform; the app cancels only the second.
+        withTimeout(5_000) { while (seen.none { "/cancel" in it }) delay(10) }
+        delay(100)
+        assertEquals(1, seen.count { it.startsWith("POST /v1/payment-intents/pi_1/cancel") })
+        assertEquals(1, authorizations.size)
+    }
+
+    private companion object {
+        const val PIN_REQUIRED = """{"status":"pin_required","payment_intent_id":"pi_1","response_code":"65","decline_code":"authentication_required",""" +
+            """"customer_message":"Digite a senha do cartão.","card":{"brand":"visa","last4":"1111"}}"""
     }
 }

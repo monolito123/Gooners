@@ -62,7 +62,8 @@ func TestProductionRefusesSoftwareKeys(t *testing.T) {
 			c.KEKProvider, c.KEKKeyID, c.AWSRegion = "aws-kms", "alias/goonerspay-vault", "sa-east-1"
 		}},
 		{"VAULT_KEK_HEX", func(c *Config) { c.VaultKEK = nil }},
-		{"development card decryptor", func(c *Config) { c.CardDataDevKey = nil }},
+		{"development card decryptor", func(c *Config) { c.CardDataDevKey, c.CardDataPINKey = nil, make([]byte, 16) }},
+		{"CARDDATA_PIN_KEY_HEX", func(c *Config) { c.CardDataPINKey = nil }},
 		{"CARDDATA_HSM_KEY_ARN", func(c *Config) { c.CardDataHSMKeyARN = "arn:aws:payment-cryptography:sa-east-1:111122223333:key/bdk" }},
 		{"receipts key", func(c *Config) { c.ReceiptsSecret = nil }},
 		{"SIGNER_URL", func(c *Config) {
@@ -316,5 +317,55 @@ func TestTerminalCASettings(t *testing.T) {
 		if (tc.want == "" && err != nil) || (tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want))) {
 			t.Errorf("%+v: %v", tc, err)
 		}
+	}
+}
+
+// The network's PIN key goes where the readers' BDK is: in memory beside an in-memory BDK, or in
+// the payment HSM beside the HSM's BDK.
+func TestPINKeyFollowsTheBDK(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		set  func(*Config)
+		want string
+	}{
+		{"a short key", func(c *Config) { c.CardDataPINKey = make([]byte, 8) }, "double-length"},
+		{"in memory beside the HSM", func(c *Config) {
+			c.CardDataHSMKeyARN, c.AWSRegion, c.CardDataPINKey = "arn:aws:payment-cryptography:sa-east-1:111122223333:key/bdk", "sa-east-1", make([]byte, 16)
+		}, "CARDDATA_PIN_KEY_ARN"},
+		{"in the HSM with no BDK there", func(c *Config) {
+			c.CardDataPINKeyARN = "arn:aws:payment-cryptography:sa-east-1:111122223333:key/pek"
+		}, "CARDDATA_HSM_KEY_ARN"},
+		{"in memory beside the in-memory BDK", func(c *Config) { c.CardDataBDK, c.CardDataPINKey = make([]byte, 16), make([]byte, 16) }, ""},
+		{"in the HSM beside its BDK", func(c *Config) {
+			c.CardDataHSMKeyARN, c.AWSRegion = "arn:aws:payment-cryptography:sa-east-1:111122223333:key/bdk", "sa-east-1"
+			c.CardDataPINKeyARN = "arn:aws:payment-cryptography:sa-east-1:111122223333:key/pek"
+		}, ""},
+	} {
+		cfg := base()
+		c.set(cfg)
+		err := cfg.Validate()
+		if (c.want == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), c.want)) {
+			t.Errorf("%s: %v", c.name, err)
+		}
+	}
+	cfg := base()
+	state := func() string {
+		for _, i := range cfg.Integrations() {
+			if i.Name == "Payment HSM (online PIN)" {
+				return i.State
+			}
+		}
+		return "missing"
+	}
+	if s := state(); s != Off {
+		t.Errorf("no PIN key: %s", s)
+	}
+	cfg.CardDataPINKey = make([]byte, 16)
+	if s := state(); s != Simulated {
+		t.Errorf("PIN key in memory: %s", s)
+	}
+	cfg.CardDataPINKey, cfg.CardDataPINKeyARN = nil, "arn:aws:payment-cryptography:sa-east-1:111122223333:key/pek"
+	if s := state(); s != Live {
+		t.Errorf("PEK in the HSM: %s", s)
 	}
 }

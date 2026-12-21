@@ -9,12 +9,20 @@
 //	..61 → 61 exceeds limit         ..65 → 65 PIN required (soft)   ..91 → 91 issuer unavailable
 //	..96 → 96 system malfunction    ..98 → no response (timeout)    ..99 → late response (LateDelay)
 //	anything else → 00 approved with a 6-character authorization code
+//
+// With PINKey set, the issuer checks online PINs (DE 52, ISO 9564-1 format 0 under that key):
+// a PIN other than TestPIN, or a block for another card, is declined 55; the right one approves
+// an authorization the script would have answered 65 (PIN required), since the PIN it asked
+// for came.
 package schemesim
 
 import (
 	"context"
+	"crypto/des" // #nosec G502 -- DE 52 carries TDES PIN blocks
 	"crypto/rand"
+	"crypto/subtle"
 	"crypto/tls"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -25,6 +33,7 @@ import (
 	"time"
 
 	"github.com/monolito123/Gooners/payments/platform/pkg/iso8583"
+	"github.com/monolito123/Gooners/payments/platform/pkg/pinblock"
 )
 
 // Sim is a running simulator.
@@ -34,7 +43,12 @@ type Sim struct {
 	LateDelay time.Duration
 	// RequireSignOn makes the host refuse financial messages before a 0800/001 on the connection.
 	RequireSignOn bool
-	Logger        *slog.Logger
+	// PINKey is the double-length TDES key the acquirer encrypts DE 52 under (the network's PIN
+	// key). Without it, PIN blocks are not checked.
+	PINKey []byte
+	// TestPIN is every test card's PIN (default 1234), as in scheme test environments.
+	TestPIN string
+	Logger  *slog.Logger
 
 	mu       sync.Mutex
 	received []*iso8583.Message
@@ -209,6 +223,12 @@ func (s *Sim) handle(m *iso8583.Message, write func(*iso8583.Message)) {
 			case "99":
 				time.Sleep(s.LateDelay)
 			}
+			if m.Has(52) && len(s.PINKey) > 0 && (rc == "00" || rc == "65") {
+				rc = "55"
+				if s.pinMatches(m) {
+					rc = "00"
+				}
+			}
 		}
 		resp := echoResponse(m, rc, echoed...)
 		if rc == "00" {
@@ -236,6 +256,33 @@ func (s *Sim) handle(m *iso8583.Message, write func(*iso8583.Message)) {
 	default:
 		s.Logger.Warn("schemesim: unsupported MTI", "mti", m.MTI)
 	}
+}
+
+// pinMatches decrypts DE 52 with the network's PIN key and compares its PIN with the test cards'.
+func (s *Sim) pinMatches(m *iso8583.Message) bool {
+	enc, err := hex.DecodeString(m.Get(52))
+	if err != nil || len(enc) != 8 || len(s.PINKey) != 16 {
+		return false
+	}
+	pan := m.Get(2)
+	if pan == "" { // track 2 only: the PAN is before the separator
+		pan, _, _ = strings.Cut(strings.ReplaceAll(m.Get(35), "D", "="), "=")
+	}
+	// A double-length key is used as K1 K2 K1.
+	k := append(append([]byte{}, s.PINKey...), s.PINKey[:8]...)
+	c, err := des.NewTripleDESCipher(k) // #nosec G405 -- DE 52 is a TDES PIN block (ISO 9564-1 format 0)
+	if err != nil {
+		return false
+	}
+	blk := make([]byte, 8)
+	c.Decrypt(blk, enc)
+	defer clear(blk)
+	pin, err := pinblock.PINFromFormat0(blk, pan)
+	want := s.TestPIN
+	if want == "" {
+		want = "1234"
+	}
+	return err == nil && subtle.ConstantTimeCompare([]byte(pin), []byte(want)) == 1
 }
 
 // SendEcho makes the simulator initiate a 0800/301 on every connection (host-initiated echo).

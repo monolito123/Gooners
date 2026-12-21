@@ -470,7 +470,11 @@ func (s *Server) terminalAuthorization(w http.ResponseWriter, r *http.Request) {
 			KSN        string `json:"ksn"`
 			Ciphertext string `json:"ciphertext"`
 		} `json:"sred"`
-		PIN        any `json:"pin"`
+		PIN *struct {
+			Format     string `json:"format"`
+			KSN        string `json:"ksn"`
+			Ciphertext string `json:"ciphertext"`
+		} `json:"pin"`
 		DeviceRisk *struct {
 			Score   float64  `json:"score"`
 			Model   string   `json:"model"`
@@ -540,6 +544,14 @@ func (s *Server) terminalAuthorization(w http.ResponseWriter, r *http.Request) {
 	ta := payments.TerminalAuth{
 		PaymentIntentID: in.PaymentIntentID, TerminalID: in.TerminalID, TerminalSTAN: in.STAN, LocalTime: local, Application: in.EMVApplication,
 		Format: in.SRED.Format, KSN: in.SRED.KSN, Ciphertext: ct, JournalEventID: in.JournalEventID,
+	}
+	if in.PIN != nil {
+		blk, err := base64.StdEncoding.DecodeString(in.PIN.Ciphertext)
+		if err != nil || len(blk) == 0 {
+			problem(w, r, http.StatusBadRequest, "bad-ciphertext", "pin.ciphertext must be base64", "")
+			return
+		}
+		ta.PIN = &payments.EncryptedPIN{Format: in.PIN.Format, KSN: in.PIN.KSN, Block: blk}
 	}
 	if in.DeviceRisk != nil {
 		if ta.Device, err = payments.DeviceRisk(in.DeviceRisk.Score, in.DeviceRisk.Model, in.DeviceRisk.Signals); err != nil {

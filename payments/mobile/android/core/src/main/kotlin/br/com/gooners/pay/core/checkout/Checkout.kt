@@ -6,9 +6,11 @@ import br.com.gooners.pay.core.api.DeviceRisk
 import br.com.gooners.pay.core.api.GoonersPayApi
 import br.com.gooners.pay.core.api.Installments
 import br.com.gooners.pay.core.api.IntentCreate
+import br.com.gooners.pay.core.api.OnlinePin
 import br.com.gooners.pay.core.api.Sred
 import br.com.gooners.pay.core.api.TerminalAuthorization
 import br.com.gooners.pay.core.api.TerminalResult
+import br.com.gooners.pay.core.base64
 import br.com.gooners.pay.core.journal.Journal
 import br.com.gooners.pay.core.pix.BrCode
 import br.com.gooners.pay.core.risk.RiskMonitor
@@ -52,7 +54,8 @@ sealed interface CheckoutState {
     data class Entering(val amount: Money = Money.zero(), val repeat: PayMethod? = null) : CheckoutState
     /** The method sheet, the last method first. */
     data class ChoosingMethod(val amount: Money, val methods: List<PayMethod>) : CheckoutState
-    data class WaitingForCard(val amount: Money, val readerName: String) : CheckoutState
+    /** pin: the bank asked for the card's PIN, so the customer taps again and types it. */
+    data class WaitingForCard(val amount: Money, val readerName: String, val pin: Boolean = false) : CheckoutState
     data class Authorizing(val amount: Money) : CheckoutState
     data class PixQr(val amount: Money, val intentId: String, val brCode: String) : CheckoutState
     /** Send exactly units of asset on network to address before expiresAt. */
@@ -266,28 +269,42 @@ class CheckoutController(
                 val terminal = authed.session.terminalId
                     ?: return@launch fail(amount, "Este aparelho não tem terminal de cartão. Nenhum valor foi cobrado. Use Pix.")
                 val parcelas = installments.takeIf { it > 1 && application == EmvApplication.CREDIT }?.let { Installments(it) }
-                val intent = authed.createIntent(IntentCreate(amount = amount.centavos, channel = "card_present", installments = parcelas))
-                intentId = intent.id
                 val r = reader()
-                _state.value = CheckoutState.WaitingForCard(amount, r.name)
-                val card = r.read(amount, application)
-                // Posture reads files (root, hooks): off the main thread.
-                val report = withContext(Dispatchers.Default) { risk.tapped(amount) }
-                _state.value = CheckoutState.Authorizing(amount)
-                val stanValue = stan.next()
-                val tap = journal()?.let { runCatching { it.append("tap_started", JsonObject(mapOf("payment_intent_id" to JsonPrimitive(intent.id),
-                    "amount" to Journal.amount(amount.centavos), "terminal_id" to JsonPrimitive(terminal), "stan" to JsonPrimitive(stanValue)))) }.getOrNull() }
-                sent = true
-                val result = authed.authorize(TerminalAuthorization(intent.id, terminal, stanValue, application.wire,
-                    localTime(Instant.now()), Sred(card.format, card.ksn, card.base64Ciphertext()), tap?.id,
-                    DeviceRisk(report.milli / 1000.0, report.model, report.signals)))
-                risk.result(result.status)
-                log("auth_result", intent.id, amount, "result" to journalResult(result.status), "stan" to stanValue)
-                when (val o = outcome(amount, result)) {
-                    is CheckoutState.Approved -> approved(o.copy(intentId = intent.id,
-                        paidWith = if (application == EmvApplication.DEBIT) PayMethod.DEBIT else PayMethod.CREDIT,
-                        method = listOfNotNull(o.method.ifEmpty { null }, parcelas?.let { "${it.count}×" }).joinToString(" · ")))
-                    else -> _state.value = o
+                // The bank may ask for the card's PIN (pin_required). That sale is over, so the
+                // checkout starts one more on a new intent: the customer taps again and types the PIN.
+                var pin = false
+                while (true) {
+                    intentId = null
+                    sent = false
+                    val intent = authed.createIntent(IntentCreate(amount = amount.centavos, channel = "card_present", installments = parcelas))
+                    intentId = intent.id
+                    _state.value = CheckoutState.WaitingForCard(amount, r.name, pin)
+                    val card = r.read(amount, application, pin)
+                    // Posture reads files (root, hooks): off the main thread.
+                    val report = withContext(Dispatchers.Default) { risk.tapped(amount) }
+                    _state.value = CheckoutState.Authorizing(amount)
+                    val stanValue = stan.next()
+                    val tap = journal()?.let { runCatching { it.append("tap_started", JsonObject(mapOf("payment_intent_id" to JsonPrimitive(intent.id),
+                        "amount" to Journal.amount(amount.centavos), "terminal_id" to JsonPrimitive(terminal), "stan" to JsonPrimitive(stanValue)))) }.getOrNull() }
+                    sent = true
+                    val result = authed.authorize(TerminalAuthorization(intent.id, terminal, stanValue, application.wire,
+                        localTime(Instant.now()), Sred(card.format, card.ksn, card.base64Ciphertext()), tap?.id,
+                        DeviceRisk(report.milli / 1000.0, report.model, report.signals),
+                        card.pin?.let { OnlinePin(it.format, it.ksn, base64(it.block)) }))
+                    risk.result(result.status)
+                    log("auth_result", intent.id, amount, "result" to journalResult(result.status), "stan" to stanValue)
+                    // Once a PIN went with the card, asking again would only repeat the answer.
+                    if (result.status == "pin_required" && !pin && card.pin == null) {
+                        pin = true
+                        continue
+                    }
+                    when (val o = outcome(amount, result)) {
+                        is CheckoutState.Approved -> approved(o.copy(intentId = intent.id,
+                            paidWith = if (application == EmvApplication.DEBIT) PayMethod.DEBIT else PayMethod.CREDIT,
+                            method = listOfNotNull(o.method.ifEmpty { null }, parcelas?.let { "${it.count}×" }).joinToString(" · ")))
+                        else -> _state.value = o
+                    }
+                    break
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 abandon(intentId, sent)
@@ -397,6 +414,7 @@ class CheckoutController(
         fun localTime(at: Instant): String =
             DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(at.atOffset(ZoneOffset.UTC).withNano(0))
 
+        const val PIN_AGAIN = "O banco do cliente pediu a senha de novo. Nenhum valor foi cobrado. Tente outro cartão ou Pix."
         const val CRYPTO_REVIEW = "O pagamento chegou e passa por uma verificação de segurança. A venda entra no saldo assim que ela terminar; acompanhe em Vendas. Pode seguir atendendo."
         const val CRYPTO_RETURN = "Venda em cripto não se desfaz pelo app. A venda continua valendo: para devolver, peça o endereço da carteira do cliente e envie pelo console (Cripto › Enviar)."
 
@@ -411,7 +429,8 @@ class CheckoutController(
             "approved" -> CheckoutState.Approved(amount, listOfNotNull(r.card?.brand?.replaceFirstChar { it.uppercase() }, r.card?.last4?.let { "•••• $it" }).joinToString(" "),
                 r.receipt?.claimQr, r.settlement?.netAvailable, r.settlement?.mode == "instant", r.settlement?.held == true)
             "timeout" -> CheckoutState.Declined(amount, "Tempo esgotado. Nenhum valor foi cobrado. Aproxime o cartão de novo.")
-            "pin_required" -> CheckoutState.Declined(amount, "Este cartão pede senha. Nenhum valor foi cobrado. Use o débito com senha ou Pix.")
+            // Reached only after a PIN went with the card: the checkout asks for it once (card()).
+            "pin_required" -> CheckoutState.Declined(amount, PIN_AGAIN)
             else -> CheckoutState.Declined(amount, r.customerMessage ?: "Pagamento recusado pelo banco do cliente. Nenhum valor foi cobrado. Tente outro cartão ou Pix.")
         }
 

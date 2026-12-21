@@ -22,7 +22,7 @@ private final class Counter: StanSource, @unchecked Sendable {
 private struct Unread: CardReader {
     static let message = "O cartão não foi aproximado a tempo. Nenhum valor foi cobrado. Tente de novo."
     let name = "Leitor de teste"
-    func read(amount: Money, application: EmvApplication) async throws -> EncryptedCard { throw CardReadError(Self.message) }
+    func read(amount: Money, application: EmvApplication, pin: Bool) async throws -> EncryptedCard { throw CardReadError(Self.message) }
 }
 
 /// The app's protocol against a live sandbox (go run ./cmd/smoke -serve FILE, then
@@ -76,7 +76,8 @@ final class SandboxIntegrationTests: XCTestCase {
 
         // A card sale through the real checkout controller and the sandbox reader.
         let reader = SandboxCardReader(devKey: Data(hex: info.devCardKey)!, card: .mastercard)
-        let checkout = CheckoutController(api: { authed }, reader: { reader }, stan: Counter(), pixPoll: .milliseconds(200), journal: { journal })
+        let stans = Counter() // one terminal, one counter: a STAN is used once a day
+        let checkout = CheckoutController(api: { authed }, reader: { reader }, stan: stans, pixPoll: .milliseconds(200), journal: { journal })
         func settled() async throws -> CheckoutState {
             for _ in 0..<300 {
                 if checkout.state.isFinal { return checkout.state }
@@ -94,6 +95,29 @@ final class SandboxIntegrationTests: XCTestCase {
         XCTAssertTrue(paid.method.contains("5555") || paid.method.contains("4444"), paid.method)
         XCTAssertTrue(paid.claimURL?.contains("#k=") ?? false)
         XCTAssertEqual(paid.returnsIn, .seconds(4)) // back to the keypad by itself (docs/06 §5)
+
+        // Online PIN: the sandbox issuer asks for the PIN of amounts ending in 65. The customer
+        // taps again and types it (the development format carries it in its blob); the issuer
+        // checks it, and a wrong one is declined.
+        let pinReader = SandboxCardReader(devKey: Data(hex: info.devCardKey)!, card: .elo)
+        let pinSales = CheckoutController(api: { authed }, reader: { pinReader }, stan: stans, pixPoll: .milliseconds(200), journal: { journal })
+        func sellWithPIN(_ digits: [Int]) async throws -> CheckoutState {
+            for d in digits { pinSales.digit(d) }
+            pinSales.charge()
+            pinSales.card(.debit)
+            var ended = pinSales.state
+            for _ in 0..<300 where !ended.isFinal {
+                try await Task.sleep(for: .milliseconds(100))
+                ended = pinSales.state
+            }
+            pinSales.nextSale()
+            return ended
+        }
+        let withPIN = try await sellWithPIN([2, 7, 0, 6, 5])
+        guard case .approved = withPIN else { return XCTFail("\(withPIN)") }
+        pinReader.testPIN = "4321"
+        let wrongPIN = try await sellWithPIN([3, 1, 0, 6, 5])
+        XCTAssertEqual(wrongPIN, .declined(Money(31_065), message: "Senha incorreta. Tente de novo."))
 
         // A reader that reads nothing (the customer took the card away): the cashier sees the
         // reader's sentence, and the app cancels the intent nothing was sent for.

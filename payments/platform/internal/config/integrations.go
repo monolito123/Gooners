@@ -153,6 +153,16 @@ func (c *Config) Integrations() []Integration {
 			h.State, h.Detail = Off, "no card-data decryptor"
 		}
 		add(h)
+		pin := Integration{Name: "Payment HSM (online PIN)", For: "translating readers' PIN blocks to the PIN key shared with the network", Settings: []string{"CARDDATA_PIN_KEY_ARN"}}
+		switch {
+		case c.CardDataPINKeyARN != "":
+			pin.State, pin.Detail = Live, "AWS Payment Cryptography "+c.CardDataPINKeyARN
+		case len(c.CardDataPINKey) > 0:
+			pin.State, pin.Detail = Simulated, "the network's PIN key in memory (CARDDATA_PIN_KEY_HEX)"
+		default:
+			pin.State, pin.Detail = Off, "no PIN key: a card that asks for its PIN cannot finish (pin_required)"
+		}
+		add(pin)
 		sg := Integration{Name: "Signer (receipts and transparency keys)", For: "signing receipts, statements and the daily root", Settings: []string{"SIGNER_URL", "SIGNER_TLS_CERT/KEY/CA"}, Production: true}
 		switch {
 		case c.SignerURL != "":

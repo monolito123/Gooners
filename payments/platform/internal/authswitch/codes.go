@@ -62,7 +62,14 @@ func Classify(rc string) (d Decline, ok bool) {
 // MerchantAdvice applies a Mastercard merchant advice code (DE 48 SE 84), which overrides
 // the platform's own policy: 01 update account data, 02 retry later, 03 never retry,
 // 21 cancel the recurring mandate, 24–30 retry after a stated interval.
+//
+// A step-up (online PIN, 3DS) is the issuer asking the cardholder to authenticate now, and the
+// advice about when to retry concerns resubmitting the same request: only 03 and 21, which
+// refuse any retry, override it.
 func MerchantAdvice(d Decline, mac string) Decline {
+	if d.Retry == RetryStepUp && mac != "03" && mac != "21" {
+		return d
+	}
 	switch mac {
 	case "01":
 		d.Retry = RetryCorrect

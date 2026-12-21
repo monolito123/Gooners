@@ -32,11 +32,15 @@ struct ChargeView: View {
             ChargeButton(enabled: !amount.isZero, repeating: last, charge: co.charge, repeatLast: co.repeatLast)
         case let .choosingMethod(amount, methods):
             MethodSheet(amount: amount, methods: methods, sandboxReader: model.sandboxReader, choose: { co.choose($0, installments: $1) }, back: co.back)
-        case let .waitingForCard(amount, readerName):
+        case let .waitingForCard(amount, readerName, pin):
             AmountText(amount: amount)
             Spacer().frame(height: 24)
             TapTarget()
-            Text("Aproxime o cartão").font(.title2)
+            Text(pin ? "Aproxime de novo e digite a senha" : "Aproxime o cartão").font(.title2).multilineTextAlignment(.center)
+            if pin {
+                Text("O banco do cliente pediu a senha do cartão. Nada foi cobrado ainda.")
+                    .foregroundStyle(Theme.textSecondary).multilineTextAlignment(.center)
+            }
             Text(readerName).foregroundStyle(Theme.textSecondary)
             Spacer()
             Button("Cancelar") { co.back() }.quietAction()

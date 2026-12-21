@@ -2,7 +2,9 @@ package br.com.gooners.pay.core.sandbox
 
 import br.com.gooners.pay.core.Money
 import br.com.gooners.pay.core.base64
+import br.com.gooners.pay.core.mpoc.PinBlock
 import br.com.gooners.pay.core.randomBytes
+import br.com.gooners.pay.core.toHex
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -13,8 +15,19 @@ import javax.crypto.spec.SecretKeySpec
 /** The EMV application the cashier chose (Brazilian combo cards carry both). */
 enum class EmvApplication(val wire: String) { CREDIT("credit"), DEBIT("debit") }
 
-/** Card data encrypted on the device for the platform's decryptor; the app never sees it in the clear in production. */
-data class EncryptedCard(val format: String, val ksn: String, val ciphertext: ByteArray)
+/**
+ * Card data encrypted on the device for the platform's decryptor; the app never sees it in the
+ * clear in production. pin is the customer's PIN when one was typed (a development blob carries
+ * it inside instead).
+ */
+data class EncryptedCard(val format: String, val ksn: String, val ciphertext: ByteArray, val pin: EncryptedPin? = null)
+
+/**
+ * The customer's PIN as the reader encrypted it: an ISO 9564 PIN block under the reader's DUKPT
+ * PIN key ([br.com.gooners.pay.core.mpoc.Dukpt.PIN_FORMAT_TDES] or PIN_FORMAT_AES128). Only the
+ * platform's payment HSM translates it, to the card network's key; nobody sees the PIN.
+ */
+data class EncryptedPin(val format: String, val ksn: String, val block: ByteArray)
 
 /**
  * Where card data comes from. In production this is the licensed MPoC SDK (Android, through
@@ -26,8 +39,12 @@ interface CardReader {
     /** Human-readable name shown on the waiting screen. */
     val name: String
 
-    /** Throws [CardReadException] when no card was read: nothing was sent, so nothing was charged. */
-    suspend fun read(amount: Money, application: EmvApplication): EncryptedCard
+    /**
+     * Throws [CardReadException] when no card was read: nothing was sent, so nothing was charged.
+     * With [pin] the customer also types the card's PIN, because the bank asked for it
+     * (pin_required); the reader encrypts it inside its secure boundary.
+     */
+    suspend fun read(amount: Money, application: EmvApplication, pin: Boolean = false): EncryptedCard
 }
 
 /**
@@ -111,6 +128,9 @@ object DevFormat {
  */
 class SandboxCardReader(private val devKey: ByteArray, override var card: TestCard = TestCard.VISA_CREDIT) : CardReader, TestCardChoice {
     override val name = "Leitor de teste (sandbox)"
+
+    /** The PIN the "customer" types when the bank asks for one; the sandbox issuer takes [PinBlock.TEST_PIN]. */
+    var testPin = PinBlock.TEST_PIN
     private var ksnCounter = 0
     private val deck = TestCardDeck()
 
@@ -123,11 +143,14 @@ class SandboxCardReader(private val devKey: ByteArray, override var card: TestCa
         ELO("6362970000457013", "A0000004942010", "Elo"),
     }
 
-    override suspend fun read(amount: Money, application: EmvApplication): EncryptedCard {
+    override suspend fun read(amount: Money, application: EmvApplication, pin: Boolean): EncryptedCard {
         val c = card
         val (pan, atc) = deck.tap(c)
         val ksn = synchronized(this) { ksnCounter++; "FFFF9876543210E" + ksnCounter.toString().padStart(5, '0') }
-        val dev = DevCard(pan = pan, expiry = "2911", aid = c.aid, emv = TestCardDeck.emv(atc))
+        // The development format carries the PIN as a clear format 0 block; the platform encrypts
+        // it under the network's key, as the payment HSM translates a reader's.
+        val dev = DevCard(pan = pan, expiry = "2911", aid = c.aid, emv = TestCardDeck.emv(atc),
+            pinBlock = if (pin) PinBlock.format0(testPin, pan).toHex().uppercase() else null)
         return EncryptedCard(DevFormat.NAME, ksn, DevFormat.encrypt(devKey, ksn, dev))
     }
 

@@ -445,7 +445,27 @@ Sent by the MPoC SDK inside the merchant app to `terminal.goonerspay.example` ov
 
 The example's blob is real: under the ANSI X9.24-1 test BDK `0123456789ABCDEFFEDCBA9876543210` it decrypts to a Visa test card ending in 0119 (AID A0000000031010) and the sale's EMV data. A format the platform has no decryptor for is refused with `422`, and the payment intent fails; a Tap to Pay on iPhone blob, which has no `ksn`, needs its payment service provider's decryptor first.
 
-**Online PIN is not built for readers.** Only the development format carries a PIN block today (its `pin_block`). A reader's PIN block is encrypted under the transaction's DUKPT PIN key and must be translated by the payment HSM to the PIN key shared with the acquirer; that translation is not built, and the separate `pin` field is reserved and ignored. Until it is, a card that asks for its PIN (`pin_required`) cannot finish with a DUKPT reader.
+**Online PIN.** When the card's kernel or the issuer asks for the PIN (`pin_required`), the app starts a new payment intent and the reader takes the card again, with the PIN entered on its PIN pad. It asks once: a second `pin_required` after a PIN ends the sale. The PIN pad encrypts an ISO 9564-1 PIN block under the same transaction's DUKPT PIN key, and the app sends it as `pin`, beside `sred`:
+
+```json
+{
+  "pin": { "format": "dukpt-tdes-iso0-v1", "ksn": "FFFF9876543210E00011", "ciphertext": "lGxcutze8Xs=" }
+}
+```
+
+| Format | What it is | Who translates it |
+|---|---|---|
+| `dukpt-tdes-iso0-v1` | A format 0 PIN block, TDES-ECB under the transaction's DUKPT PIN-encryption key (ANSI X9.24-1:2009); `ksn` has 20 hex digits | The payment HSM; in the sandbox, the BDK and the network's PIN key in memory (`CARDDATA_PIN_KEY_HEX`) |
+| `dukpt-aes128-iso4-v1` | A format 4 PIN block under AES DUKPT (ANSI X9.24-3:2017); `ksn` has 24 hex digits | The payment HSM only |
+
+The payment HSM translates the block to a format 0 block under the PIN key the acquirer shares with the network (`CARDDATA_PIN_KEY_ARN`, a PEK imported in the sponsor's key ceremony). The translation is bound to the card's PAN, and the clear PIN never leaves the HSM. The translated block travels in DE 52.
+
+- A block the HSM refuses, such as one built for another card or under another key, gets `422`, and the payment intent fails.
+- An incorrect PIN is the issuer's to refuse: `declined` with `incorrect_pin`.
+- A sale approved with the PIN answers `cvm: "online_pin"`, and its receipt says so too.
+- Where no PIN key is configured, a `pin` is refused with `422` rather than dropped.
+
+The example's block is real: PIN 1234 for the Visa test card ending in 0119, under the ANSI test BDK. The sandbox's issuer accepts PIN 1234 for every test card. The development format carries its PIN inside `sred`, as a clear format 0 block.
 
 **App Attest assertion.** An iPhone attested with App Attest sends `App-Attest-Assertion`, the assertion its attested Secure Enclave key makes over SHA-256 of the exact request body, with a counter that only goes up. Without it, from another key, over another body, or with a counter already used, the request gets `403` (`assertion-invalid`) before anything reaches the card network. Android needs no assertion: its sessions are pinned to the hardware key it attested, which signs every DPoP proof.
 

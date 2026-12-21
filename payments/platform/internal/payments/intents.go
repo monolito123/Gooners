@@ -229,6 +229,9 @@ func (s *Service) claim(ctx context.Context, tenantID, id, to string, from ...st
 
 // ---------------------------------------------------------------- card present
 
+// EncryptedPIN is a reader's online PIN block, as the terminal sends it.
+type EncryptedPIN = carddata.EncryptedPIN
+
 // TerminalAuth is a card-present authorization from a terminal.
 type TerminalAuth struct {
 	PaymentIntentID string
@@ -238,8 +241,10 @@ type TerminalAuth struct {
 	Application     string // credit or debit (the AID the kernel selected)
 	Format, KSN     string
 	Ciphertext      []byte
-	Device          risk.Device // the phone's own score (docs/07 §3), inside the authenticated request
-	JournalEventID  string
+	// PIN is the reader's encrypted PIN block, when the cardholder entered the PIN (online PIN).
+	PIN            *EncryptedPIN
+	Device         risk.Device // the phone's own score (docs/07 §3), inside the authenticated request
+	JournalEventID string
 }
 
 // IssuerResponse is what the issuer sent back for the card (DE 55): the ARPC and any issuer
@@ -250,17 +255,19 @@ type IssuerResponse struct {
 
 // TerminalResult is returned to the terminal.
 type TerminalResult struct {
-	Status          string          `json:"status"`
-	PaymentIntentID string          `json:"payment_intent_id"`
-	ResponseCode    string          `json:"response_code,omitempty"`
-	AuthCode        string          `json:"authorization_code,omitempty"`
-	RRN             string          `json:"rrn,omitempty"`
-	DeclineCode     string          `json:"decline_code,omitempty"`
-	CustomerMessage string          `json:"customer_message,omitempty"`
-	Card            map[string]any  `json:"card,omitempty"`
-	IssuerResponse  *IssuerResponse `json:"issuer_response,omitempty"`
-	Receipt         map[string]any  `json:"receipt,omitempty"`
-	Settlement      map[string]any  `json:"settlement,omitempty"`
+	Status          string         `json:"status"`
+	PaymentIntentID string         `json:"payment_intent_id"`
+	ResponseCode    string         `json:"response_code,omitempty"`
+	AuthCode        string         `json:"authorization_code,omitempty"`
+	RRN             string         `json:"rrn,omitempty"`
+	DeclineCode     string         `json:"decline_code,omitempty"`
+	CustomerMessage string         `json:"customer_message,omitempty"`
+	Card            map[string]any `json:"card,omitempty"`
+	// CVM is how the cardholder was verified: online_pin when the issuer approved the PIN.
+	CVM            string          `json:"cvm,omitempty"`
+	IssuerResponse *IssuerResponse `json:"issuer_response,omitempty"`
+	Receipt        map[string]any  `json:"receipt,omitempty"`
+	Settlement     map[string]any  `json:"settlement,omitempty"`
 }
 
 // AuthorizeTerminal decrypts the card data, authorizes through the switch and, on approval,
@@ -304,6 +311,27 @@ func (s *Service) AuthorizeTerminal(ctx context.Context, tenantID string, ta Ter
 	if err != nil {
 		fail("processing_error")
 		return nil, invalid("card data: %v", err)
+	}
+	if ta.PIN != nil {
+		// The reader's PIN block goes to the network's PIN key inside the payment HSM, bound to
+		// this card's PAN (carddata/pin.go).
+		switch {
+		case card.PINBlockHex != "":
+			err = errors.New("the card data already carries a PIN")
+		case s.pins == nil:
+			err = errors.New("online PIN is not set up here")
+		default:
+			card.PINBlockHex, err = s.pins.TranslatePIN(ctx, *ta.PIN, card.PAN)
+		}
+		if err != nil {
+			card = carddata.Card{}
+			fail("processing_error")
+			return nil, invalid("pin: %v", err)
+		}
+	}
+	cvm := "no_cvm"
+	if card.PINBlockHex != "" {
+		cvm = "online_pin"
 	}
 	brand := carddata.BrandFromAID(card.AID)
 	if brand == "" {
@@ -398,6 +426,9 @@ func (s *Service) AuthorizeTerminal(ctx context.Context, tenantID string, ta Ter
 		return nil, err
 	}
 	out.Status = "approved"
+	if cvm == "online_pin" {
+		out.CVM = cvm
+	}
 	s.riskOutcome(ctx, ra, out.Status)
 	if hold {
 		s.openReview(ctx, tenantID, m.ID, ta.TerminalID, pi.ID, ra)
@@ -405,7 +436,7 @@ func (s *Service) AuthorizeTerminal(ctx context.Context, tenantID string, ta Ter
 	mAuthorizations.Inc(out.Status)
 	out.Settlement = settle
 	out.Receipt = s.issueReceipt(ctx, tenantID, pi, m, map[string]any{
-		"type": "card", "brand": brand, "funding": funding, "last4": stored.Last4, "entry_mode": "contactless", "cvm": "no_cvm",
+		"type": "card", "brand": brand, "funding": funding, "last4": stored.Last4, "entry_mode": "contactless", "cvm": cvm,
 	}, map[string]any{"code": res.AuthCode, "rrn": res.RRN, "stan": res.NetworkSTAN, "terminal_id": ta.TerminalID, "approved_at": s.cfg.Now().UTC().Format(time.RFC3339)}, ta.JournalEventID)
 	s.notify(ctx, tenantID, "payment_intent.captured", map[string]any{"id": pi.ID, "object": "payment_intent", "status": StatusCaptured, "amount": pi.Amount, "currency": pi.Currency, "merchant_id": pi.MerchantID})
 	return out, nil

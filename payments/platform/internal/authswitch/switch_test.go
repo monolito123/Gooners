@@ -2,6 +2,8 @@ package authswitch_test
 
 import (
 	"context"
+	"crypto/des"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"math"
@@ -15,6 +17,7 @@ import (
 	"github.com/monolito123/Gooners/payments/platform/internal/scheme"
 	"github.com/monolito123/Gooners/payments/platform/internal/schemesim"
 	"github.com/monolito123/Gooners/payments/platform/pkg/iso8583"
+	"github.com/monolito123/Gooners/payments/platform/pkg/pinblock"
 )
 
 type pans map[string]string
@@ -259,10 +262,66 @@ func TestMerchantAdvice(t *testing.T) {
 	if got := authswitch.MerchantAdvice(d, "21"); got.Code != "stop_recurring" {
 		t.Fatal("MAC 21 must cancel the mandate")
 	}
+	pin, _ := authswitch.Classify("65")
+	if authswitch.MerchantAdvice(pin, "02").Retry != authswitch.RetryStepUp {
+		t.Fatal("\"retry later\" turned the issuer's request for the PIN into a decline")
+	}
+	if authswitch.MerchantAdvice(pin, "03").Retry != authswitch.RetryNever {
+		t.Fatal("MAC 03 must forbid even a step-up")
+	}
 }
 
 func TestRRNFormat(t *testing.T) {
 	if got := authswitch.RRN(time.Date(2026, 10, 29, 17, 0, 0, 0, time.UTC), "004211"); got != "630217004211" {
 		t.Fatalf("RRN %s", got)
+	}
+}
+
+// With the network's PIN key, the simulated issuer checks DE 52: the test PIN approves even an
+// authorization its script answers "PIN required"; another PIN, or a block for another card,
+// is an incorrect PIN.
+func TestOnlinePINIsChecked(t *testing.T) {
+	e := newEnv(t)
+	key, _ := hex.DecodeString("C1D0F8FB4958670DBA40AB1F3752EF0D")
+	e.sim.PINKey = key
+	underKey := func(pin, pan string) string {
+		blk, err := pinblock.Format0(pin, pan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, _ := des.NewTripleDESCipher(append(append([]byte{}, key...), key[:8]...))
+		out := make([]byte, 8)
+		c.Encrypt(out, blk)
+		return strings.ToUpper(hex.EncodeToString(out))
+	}
+	for _, c := range []struct {
+		name   string
+		cents  int64
+		pin    string
+		forPAN string
+		want   string
+	}{
+		{"the issuer asked for the PIN and it came", 65, "1234", "4111111111111111", ""},
+		{"a sale with the right PIN", 0, "1234", "4111111111111111", ""},
+		{"a wrong PIN", 0, "4321", "4111111111111111", "incorrect_pin"},
+		{"another card's block", 0, "1234", "5555555555554444", "incorrect_pin"},
+		{"no PIN where the issuer wants one", 65, "", "", "authentication_required"},
+		{"the script's own decline wins", 51, "1234", "4111111111111111", "insufficient_funds"},
+	} {
+		r := request(4200 + c.cents)
+		if c.pin != "" {
+			r.Card.PINBlockHex = underKey(c.pin, c.forPAN)
+		}
+		res, err := e.sw.Authorize(context.Background(), r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := res.Decline.Code; res.Approved != (c.want == "") || (c.want != "" && got != c.want) {
+			t.Errorf("%s: approved=%v decline=%q", c.name, res.Approved, got)
+		}
+	}
+	sent := e.sim.ReceivedMTI("0100")
+	if len(sent) == 0 || !sent[0].Has(52) || len(sent[0].Get(52)) != 16 {
+		t.Fatalf("DE 52 on the wire: %v", sent)
 	}
 }

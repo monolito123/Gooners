@@ -147,7 +147,7 @@ func TestFraudShield(t *testing.T) {
 		t.Fatalf("card testing: %v\n%v", r, reviews("open"))
 	}
 	pi = intent(9_00)
-	_, r = st.tapWith(tapOpts{pi: pi, terminal: tester, pan: next, aid: visa, app: "credit", atc: 2, deviceRisk: clean, pinBlock: "041234FFFFFFFFFF"})
+	_, r = st.tapWith(tapOpts{pi: pi, terminal: tester, pan: next, aid: visa, app: "credit", atc: 2, deviceRisk: clean, pin: "1234"})
 	if r["status"] != "approved" || r["settlement"].(map[string]any)["held"] != true {
 		t.Fatalf("card testing with the PIN: %v", r)
 	}

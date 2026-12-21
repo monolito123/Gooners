@@ -147,6 +147,13 @@ public struct Sred: Codable, Sendable, Equatable {
     public var ciphertext: String
 }
 
+/// The customer's PIN as the reader encrypted it (base64 PIN block); only the payment HSM translates it.
+public struct OnlinePIN: Codable, Sendable, Equatable {
+    public var format: String
+    public var ksn: String
+    public var ciphertext: String
+}
+
 public struct TerminalAuthorization: Codable, Sendable, Equatable {
     public var paymentIntentId: String
     public var terminalId: String
@@ -158,6 +165,8 @@ public struct TerminalAuthorization: Codable, Sendable, Equatable {
     public var journalEventId: String?
     /// The phone's own risk score (docs/07 §3).
     public var deviceRisk: DeviceRisk? = nil
+    /// The PIN, when the customer typed one on a reader that encrypts it apart from the card data.
+    public var pin: OnlinePIN? = nil
 }
 
 public struct DeviceRisk: Codable, Sendable, Equatable {

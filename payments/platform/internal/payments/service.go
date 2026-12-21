@@ -105,6 +105,7 @@ type Service struct {
 	sw           *authswitch.Switch
 	vault        *vault.Vault
 	dec          carddata.Decryptor
+	pins         carddata.PINTranslator
 	pix          *apipix.Client
 	payout       pixout.Sender
 	receipts     *receipts.Issuer
@@ -135,6 +136,8 @@ type Deps struct {
 	Switch    *authswitch.Switch
 	Vault     *vault.Vault
 	Decryptor carddata.Decryptor
+	// PINs translates readers' online PIN blocks to the network's PIN key; nil refuses them.
+	PINs      carddata.PINTranslator
 	Pix       *apipix.Client
 	Payout    pixout.Sender
 	Receipts  *receipts.Issuer
@@ -206,7 +209,7 @@ func New(cfg Config, d Deps) *Service {
 	if cfg.TravelRuleRetention <= 0 {
 		cfg.TravelRuleRetention = 10 * 365 * 24 * time.Hour
 	}
-	return &Service{cfg: cfg, pool: d.Pool, ledger: d.Ledger, sw: d.Switch, vault: d.Vault, dec: d.Decryptor,
+	return &Service{cfg: cfg, pool: d.Pool, ledger: d.Ledger, sw: d.Switch, vault: d.Vault, dec: d.Decryptor, pins: d.PINs,
 		pix: d.Pix, payout: d.Payout, receipts: d.Receipts, publisher: d.Publisher, attest: d.Attestor, transparency: d.Transparency, registrar: d.Registrar, log: d.Logger,
 		exchanges: d.Exchanges, fx: d.FX, broker: d.Broker, screener: d.Screener, senders: d.Senders, travelRule: d.TravelRule, terminalCA: d.TerminalCA, kyb: d.KYB, stamps: d.Timestamps, worm: d.Audit, play: d.PlayIntegrity}
 }

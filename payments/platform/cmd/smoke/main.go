@@ -45,8 +45,12 @@ import (
 
 var bin, pki string
 
+// stopAll stops the processes the smoke started; fail calls it, since os.Exit skips defers.
+var stopAll = func() {}
+
 func fail(format string, a ...any) {
 	fmt.Fprintf(os.Stderr, "SMOKE FAIL: "+format+"\n", a...)
+	stopAll()
 	os.Exit(1)
 }
 
@@ -155,13 +159,17 @@ func main() {
 	p := func(f string) string { return filepath.Join(pki, f) }
 
 	schemeAddr, pixAddr, apiAddr, hookAddr, metricsAddr, terminalAddr := freePort(), freePort(), freePort(), freePort(), freePort(), freePort()
+	// The PIN key the acquirer shares with the network: the platform translates readers' PIN
+	// blocks to it, and the simulated issuer checks them with it.
+	pinKey := hexKey()[:32]
 	var procs []*exec.Cmd
-	defer func() {
+	stopAll = func() {
 		for _, c := range procs {
 			_ = c.Process.Kill()
 		}
-	}()
-	procs = append(procs, start(nil, "schemesim", "-listen", schemeAddr, "-late-delay", "1s"))
+	}
+	defer stopAll()
+	procs = append(procs, start(nil, "schemesim", "-listen", schemeAddr, "-late-delay", "1s", "-pin-key-hex", pinKey))
 	procs = append(procs, start(nil, "pixsim", "-listen", pixAddr, "-cert", p("pixsim-server.pem"), "-key", p("pixsim-server.key"),
 		"-client-ca", p("ca.pem"), "-webhook-cert", p("pixsim-client.pem"), "-webhook-key", p("pixsim-client.key"),
 		"-client-id", "platform", "-client-secret", "dev-secret", "-keys", "12345678000195"))
@@ -191,7 +199,7 @@ func main() {
 	devKey, bdk := hexKey(), hexKey()[:32]
 	env := []string{
 		"PLATFORM_ENV=sandbox", "DATABASE_URL=" + dsn, "HTTP_ADDR=" + apiAddr, "ROUTES_FILE=" + routes, "CARD_PRESENT_TIMEOUT=2s",
-		"VAULT_KEK_HEX=" + kekHex, "VAULT_FINGERPRINT_KEY_HEX=" + hexKey(), "CARDDATA_DEV_KEY_HEX=" + devKey, "CARDDATA_BDK_HEX=" + bdk,
+		"VAULT_KEK_HEX=" + kekHex, "VAULT_FINGERPRINT_KEY_HEX=" + hexKey(), "CARDDATA_DEV_KEY_HEX=" + devKey, "CARDDATA_BDK_HEX=" + bdk, "CARDDATA_PIN_KEY_HEX=" + pinKey,
 		"RELAYS=ws://" + relayAddr, "RECEIPT_CLAIM_BASE=http://" + apiAddr + "/c",
 		"SIGNER_URL=https://" + signerAddr, "SIGNER_TLS_CA=" + p("ca.pem"), "SIGNER_TLS_CERT=" + p("platform-client.pem"), "SIGNER_TLS_KEY=" + p("platform-client.key"),
 		"PIX_BASE_URL=https://" + pixAddr + "/api/v2", "PIX_TOKEN_URL=https://" + pixAddr + "/oauth/token", "PIX_CLIENT_ID=platform",
@@ -294,6 +302,32 @@ func main() {
 		fail("DUKPT tap without a receipt from the signer: %v", reader)
 	}
 	ok("tap R$ 31,50 from a reader's DUKPT data approved; its receipt signed by the signer process")
+
+	// Online PIN: the issuer asks for the PIN (..65); the reader sends it under its DUKPT PIN
+	// key, the HSM stand-in translates it to the network's PIN key, and the issuer checks it.
+	readerTap := func(pin string) map[string]any {
+		args := []string{"-api", api, "-key", key, "-merchant", m["id"].(string), "-terminal", term["terminal_id"].(string), "-amount", "25065", "-app", "debit", "-bdk", bdk}
+		if pin != "" {
+			args = append(args, "-pin", pin)
+		}
+		out, err := exec.Command(filepath.Join(bin, "tapsim"), args...).Output()
+		if err != nil {
+			fail("tapsim pin: %v", err)
+		}
+		var r map[string]any
+		_ = json.Unmarshal(out, &r)
+		return r
+	}
+	if r := readerTap(""); r["status"] != "pin_required" {
+		fail("the issuer's PIN request: %v", r)
+	}
+	if r := readerTap("1234"); r["status"] != "approved" || r["cvm"] != "online_pin" {
+		fail("the PIN from the reader: %v", r)
+	}
+	if r := readerTap("4321"); r["status"] != "declined" || r["decline_code"] != "incorrect_pin" {
+		fail("a wrong PIN: %v", r)
+	}
+	ok("tap R$ 250,65: the issuer asks for the PIN; with the reader's DUKPT PIN block, translated by the HSM stand-in, approved; a wrong PIN declined")
 
 	// A smart POS registered by its CSR: the terminal CA signs its certificate, and it sells on
 	// the terminal host over mutual TLS with it, without an API key.
@@ -508,7 +542,8 @@ func main() {
 	}
 	scrape, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	for _, want := range []string{`goonerspay_card_authorizations_total{outcome="approved"} 3`, `goonerspay_disputes_open{status="evidence_required"} 1`, "goonerspay_safeguarding_headroom_centavos"} {
+	for _, want := range []string{`goonerspay_card_authorizations_total{outcome="approved"} 4`, `goonerspay_card_authorizations_total{outcome="pin_required"} 1`,
+		`goonerspay_disputes_open{status="evidence_required"} 1`, "goonerspay_safeguarding_headroom_centavos"} {
 		if !strings.Contains(string(scrape), want) {
 			fail("metrics lack %s:\n%s", want, scrape)
 		}

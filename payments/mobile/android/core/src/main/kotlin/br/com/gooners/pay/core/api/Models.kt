@@ -127,6 +127,10 @@ data class PaymentIntent(
 @Serializable
 data class Sred(val format: String, val ksn: String, val ciphertext: String)
 
+/** The customer's PIN as the reader encrypted it (base64 PIN block); only the payment HSM translates it. */
+@Serializable
+data class OnlinePin(val format: String, val ksn: String, val ciphertext: String)
+
 @Serializable
 data class TerminalAuthorization(
     @SerialName("payment_intent_id") val paymentIntentId: String,
@@ -139,6 +143,8 @@ data class TerminalAuthorization(
     @SerialName("journal_event_id") val journalEventId: String? = null,
     /** The phone's own risk score (docs/07 §3). */
     @SerialName("device_risk") val deviceRisk: DeviceRisk? = null,
+    /** The PIN, when the customer typed one on a reader that encrypts it apart from the card data. */
+    val pin: OnlinePin? = null,
 )
 
 @Serializable

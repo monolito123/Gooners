@@ -1,11 +1,12 @@
 # Key custody: the KMS, the payment HSM and the signer
 
-In `sandbox` and `certification` the platform can run with software keys, so the whole flow works without hardware. In `production`, `internal/config` refuses them and requires the three adapters below, which are built and tested. `platform integrations` reports each one: KEK (KMS), Payment HSM (card data), and Signer.
+In `sandbox` and `certification` the platform can run with software keys, so the whole flow works without hardware. In `production`, `internal/config` refuses them and requires the three adapters below, which are built and tested. `platform integrations` reports each one: KEK (KMS), Payment HSM (card data), Payment HSM (online PIN), and Signer.
 
 | Interface | Development | Production adapter | Settings |
 |-----------|-------------|--------------------|----------|
 | `vault.KEK`: wrap and unwrap data keys | `vault.LocalKEK` (`VAULT_KEK_HEX`) | `vault.AWSKMS` (KMS `Encrypt` / `Decrypt` with an encryption context) or `vault.GCPKMS` (Cloud KMS `encrypt` / `decrypt` with additional authenticated data) | `KEK_PROVIDER` (`aws-kms`, `gcp-kms`), `KEK_KEY_ID`, `AWS_REGION` |
 | `carddata.Decryptor`: a reader's blob → card data | `carddata.DevDecryptor` (the phones' `dev-aesgcm-v1`); `carddata.SoftwareDUKPT` (TDES DUKPT with the BDK in memory, `CARDDATA_BDK_HEX`) | `carddata.AWSPaymentCryptography`: `DecryptData` with DUKPT attributes, TDES or AES-128 | `CARDDATA_HSM_KEY_ARN`, `AWS_REGION` |
+| `carddata.PINTranslator`: a reader's PIN block → the network's | `carddata.SoftwareDUKPT` with the network's PIN key in memory (`CARDDATA_PIN_KEY_HEX`) | `carddata.AWSPaymentCryptography`: `TranslatePinData`, DUKPT in, format 0 out under the acquirer's PIN key | `CARDDATA_PIN_KEY_ARN` (with `CARDDATA_HSM_KEY_ARN`) |
 | `nostr.Author`: sign events, derive NIP-44 keys | `nostr.Keys` (`RECEIPTS_SECRET_HEX`, `TRANSPARENCY_SECRET_HEX`) | `signer.Remote`, a client of the `signer` service | `SIGNER_URL`, `SIGNER_TLS_CERT/KEY/CA` |
 
 No SDK is involved:
@@ -36,10 +37,22 @@ The software implementation is tested against the standard's Annex A examples: t
 
 **Key ceremony.** The reader vendor (the MPoC SDK, the Tap to Pay provider or the PTS reader's) and the platform agree the base derivation key. Import it into AWS Payment Cryptography under TR-34 or TR-31, and set its ARN in `CARDDATA_HSM_KEY_ARN`. The BDK then never exists outside the two HSMs.
 
-**Not built:**
+### Online PIN
 
-- PIN translation (`TranslatePinData`), for readers that take an online PIN. Contactless with CDCVM or below the CVM limit needs none.
-- An adapter for an on-premises payShield, whose host command reference is licensed to its customers. It would implement the same `Decryptor`.
+Contactless with CDCVM, or below the CVM limit, needs no PIN. When the card's kernel or the issuer asks for one (`pin_required`), the reader takes the PIN on its PIN pad and encrypts an ISO 9564-1 PIN block under the same transaction's DUKPT PIN key ([02 §4.5](../docs/02-api-reference.md#45-post-v1terminalauthorizations-card-present-cde)):
+
+| Format | PIN block | KSN |
+|--------|-----------|-----|
+| `dukpt-tdes-iso0-v1` | Format 0, TDES-ECB under the PIN-encryption variant (X9.24-1:2009) | 20 hex digits |
+| `dukpt-aes128-iso4-v1` | Format 4, under AES DUKPT (X9.24-3:2017) | 24 hex digits |
+
+`TranslatePinData` decrypts the block under the BDK, checks it against the card's PAN, and encrypts it again as a format 0 block under the PIN key the acquirer shares with the network. The clear PIN never leaves the HSM. The platform checks the answer's length and puts the block in DE 52; the issuer verifies the PIN.
+
+**Key ceremony.** The acquirer's PIN key (a PEK; the network may call it a zone PIN key or acquirer working key) comes from the sponsor's key ceremony with the network. Import it under TR-31 or TR-34 and set its ARN in `CARDDATA_PIN_KEY_ARN`. Without it the platform still starts: `platform integrations` shows online PIN as off, and a card that asks for its PIN cannot finish.
+
+The software path translates TDES blocks with the BDK and the PIN key in memory. The sandbox's simulated issuer decrypts DE 52 with the same key and accepts PIN 1234 for every test card. Production refuses `CARDDATA_PIN_KEY_HEX`. The tests cover the standard's Annex A PIN blocks, blocks built for another card or under another key (refused, `422`), and the request sent to `TranslatePinData`.
+
+**Not built:** an adapter for an on-premises payShield, whose host command reference is licensed to its customers. It would implement the same `Decryptor` and `PINTranslator`.
 
 ## The signer
 

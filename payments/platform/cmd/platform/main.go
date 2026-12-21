@@ -284,24 +284,37 @@ func pixClients(c *config.Config) (*apipix.Client, pixout.Sender, error) {
 
 // cardDecryptor accepts each card-data format the settings configure: the phones' development
 // format, readers' DUKPT in the payment HSM, or (sandbox and certification) DUKPT with the BDK
-// in memory.
-func cardDecryptor(c *config.Config) (carddata.Decryptor, error) {
-	f := carddata.Formats{}
+// in memory. Readers' online PIN blocks are translated where their BDK is; pins is nil when no
+// PIN key is configured, and PIN blocks are refused.
+func cardDecryptor(c *config.Config) (dec carddata.Decryptor, pins carddata.PINTranslator, err error) {
+	f, p := carddata.Formats{}, carddata.PINFormats{}
 	if len(c.CardDataDevKey) > 0 {
 		d, err := carddata.NewDev(c.CardDataDevKey)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
+		d.NetworkPINKey = c.CardDataPINKey
 		f[carddata.DevFormat] = d
 	}
 	switch {
 	case c.CardDataHSMKeyARN != "":
 		h := carddata.NewAWSPaymentCryptography(c.CardDataHSMKeyARN, c.AWSRegion)
+		h.PINKeyARN = c.CardDataPINKeyARN
 		f[carddata.FormatDUKPTTDES], f[carddata.FormatDUKPTAES128] = h, h
+		if h.PINKeyARN != "" {
+			p[carddata.PINFormatDUKPTTDES], p[carddata.PINFormatDUKPTAES128] = h, h
+		}
 	case len(c.CardDataBDK) > 0:
-		f[carddata.FormatDUKPTTDES] = carddata.SoftwareDUKPT{BDK: c.CardDataBDK}
+		sw := carddata.SoftwareDUKPT{BDK: c.CardDataBDK, NetworkPINKey: c.CardDataPINKey}
+		f[carddata.FormatDUKPTTDES] = sw
+		if len(sw.NetworkPINKey) > 0 {
+			p[carddata.PINFormatDUKPTTDES] = sw
+		}
 	}
-	return f, nil
+	if len(p) == 0 {
+		return f, nil, nil
+	}
+	return f, p, nil
 }
 
 // authors returns the receipts and transparency signers: the signer service when SIGNER_URL is
@@ -371,11 +384,11 @@ func serve(ctx context.Context) error {
 	sw := authswitch.New(routes, authswitch.NewPgStore(pool), v, authswitch.Config{CardPresentTimeout: c.CardPresentTimeout, Logger: log})
 	go sw.RunReversals(ctx, time.Second)
 
-	dec, err := cardDecryptor(c)
+	dec, pins, err := cardDecryptor(c)
 	if err != nil {
 		return err
 	}
-	deps := payments.Deps{Pool: pool, Ledger: ledger.New(pool, log), Switch: sw, Vault: v, Decryptor: dec, Logger: log}
+	deps := payments.Deps{Pool: pool, Ledger: ledger.New(pool, log), Switch: sw, Vault: v, Decryptor: dec, PINs: pins, Logger: log}
 	if deps.Pix, deps.Payout, err = pixClients(c); err != nil {
 		return err
 	}

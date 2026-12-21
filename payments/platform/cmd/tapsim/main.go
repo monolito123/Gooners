@@ -3,7 +3,9 @@
 //
 //	tapsim -api http://localhost:8080 -key sk_test_… -merchant mer_… -terminal T… -amount 12990
 //
-// Amount cents drive the host simulator: ..51 insufficient funds, ..98 timeout (see schemesim).
+// Amount cents drive the host simulator: ..51 insufficient funds, ..65 PIN required, ..98 timeout
+// (see schemesim). With -pin, the cardholder's PIN goes with the card: under the reader's DUKPT
+// PIN key with -bdk, or inside the development blob.
 package main
 
 import (
@@ -23,6 +25,7 @@ import (
 
 	"github.com/monolito123/Gooners/payments/platform/internal/carddata"
 	"github.com/monolito123/Gooners/payments/platform/internal/ids"
+	"github.com/monolito123/Gooners/payments/platform/pkg/pinblock"
 )
 
 func main() {
@@ -41,6 +44,7 @@ func main() {
 	certFile := flag.String("cert", "", "the terminal's client certificate (PEM)")
 	certKey := flag.String("cert-key", "", "the terminal's private key (PEM)")
 	caFile := flag.String("ca", "", "the CA of the terminal host's server certificate (PEM)")
+	pin := flag.String("pin", "", "the PIN the cardholder enters (online PIN); the sandbox issuer's test PIN is 1234")
 	flag.Parse()
 	k, err := hex.DecodeString(*devKey)
 	bdk, bdkErr := hex.DecodeString(*bdkHex)
@@ -101,6 +105,7 @@ func main() {
 	}
 	format := carddata.DevFormat
 	var blob []byte
+	var pinField map[string]any
 	if len(bdk) == 16 {
 		// A reader's KSN: its 59-bit device identity, then a 21-bit counter.
 		ksn = fmt.Sprintf("FFFF9876543210E%05X", rand.IntN(0x1FFFF)+1)
@@ -111,17 +116,37 @@ func main() {
 		tlv, _ := hex.DecodeString(fmt.Sprintf("5A%02X%s5F2403291130", len(panBCD)/2, panBCD) + fmt.Sprintf("4F%02X%s", len(*aid)/2, *aid) + emv + "9A032610299C0100")
 		format = carddata.FormatDUKPTTDES
 		blob, err = carddata.EncryptDUKPT(bdk, ksn, tlv)
+		if err == nil && *pin != "" {
+			// The PIN pad encrypts under the same transaction's PIN key.
+			var blk []byte
+			if blk, err = carddata.EncryptPINDUKPT(bdk, ksn, *pin, *pan); err == nil {
+				pinField = map[string]any{"format": carddata.PINFormatDUKPTTDES, "ksn": ksn, "ciphertext": base64.StdEncoding.EncodeToString(blk)}
+			}
+		}
 	} else {
-		blob, err = carddata.DevEncrypt(k, ksn, carddata.Card{PAN: *pan, Expiry: "2911", AID: *aid, EMVHex: emv + "9A032610299C0100"})
+		card := carddata.Card{PAN: *pan, Expiry: "2911", AID: *aid, EMVHex: emv + "9A032610299C0100"}
+		if *pin != "" {
+			var blk []byte
+			if blk, err = pinblock.Format0(*pin, *pan); err == nil {
+				card.PINBlockHex = hex.EncodeToString(blk)
+			}
+		}
+		if err == nil {
+			blob, err = carddata.DevEncrypt(k, ksn, card)
+		}
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "tapsim:", err)
 		os.Exit(1)
 	}
-	res := post("/v1/terminal/authorizations", map[string]any{
+	body := map[string]any{
 		"payment_intent_id": pi["id"], "terminal_id": *terminal, "stan": stan, "emv_application": *app, "local_time": time.Now().Format(time.RFC3339),
 		"sred": map[string]any{"format": format, "ksn": ksn, "ciphertext": base64.StdEncoding.EncodeToString(blob)},
-	}, false)
+	}
+	if pinField != nil {
+		body["pin"] = pinField
+	}
+	res := post("/v1/terminal/authorizations", body, false)
 	out, _ := json.MarshalIndent(res, "", "  ")
 	fmt.Println(string(out))
 }

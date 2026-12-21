@@ -5,6 +5,7 @@ import br.com.gooners.pay.core.sandbox.CardReadException
 import br.com.gooners.pay.core.sandbox.CardReader
 import br.com.gooners.pay.core.sandbox.EmvApplication
 import br.com.gooners.pay.core.sandbox.EncryptedCard
+import br.com.gooners.pay.core.sandbox.EncryptedPin
 
 /**
  * A licensed MPoC SDK (PCI Mobile Payments on COTS): it reads the card over the phone's NFC,
@@ -16,7 +17,10 @@ interface MpocSdk {
     /** Shown on the waiting screen. */
     val readerName: String
 
-    /** The format of the SDK's blobs: [Dukpt.FORMAT_TDES] or [Dukpt.FORMAT_AES128]. */
+    /**
+     * The format of the SDK's blobs: [Dukpt.FORMAT_TDES] or [Dukpt.FORMAT_AES128]. Its PIN blocks
+     * come under the same DUKPT keys: [Dukpt.PIN_FORMAT_TDES] or [Dukpt.PIN_FORMAT_AES128].
+     */
     val format: String
 
     /**
@@ -26,8 +30,11 @@ interface MpocSdk {
     suspend fun readCard(request: MpocRequest): MpocResult
 }
 
-/** One read: what the card is asked to approve, in EMV's terms. */
-data class MpocRequest(val amount: Money, val application: EmvApplication) {
+/**
+ * One read: what the card is asked to approve, in EMV's terms. With pin the SDK takes the PIN
+ * on its PIN pad even if the card did not ask for it: the bank asked (pin_required).
+ */
+data class MpocRequest(val amount: Money, val application: EmvApplication, val pin: Boolean = false) {
     /** EMV 9F02: the amount in centavos, 12 digits. */
     val amountAuthorised: String get() = amount.centavos.toString().padStart(12, '0')
 
@@ -39,8 +46,12 @@ data class MpocRequest(val amount: Money, val application: EmvApplication) {
 }
 
 sealed interface MpocResult {
-    /** The card was read: the SDK's blob, and the KSN of the key that encrypted it. */
-    class Read(val ksn: String, val ciphertext: ByteArray) : MpocResult
+    /**
+     * The card was read: the SDK's blob, and the KSN of the key that encrypted it. pinBlock is
+     * the PIN, when the customer typed one, under the DUKPT key that pinKsn names (most SDKs use
+     * the transaction's KSN for both).
+     */
+    class Read(val ksn: String, val ciphertext: ByteArray, val pinBlock: ByteArray? = null, val pinKsn: String = ksn) : MpocResult
 
     /** No card data: nothing was sent, so nothing was charged. */
     data class Failed(val reason: Reason) : MpocResult
@@ -66,19 +77,28 @@ sealed interface MpocResult {
 class MpocCardReader(val sdk: MpocSdk) : CardReader {
     override val name: String get() = sdk.readerName
 
-    override suspend fun read(amount: Money, application: EmvApplication): EncryptedCard =
-        when (val r = sdk.readCard(MpocRequest(amount, application))) {
+    override suspend fun read(amount: Money, application: EmvApplication, pin: Boolean): EncryptedCard =
+        when (val r = sdk.readCard(MpocRequest(amount, application, pin))) {
             is MpocResult.Failed -> throw CardReadException(r.reason.message)
             is MpocResult.Read -> {
-                val (ksnDigits, block) = when (sdk.format) {
-                    Dukpt.FORMAT_TDES -> 20 to 8
-                    Dukpt.FORMAT_AES128 -> 24 to 16
+                val (ksnDigits, block, pinFormat) = when (sdk.format) {
+                    Dukpt.FORMAT_TDES -> Triple(20, 8, Dukpt.PIN_FORMAT_TDES)
+                    Dukpt.FORMAT_AES128 -> Triple(24, 16, Dukpt.PIN_FORMAT_AES128)
                     else -> throw CardReadException(MISCONFIGURED)
                 }
-                val ksn = r.ksn.uppercase()
-                if (ksn.length != ksnDigits || ksn.any { it !in HEX_DIGITS }) throw CardReadException(MISCONFIGURED)
+                fun ksnOf(hex: String): String = hex.uppercase().also { ksn ->
+                    if (ksn.length != ksnDigits || ksn.any { it !in HEX_DIGITS }) throw CardReadException(MISCONFIGURED)
+                }
+                val ksn = ksnOf(r.ksn)
                 if (r.ciphertext.isEmpty() || r.ciphertext.size % block != 0) throw CardReadException(MISCONFIGURED)
-                EncryptedCard(sdk.format, ksn, r.ciphertext)
+                // Asked for the PIN and given none: the bank would only ask again.
+                if (pin && r.pinBlock == null) throw CardReadException(MISCONFIGURED)
+                // One PIN block is one cipher block (ISO 9564 format 0 for TDES, format 4 for AES).
+                val encryptedPin = r.pinBlock?.let {
+                    if (it.size != block) throw CardReadException(MISCONFIGURED)
+                    EncryptedPin(pinFormat, ksnOf(r.pinKsn), it)
+                }
+                EncryptedCard(sdk.format, ksn, r.ciphertext, encryptedPin)
             }
         }
 

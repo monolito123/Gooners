@@ -103,10 +103,15 @@ func DataKey(bdk, ksn []byte) ([]byte, error) {
 	return append(tdesEncrypt(v, v[:8]), tdesEncrypt(v, v[8:])...), nil
 }
 
-// SoftwareDUKPT decrypts FormatDUKPTTDES with the BDK in process memory: the sandbox's and
-// certification's stand-in for a payment HSM, so readers' real format runs end to end.
-// Production refuses it: a BDK must never leave an HSM.
-type SoftwareDUKPT struct{ BDK []byte }
+// SoftwareDUKPT decrypts FormatDUKPTTDES, and translates PINFormatDUKPTTDES PIN blocks, with the
+// BDK in process memory: the sandbox's and certification's stand-in for a payment HSM, so
+// readers' real formats run end to end. Production refuses it: a BDK must never leave an HSM.
+type SoftwareDUKPT struct {
+	BDK []byte
+	// NetworkPINKey is the double-length TDES key PIN blocks are translated to for the network
+	// (pin.go). Without it, PIN blocks are refused.
+	NetworkPINKey []byte
+}
 
 // Decrypt implements Decryptor.
 func (s SoftwareDUKPT) Decrypt(_ context.Context, format, ksnHex string, ct []byte) (Card, error) {

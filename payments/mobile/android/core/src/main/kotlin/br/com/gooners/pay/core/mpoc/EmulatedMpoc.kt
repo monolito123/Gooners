@@ -7,10 +7,11 @@ import br.com.gooners.pay.core.sandbox.TestCardDeck
 
 /**
  * An emulated MPoC SDK for the sandbox. It "taps" a scheme test card and encrypts the card's EMV
- * data objects under TDES DUKPT, as a certified reader does. The sandbox's checkout then sends
- * the readers' real format, and the platform's DUKPT path runs end to end (in the sandbox,
- * SoftwareDUKPT with the sandbox's BDK). The sandbox's BDK is public; production keys live only
- * in readers and the payment HSM, and the platform refuses the in-memory BDK in production.
+ * data objects under TDES DUKPT, as a certified reader does; asked for the PIN, the "customer"
+ * types [testPin], encrypted under the same transaction's PIN key. The sandbox's checkout then
+ * sends the readers' real formats, and the platform's DUKPT path runs end to end (in the
+ * sandbox, SoftwareDUKPT with the sandbox's BDK). The sandbox's BDK is public; production keys
+ * live only in readers and the payment HSM, and the platform refuses the in-memory BDK in production.
  */
 class EmulatedMpoc(private val bdk: ByteArray, override var card: SandboxCardReader.TestCard = SandboxCardReader.TestCard.VISA_CREDIT) :
     MpocSdk, TestCardChoice {
@@ -20,6 +21,9 @@ class EmulatedMpoc(private val bdk: ByteArray, override var card: SandboxCardRea
 
     override val readerName = "Leitor MPoC emulado (sandbox)"
     override val format = Dukpt.FORMAT_TDES
+
+    /** The PIN the "customer" types when asked; the sandbox issuer takes [PinBlock.TEST_PIN]. */
+    var testPin = PinBlock.TEST_PIN
     private val deck = TestCardDeck()
     private var counter = 0
 
@@ -33,7 +37,8 @@ class EmulatedMpoc(private val bdk: ByteArray, override var card: SandboxCardRea
         val ksn = synchronized(this) { counter++; "FFFF9876543210E" + "%05X".format(counter) }
         val tlv = tlv("5A", if (pan.length % 2 == 0) pan else pan + "F") + tlv("5F24", "291130") + tlv("4F", c.aid) +
             TestCardDeck.emv(atc).hexToBytes() + tlv("9F02", request.amountAuthorised) + tlv("5F2A", request.currencyCode)
-        return MpocResult.Read(ksn, Dukpt.encrypt(bdk, ksn, tlv))
+        val pin = if (request.pin) Dukpt.encryptPin(bdk, ksn, PinBlock.format0(testPin, pan)) else null
+        return MpocResult.Read(ksn, Dukpt.encrypt(bdk, ksn, tlv), pin)
     }
 
     private fun tlv(tag: String, valueHex: String): ByteArray {

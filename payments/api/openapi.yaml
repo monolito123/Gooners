@@ -3276,6 +3276,15 @@ components:
         sred:
           $ref: "#/components/schemas/EncryptedBlob"
         pin:
+          description: >-
+            The cardholder's PIN, when the card or the issuer asked for it (online PIN), as the
+            reader's PIN pad encrypted it. `dukpt-tdes-iso0-v1`: an ISO 9564-1 format 0 PIN block,
+            TDES-ECB under the transaction's DUKPT PIN-encryption key (ANSI X9.24-1:2009).
+            `dukpt-aes128-iso4-v1`: a format 4 block under AES DUKPT (ANSI X9.24-3:2017), for the
+            payment HSM only. `ksn` is the PIN entry's, usually the card data's own. The payment
+            HSM translates the block to the PIN key shared with the network, bound to the card's
+            PAN; a block it cannot translate is refused with 422, and the payment intent fails.
+            The development format carries its PIN inside `sred` instead.
           oneOf:
             - $ref: "#/components/schemas/EncryptedBlob"
             - type: "null"
@@ -3357,6 +3366,7 @@ components:
               pattern: "^[0-9A-F]{10,32}$"
         cvm:
           type: string
+          description: How the cardholder was verified. `online_pin` when the issuer approved the PIN.
           enum: [no_cvm, online_pin, consumer_device_cvm, signature]
         issuer_response:
           type: object

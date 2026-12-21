@@ -68,7 +68,8 @@ public enum CheckoutState: Sendable, Equatable {
     case entering(Money, repeat: PayMethod? = nil)
     /// The method sheet, the last method first.
     case choosingMethod(Money, methods: [PayMethod])
-    case waitingForCard(Money, readerName: String)
+    /// pin: the bank asked for the card's PIN, so the customer taps again and types it.
+    case waitingForCard(Money, readerName: String, pin: Bool = false)
     case authorizing(Money)
     case pixQR(Money, intentID: String, brCode: String)
     case cryptoQR(Money, CryptoCharge)
@@ -84,7 +85,7 @@ public enum CheckoutState: Sendable, Equatable {
 
     public var amount: Money {
         switch self {
-        case let .entering(m, _), let .choosingMethod(m, _), let .waitingForCard(m, _), let .authorizing(m), let .pixQR(m, _, _),
+        case let .entering(m, _), let .choosingMethod(m, _), let .waitingForCard(m, _, _), let .authorizing(m), let .pixQR(m, _, _),
              let .cryptoQR(m, _), let .undoing(m), let .cancelled(m, _, _, _), let .declined(m, _), let .reviewing(m, _): m
         case let .approved(s): s.amount
         }
@@ -308,34 +309,48 @@ public final class CheckoutController {
                     return fail(amount, "Este aparelho não tem terminal de cartão. Nenhum valor foi cobrado. Use Pix.")
                 }
                 let parcelas = installments > 1 && application == .credit ? Installments(count: installments) : nil
-                let intent = try await authed.createIntent(IntentCreate(amount: amount.centavos, channel: "card_present", installments: parcelas))
-                intentID = intent.id
                 let r = try reader()
-                state = .waitingForCard(amount, readerName: r.name)
-                let card = try await r.read(amount: amount, application: application)
-                try Task.checkCancellation()
-                let report = risk.tapped(amount)
-                state = .authorizing(amount)
-                let stanValue = stan.next()
-                let tap = journal()?.append("tap_started", fields: ["payment_intent_id": .string(intent.id), "amount": Journal.amount(amount),
-                                                                   "terminal_id": .string(terminal), "stan": .string(stanValue)])
-                sent = true
-                let result = try await authed.authorize(TerminalAuthorization(
-                    paymentIntentId: intent.id, terminalId: terminal, stan: stanValue, emvApplication: application.rawValue,
-                    localTime: Self.utcNow(), sred: Sred(format: card.format, ksn: card.ksn.isEmpty ? nil : card.ksn,
-                                                         ciphertext: card.ciphertext.base64EncodedString()),
-                    journalEventId: tap?.id, deviceRisk: DeviceRisk(score: Double(report.milli) / 1000, model: report.model, signals: report.signals)))
-                risk.result(result.status)
-                log("auth_result", intent.id, amount, ["result": Self.journalResult(result.status), "stan": stanValue])
-                guard !Task.isCancelled else { return }
-                switch Self.outcome(amount, result) {
-                case var .approved(s):
-                    s.intentID = intent.id
-                    s.paidWith = application == .debit ? .debit : .credit
-                    s.method = [s.method.isEmpty ? nil : s.method, parcelas.map { "\($0.count)×" }].compactMap { $0 }.joined(separator: " · ")
-                    approved(s)
-                case let other:
-                    state = other
+                // The bank may ask for the card's PIN (pin_required). That sale is over, so the
+                // checkout starts one more on a new intent: the customer taps again and types the PIN.
+                var pin = false
+                while true {
+                    intentID = nil
+                    sent = false
+                    let intent = try await authed.createIntent(IntentCreate(amount: amount.centavos, channel: "card_present", installments: parcelas))
+                    intentID = intent.id
+                    state = .waitingForCard(amount, readerName: r.name, pin: pin)
+                    let card = try await r.read(amount: amount, application: application, pin: pin)
+                    try Task.checkCancellation()
+                    let report = risk.tapped(amount)
+                    state = .authorizing(amount)
+                    let stanValue = stan.next()
+                    let tap = journal()?.append("tap_started", fields: ["payment_intent_id": .string(intent.id), "amount": Journal.amount(amount),
+                                                                       "terminal_id": .string(terminal), "stan": .string(stanValue)])
+                    sent = true
+                    let result = try await authed.authorize(TerminalAuthorization(
+                        paymentIntentId: intent.id, terminalId: terminal, stan: stanValue, emvApplication: application.rawValue,
+                        localTime: Self.utcNow(), sred: Sred(format: card.format, ksn: card.ksn.isEmpty ? nil : card.ksn,
+                                                             ciphertext: card.ciphertext.base64EncodedString()),
+                        journalEventId: tap?.id, deviceRisk: DeviceRisk(score: Double(report.milli) / 1000, model: report.model, signals: report.signals),
+                        pin: card.pin.map { OnlinePIN(format: $0.format, ksn: $0.ksn, ciphertext: $0.block.base64EncodedString()) }))
+                    risk.result(result.status)
+                    log("auth_result", intent.id, amount, ["result": Self.journalResult(result.status), "stan": stanValue])
+                    guard !Task.isCancelled else { return }
+                    // Once a PIN went with the card, asking again would only repeat the answer.
+                    if result.status == "pin_required" && !pin && card.pin == nil {
+                        pin = true
+                        continue
+                    }
+                    switch Self.outcome(amount, result) {
+                    case var .approved(s):
+                        s.intentID = intent.id
+                        s.paidWith = application == .debit ? .debit : .credit
+                        s.method = [s.method.isEmpty ? nil : s.method, parcelas.map { "\($0.count)×" }].compactMap { $0 }.joined(separator: " · ")
+                        approved(s)
+                    case let other:
+                        state = other
+                    }
+                    return
                 }
             } catch is CancellationError {
                 abandon(intentID, sent: sent)
@@ -425,6 +440,7 @@ public final class CheckoutController {
         if !Task.isCancelled { state = .declined(amount, message: message) }
     }
 
+    public nonisolated static let pinAgain = "O banco do cliente pediu a senha de novo. Nenhum valor foi cobrado. Tente outro cartão ou Pix."
     public nonisolated static let cryptoReview =
         "O pagamento chegou e passa por uma verificação de segurança. A venda entra no saldo assim que ela terminar; acompanhe em Vendas. Pode seguir atendendo."
 
@@ -454,7 +470,8 @@ public final class CheckoutController {
             return .approved(Sale(amount: amount, method: method, claimURL: r.receipt?.claimQr, netAvailable: r.settlement?.netAvailable,
                                   instant: r.settlement?.mode == "instant", held: r.settlement?.held == true))
         case "timeout": return .declined(amount, message: "Tempo esgotado. Nenhum valor foi cobrado. Aproxime o cartão de novo.")
-        case "pin_required": return .declined(amount, message: "Este cartão pede senha. Nenhum valor foi cobrado. Use o débito com senha ou Pix.")
+        // Reached only after a PIN went with the card: the checkout asks for it once (card(_:)).
+        case "pin_required": return .declined(amount, message: pinAgain)
         default: return .declined(amount, message: r.customerMessage ?? "Pagamento recusado pelo banco do cliente. Nenhum valor foi cobrado. Tente outro cartão ou Pix.")
         }
     }

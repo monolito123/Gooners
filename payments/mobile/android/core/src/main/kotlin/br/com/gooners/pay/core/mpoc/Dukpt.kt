@@ -18,6 +18,11 @@ object Dukpt {
     /** The same with AES DUKPT (ANSI X9.24-3:2017) and a 12-byte KSN: only the platform's payment HSM decrypts it. */
     const val FORMAT_AES128 = "dukpt-aes128-cbc-tlv-v1"
 
+    /** The PIN of a [FORMAT_TDES] reader: an ISO 9564 format 0 block, TDES-ECB under the transaction's PIN key. */
+    const val PIN_FORMAT_TDES = "dukpt-tdes-iso0-v1"
+    /** The PIN of a [FORMAT_AES128] reader: an ISO 9564 format 4 block (16 bytes) under its AES DUKPT PIN key. */
+    const val PIN_FORMAT_AES128 = "dukpt-aes128-iso4-v1"
+
     private val KEY_MASK = "C0C0C0C000000000C0C0C0C000000000".hexToBytes()
     private val PIN_VARIANT = "00000000000000FF00000000000000FF".hexToBytes()
     private val DATA_VARIANT = "0000000000FF00000000000000FF0000".hexToBytes()
@@ -70,6 +75,12 @@ object Dukpt {
         // Every transaction has its own key, so no two messages share a key and IV.
         c.init(Cipher.ENCRYPT_MODE, SecretKeySpec(tdesKey(key), "DESede"), IvParameterSpec(ByteArray(8)))
         return c.doFinal(padded)
+    }
+
+    /** A [PIN_FORMAT_TDES] block, as a reader produces it: [block] (ISO 9564 format 0) under the transaction's PIN key. */
+    fun encryptPin(bdk: ByteArray, ksnHex: String, block: ByteArray): ByteArray {
+        require(block.size == 8) { "an ISO 9564 format 0 block has 8 bytes" }
+        return tdes(pinKey(bdk, ksnHex.hexToBytes()), block)
     }
 
     /** Decrypts a [FORMAT_TDES] blob to its padded TLV: the platform's side, for tests. */

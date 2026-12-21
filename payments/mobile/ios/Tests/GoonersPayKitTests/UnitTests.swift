@@ -56,7 +56,36 @@ final class UnitTests: XCTestCase {
                                receipt: ReceiptView(claimQr: "https://r/#k=1"), settlement: SettlementView(mode: "instant", netAvailable: 950))
         XCTAssertEqual(CheckoutController.outcome(Money(1000), r),
                        .approved(Sale(amount: Money(1000), method: "Visa •••• 1111", claimURL: "https://r/#k=1", netAvailable: 950, instant: true)))
-        XCTAssertEqual(CheckoutController.outcome(Money(1), TerminalResult(status: "pin_required", paymentIntentId: "pi")).amount, Money(1))
+        XCTAssertEqual(CheckoutController.outcome(Money(1), TerminalResult(status: "pin_required", paymentIntentId: "pi")),
+                       .declined(Money(1), message: CheckoutController.pinAgain))
+    }
+
+    /// ISO 9564 format 0 blocks; the platform's pkg/pinblock tests and the Android core use the same.
+    func testPINBlocksInIsoFormat0() throws {
+        XCTAssertEqual(try PINBlock.format0(pin: "1234", pan: "4012345678909").hex.uppercased(), "041274EDCBA9876F") // ANSI X9.24-1 Annex A
+        XCTAssertEqual(try PINBlock.format0(pin: "1234", pan: "4111111111111111").hex.uppercased(), "041225EEEEEEEEEE")
+        XCTAssertEqual(try PINBlock.format0(pin: "92389", pan: "5555555555554444").hex.uppercased(), "05926DCAAAAAABBB")
+        XCTAssertEqual(try PINBlock.format0(pin: "123456789012", pan: "400000000004").hex.uppercased(), "0C123056789012FF")
+        for (pin, pan) in [("123", "4111111111111111"), ("1234567890123", "4111111111111111"), ("12a4", "4111111111111111"),
+                           ("1234", "41111111111"), ("1234", "41111111111111111111"), ("1234", "4111-1111-1111")] {
+            XCTAssertThrowsError(try PINBlock.format0(pin: pin, pan: pan), "\(pin) \(pan)")
+        }
+    }
+
+    /// Asked for the PIN, the sandbox reader puts the typed PIN in its development blob, as a clear
+    /// format 0 block the platform encrypts under the network's key.
+    func testTheSandboxReaderPutsThePINInItsBlob() async throws {
+        let key = Data(count: 32)
+        let reader = SandboxCardReader(devKey: key, card: .elo)
+        let plain = try await reader.read(amount: Money(25_065), application: .debit)
+        XCTAssertNil(try DevFormat.decrypt(key: key, ksn: plain.ksn, blob: plain.ciphertext).pinBlock)
+        reader.testPIN = "4321"
+        let typed = try await reader.read(amount: Money(25_065), application: .debit, pin: true)
+        XCTAssertNil(typed.pin) // the development format carries it inside
+        let card = try DevFormat.decrypt(key: key, ksn: typed.ksn, blob: typed.ciphertext)
+        XCTAssertEqual(card.pinBlock, try PINBlock.format0(pin: "4321", pan: reader.pan(of: .elo)).hex.uppercased())
+        XCTAssertEqual(reader.testPIN, "4321")
+        XCTAssertEqual(SandboxCardReader(devKey: key).testPIN, PINBlock.testPIN)
     }
 
     /// Spoken amounts (docs/06 §4); the Android core is held to the same table.
