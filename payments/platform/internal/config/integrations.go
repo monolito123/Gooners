@@ -261,6 +261,19 @@ func (c *Config) Integrations() []Integration {
 			o.State, o.Detail = Off, "-actor is taken as typed"
 		}
 		add(o)
+		b := Integration{Name: "Back-office (operators' web UI)", For: "the operator commands in a browser, behind the identity provider's sign-in: operators need no database credentials",
+			Settings: []string{"OPS_ADDR", "OPS_PUBLIC_URL", "OPS_OIDC_CLIENT_ID", "OPS_OIDC_CLIENT_SECRET", "OPS_TLS_CERT/KEY"}}
+		switch {
+		case c.OpsAddr == "":
+			b.State, b.Detail = Off, "no OPS_ADDR: operators use the commands"
+		case c.Operators.Issuer == "" || c.OpsClientID == "" || c.OpsPublicURL == "":
+			b.State, b.Detail = Partial, c.OpsAddr+", but it needs OPERATOR_OIDC_ISSUER, OPS_OIDC_CLIENT_ID and OPS_PUBLIC_URL"
+		case c.OpsClientSecret == "":
+			b.State, b.Detail = Partial, c.OpsPublicURL+", as a public client: set OPS_OIDC_CLIENT_SECRET (production requires it)"
+		default:
+			b.State, b.Detail = Live, c.OpsPublicURL
+		}
+		add(b)
 	}
 	// Onboarding: the KYB registry and the sanctions lists every merchant's names meet.
 	{

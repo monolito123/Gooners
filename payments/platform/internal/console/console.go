@@ -21,13 +21,19 @@ var files embed.FS
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; " +
 	"base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
-// Handler serves the console under /console/. It lists no directories.
-func Handler() http.Handler {
+// Files is the console's static tree. The back-office (internal/backoffice) serves its design
+// files (tokens, styles and icons) as its own, so the two look alike from one copy.
+func Files() fs.FS {
 	sub, err := fs.Sub(files, "static")
 	if err != nil {
 		panic(err) // the embedded tree is fixed at build time
 	}
-	static := http.StripPrefix("/console/", http.FileServer(http.FS(sub)))
+	return sub
+}
+
+// Handler serves the console under /console/. It lists no directories.
+func Handler() http.Handler {
+	static := http.StripPrefix("/console/", http.FileServer(http.FS(Files())))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Content-Security-Policy", CSP)

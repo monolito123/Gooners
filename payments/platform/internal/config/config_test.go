@@ -369,3 +369,72 @@ func TestPINKeyFollowsTheBDK(t *testing.T) {
 		t.Errorf("PEK in the HSM: %s", s)
 	}
 }
+
+// The back-office signs operators in at their identity provider with its own web client, at
+// an https address (localhost while developing): its session cookie is Secure.
+func TestBackOfficeSettings(t *testing.T) {
+	sso := OperatorSSO{Issuer: "https://accounts.google.com", ClientID: "ops-cli", Domains: []string{"goonerspay.com.br"}}
+	for _, tc := range []struct {
+		name string
+		set  func(*Config)
+		want string
+	}{
+		{"off", func(*Config) {}, ""},
+		{"complete", func(c *Config) { c.OpsPublicURL, c.OpsClientID = "https://ops.goonerspay.example", "ops-web" }, ""},
+		{"localhost while developing", func(c *Config) { c.OpsPublicURL, c.OpsClientID = "http://localhost:8090", "ops-web" }, ""},
+		{"no identity provider", func(c *Config) {
+			c.Operators, c.OpsPublicURL, c.OpsClientID = OperatorSSO{}, "https://ops.goonerspay.example", "ops-web"
+		}, "OPERATOR_OIDC_ISSUER"},
+		{"no web client", func(c *Config) { c.OpsPublicURL = "https://ops.goonerspay.example" }, "OPS_OIDC_CLIENT_ID"},
+		{"no public address", func(c *Config) { c.OpsClientID = "ops-web" }, "OPS_PUBLIC_URL"},
+		{"plain http elsewhere", func(c *Config) { c.OpsPublicURL, c.OpsClientID = "http://ops.internal", "ops-web" }, "https://"},
+		{"a look-alike of localhost", func(c *Config) { c.OpsPublicURL, c.OpsClientID = "http://localhost.evil.example", "ops-web" }, "https://"},
+		{"TLS without a key", func(c *Config) {
+			c.OpsPublicURL, c.OpsClientID, c.OpsTLS = "https://ops.goonerspay.example", "ops-web", &TLSFiles{Cert: "ops.pem"}
+		}, "OPS_TLS_KEY"},
+	} {
+		c := base()
+		c.Operators = sso
+		if tc.name != "off" {
+			c.OpsAddr = ":8090"
+		}
+		tc.set(c)
+		err := c.Validate()
+		if (tc.want == "" && err != nil) || (tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want))) {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+	}
+	// Production: https and a confidential client.
+	c := base()
+	productionPix(c)
+	c.Env, c.PublicURL = Production, "https://api.goonerspay.com.br"
+	c.Routes[0].TLS, c.Routes[0].DialectFile = &TLSFiles{CA: "ca.pem", Cert: "c.pem", Key: "k.pem"}, "/etc/platform/sponsor.json"
+	productionKeys(c)
+	c.RegistrarURL, c.PlatformDocument = "https://registrar.internal", "99999999000191"
+	c.AppAttestRoots, c.AppAttestAppID, c.AndroidAttestationRoots = "a.pem", "T.app", "g.pem"
+	c.AndroidAttestationStatus = "https://android.googleapis.com/attestation/status"
+	if err := c.Validate(); err != nil {
+		t.Fatalf("production without the back-office: %v", err)
+	}
+	c.OpsAddr, c.OpsClientID, c.OpsPublicURL = ":8090", "ops-web", "http://localhost:8090"
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "https://") {
+		t.Fatalf("production back-office on http: %v", err)
+	}
+	c.OpsPublicURL = "https://ops.goonerspay.example"
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "OPS_OIDC_CLIENT_SECRET") {
+		t.Fatalf("production back-office as a public client: %v", err)
+	}
+	c.OpsClientSecret = "from-the-secret-manager"
+	if err := c.Validate(); err != nil {
+		t.Fatalf("a complete production back-office: %v", err)
+	}
+	var b Integration
+	for _, i := range c.Integrations() {
+		if i.Name == "Back-office (operators' web UI)" {
+			b = i
+		}
+	}
+	if b.State != Live || b.Detail != "https://ops.goonerspay.example" || b.Production {
+		t.Fatalf("%+v", b)
+	}
+}

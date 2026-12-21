@@ -1,0 +1,329 @@
+package backoffice
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"mime"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/monolito123/Gooners/payments/platform/internal/payments"
+)
+
+// The operators' API under /ops/api/: what the operator commands do, for the app's screens.
+// Every route needs a session; every change needs a reason (or a note), and its actor is the
+// signed-in operator's verified e-mail, exactly as the command records it.
+
+type handler func(w http.ResponseWriter, r *http.Request, op *operator)
+
+func (s *Server) routes(mux *http.ServeMux) {
+	api := func(pattern string, h handler) {
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			op, err := s.session(r.Context(), r)
+			if err != nil {
+				s.fail(w, r, err)
+				return
+			}
+			if op == nil {
+				problem(w, r, http.StatusUnauthorized, "unauthorized", "Sign in", "no session, or it ended: sign in again")
+				return
+			}
+			if t := r.PathValue("tenant"); t != "" && !payments.ValidUUID(t) {
+				problem(w, r, http.StatusNotFound, "not-found", "Not found", "a tenant is a UUID")
+				return
+			}
+			h(w, r, op)
+		})
+	}
+	api("GET /ops/api/me", s.me)
+	api("GET /ops/api/queue", s.queue)
+	api("GET /ops/api/audit", s.audit)
+	api("GET /ops/api/audit/verify", s.auditVerify)
+	api("GET /ops/api/tenants/{tenant}/merchants", s.merchants)
+	api("GET /ops/api/tenants/{tenant}/merchants/{id}", s.merchant)
+	api("POST /ops/api/tenants/{tenant}/merchants/{id}/status", s.merchantStatus)
+	api("POST /ops/api/tenants/{tenant}/merchants/{id}/kyb-recheck", s.kybRecheck)
+	api("GET /ops/api/tenants/{tenant}/cases", s.cases)
+	api("POST /ops/api/tenants/{tenant}/cases/{id}/decision", s.decideCase)
+	api("GET /ops/api/tenants/{tenant}/risk-reviews", s.riskReviews)
+	api("POST /ops/api/tenants/{tenant}/risk-reviews/{id}/resolve", s.resolveRiskReview)
+	api("GET /ops/api/tenants/{tenant}/recon-exceptions", s.reconExceptions)
+	api("POST /ops/api/tenants/{tenant}/recon-exceptions/{id}/resolve", s.resolveReconException)
+	api("GET /ops/api/tenants/{tenant}/api-keys", s.apiKeys)
+	api("POST /ops/api/tenants/{tenant}/api-keys/{id}/revoke", s.revokeAPIKey)
+	api("POST /ops/api/tenants/{tenant}/terminals/{id}/revoke", s.revokeTerminal)
+}
+
+// decode reads a JSON body of at most 64 KiB. Only application/json is taken: a form another
+// site could post is never read as an action.
+func decode(w http.ResponseWriter, r *http.Request, v any) bool {
+	if ct, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); ct != "application/json" {
+		problem(w, r, http.StatusUnsupportedMediaType, "unsupported-media-type", "JSON only", "send Content-Type: application/json")
+		return false
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
+	if err != nil {
+		problem(w, r, http.StatusRequestEntityTooLarge, "body-too-large", "Request body too large", "the limit is 64 KiB")
+		return false
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		problem(w, r, http.StatusBadRequest, "bad-json", "Malformed JSON", err.Error())
+		return false
+	}
+	return true
+}
+
+// reason reads a required free-text field (a reason, note or resolution), trimmed.
+func reason(w http.ResponseWriter, r *http.Request, name, v string) (string, bool) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		problem(w, r, http.StatusUnprocessableEntity, "invalid-request", "Invalid request", name+" is required: it is kept in the audit trail")
+		return "", false
+	}
+	if len(v) > 2000 {
+		problem(w, r, http.StatusUnprocessableEntity, "invalid-request", "Invalid request", name+" is limited to 2000 characters")
+		return "", false
+	}
+	return v, true
+}
+
+type page[T any] struct {
+	Data    []T  `json:"data"`
+	HasMore bool `json:"has_more"`
+}
+
+func (s *Server) me(w http.ResponseWriter, _ *http.Request, op *operator) {
+	writeJSON(w, http.StatusOK, map[string]any{"email": op.Email, "issuer": op.Issuer, "expires_at": op.Expires, "env": s.cfg.Env,
+		"idle_minutes": int(s.cfg.IdleTimeout.Minutes()), "platform_tenant": payments.PlatformTenant})
+}
+
+func (s *Server) queue(w http.ResponseWriter, r *http.Request, _ *operator) {
+	q, err := s.svc.OperatorQueue(r.Context())
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": q})
+}
+
+func (s *Server) audit(w http.ResponseWriter, r *http.Request, _ *operator) {
+	q := r.URL.Query()
+	before, _ := strconv.ParseInt(q.Get("before"), 10, 64)
+	rows, more, err := s.svc.ListAudit(r.Context(), q.Get("tenant"), q.Get("target"), q.Get("actor"), before, 50)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, page[payments.AuditRow]{rows, more})
+}
+
+func (s *Server) auditVerify(w http.ResponseWriter, r *http.Request, _ *operator) {
+	c, err := s.svc.VerifyAuditChain(r.Context())
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": c.OK(), "rows": c.Rows, "head": c.Head, "anchors": c.Anchors, "problems": c.Problems})
+}
+
+func (s *Server) merchants(w http.ResponseWriter, r *http.Request, _ *operator) {
+	q := r.URL.Query()
+	l, more, err := s.svc.ListMerchants(r.Context(), r.PathValue("tenant"), q.Get("status"), q.Get("starting_after"), 50)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, page[*payments.Merchant]{l, more})
+}
+
+// merchant is a merchant with its full KYB result (the registry's data, every finding and the
+// screening: for operators only) and the statuses it may move to.
+func (s *Server) merchant(w http.ResponseWriter, r *http.Request, _ *operator) {
+	ctx, tenant, id := r.Context(), r.PathValue("tenant"), r.PathValue("id")
+	m, err := s.svc.GetMerchant(ctx, tenant, id)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	out := map[string]any{"merchant": m, "kyb": nil, "next_statuses": payments.NextMerchantStatuses(m.Status)}
+	switch k, err := s.svc.KYBDetail(ctx, tenant, id); {
+	case err == nil:
+		out["kyb"] = k
+	case !errors.Is(err, payments.ErrNotFound): // no result yet is not an error
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) merchantStatus(w http.ResponseWriter, r *http.Request, op *operator) {
+	var in struct{ Status, Reason string }
+	if !decode(w, r, &in) {
+		return
+	}
+	why, ok := reason(w, r, "reason", in.Reason)
+	if !ok {
+		return
+	}
+	m, err := s.svc.SetMerchantStatus(r.Context(), r.PathValue("tenant"), r.PathValue("id"), in.Status, why, op.Email)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, m)
+}
+
+func (s *Server) kybRecheck(w http.ResponseWriter, r *http.Request, op *operator) {
+	var in struct{ Reason string }
+	if !decode(w, r, &in) {
+		return
+	}
+	why, ok := reason(w, r, "reason", in.Reason)
+	if !ok {
+		return
+	}
+	if err := s.svc.RequestKYBRecheck(r.Context(), r.PathValue("tenant"), r.PathValue("id"), why, op.Email); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"requested": true})
+}
+
+func (s *Server) cases(w http.ResponseWriter, r *http.Request, _ *operator) {
+	q := r.URL.Query()
+	l, more, err := s.svc.ListCases(r.Context(), r.PathValue("tenant"), q.Get("status"), q.Get("starting_after"), 50)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, page[*payments.ComplianceCase]{l, more})
+}
+
+// decideCase records the decision as compliance-decide does: the actor is "ops:" and the
+// operator's e-mail, which tells operations' decisions from a partner's compliance team's.
+func (s *Server) decideCase(w http.ResponseWriter, r *http.Request, op *operator) {
+	var in struct{ Action, Note string }
+	if !decode(w, r, &in) {
+		return
+	}
+	note, ok := reason(w, r, "note", in.Note)
+	if !ok {
+		return
+	}
+	c, err := s.svc.DecideCase(r.Context(), r.PathValue("tenant"), r.PathValue("id"), in.Action, note, "ops:"+op.Email)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, c)
+}
+
+func (s *Server) riskReviews(w http.ResponseWriter, r *http.Request, _ *operator) {
+	q := r.URL.Query()
+	l, more, err := s.svc.ListRiskReviews(r.Context(), r.PathValue("tenant"), q.Get("status"), q.Get("starting_after"), 50)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, page[*payments.RiskReview]{l, more})
+}
+
+func (s *Server) resolveRiskReview(w http.ResponseWriter, r *http.Request, op *operator) {
+	var in struct{ Resolution, Note string }
+	if !decode(w, r, &in) {
+		return
+	}
+	note, ok := reason(w, r, "note", in.Note)
+	if !ok {
+		return
+	}
+	rv, err := s.svc.ResolveRiskReview(r.Context(), r.PathValue("tenant"), r.PathValue("id"), in.Resolution, note, op.Email)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, rv)
+}
+
+func (s *Server) reconExceptions(w http.ResponseWriter, r *http.Request, _ *operator) {
+	l, err := s.svc.OpenExceptions(r.Context(), r.PathValue("tenant"))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if l == nil {
+		l = []map[string]any{}
+	}
+	writeJSON(w, http.StatusOK, page[map[string]any]{l, false})
+}
+
+func (s *Server) resolveReconException(w http.ResponseWriter, r *http.Request, op *operator) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		problem(w, r, http.StatusNotFound, "not-found", "Not found", "an exception is a number")
+		return
+	}
+	var in struct{ Resolution string }
+	if !decode(w, r, &in) {
+		return
+	}
+	res, ok := reason(w, r, "resolution", in.Resolution)
+	if !ok {
+		return
+	}
+	if err := s.svc.ResolveException(r.Context(), r.PathValue("tenant"), id, res, op.Email); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"id": id, "resolved": true})
+}
+
+func (s *Server) apiKeys(w http.ResponseWriter, r *http.Request, _ *operator) {
+	l, err := s.svc.ListAPIKeys(r.Context(), r.PathValue("tenant"))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if l == nil {
+		l = []payments.APIKey{}
+	}
+	writeJSON(w, http.StatusOK, page[payments.APIKey]{l, false})
+}
+
+func (s *Server) revokeAPIKey(w http.ResponseWriter, r *http.Request, op *operator) {
+	var in struct{ Reason string }
+	if !decode(w, r, &in) {
+		return
+	}
+	why, ok := reason(w, r, "reason", in.Reason)
+	if !ok {
+		return
+	}
+	if err := s.svc.RevokeAPIKey(r.Context(), r.PathValue("tenant"), r.PathValue("id"), why, op.Email); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"id": r.PathValue("id"), "revoked": true})
+}
+
+func (s *Server) revokeTerminal(w http.ResponseWriter, r *http.Request, op *operator) {
+	var in struct{ Reason string }
+	if !decode(w, r, &in) {
+		return
+	}
+	why, ok := reason(w, r, "reason", in.Reason)
+	if !ok {
+		return
+	}
+	t, err := s.svc.RevokeTerminal(r.Context(), r.PathValue("tenant"), strings.ToUpper(strings.TrimSpace(r.PathValue("id"))), why, op.Email)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, t)
+}

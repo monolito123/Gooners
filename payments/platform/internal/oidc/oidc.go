@@ -1,10 +1,11 @@
 // Package oidc identifies the platform's operators by their company's identity provider
 // (OpenID Connect): it verifies ID tokens against the provider's published keys (discovery and
 // JWKS), applies the operator policy (a verified e-mail in the company's domains, optionally a
-// group), and gets a token for the command line with the device authorization grant (RFC 8628),
-// which every major provider offers (Google Workspace, Microsoft Entra ID, Okta, Keycloak).
-// Every operator command that changes money or access then records who ran it as the
-// provider says, not as typed (integration/operations-runbook.md).
+// group), and gets a token for the command line with the device authorization grant (RFC 8628)
+// and for the back-office with the authorization code grant and PKCE (RFC 7636), which every
+// major provider offers (Google Workspace, Microsoft Entra ID, Okta, Keycloak). Every operator
+// action that changes money or access then records who ran it as the provider says, not as
+// typed (integration/operations-runbook.md).
 package oidc
 
 import (
@@ -39,6 +40,7 @@ var minInterval, slowDownStep = 5 * time.Second, 5 * time.Second
 type Metadata struct {
 	Issuer                      string `json:"issuer"`
 	JWKSURI                     string `json:"jwks_uri"`
+	AuthorizationEndpoint       string `json:"authorization_endpoint"`
 	TokenEndpoint               string `json:"token_endpoint"`
 	DeviceAuthorizationEndpoint string `json:"device_authorization_endpoint"`
 }
@@ -182,6 +184,9 @@ type Claims struct {
 	EmailVerified any      `json:"email_verified"` // a boolean, or "true" from some providers
 	Name          string   `json:"name"`
 	Groups        []string `json:"groups"`
+	// Nonce is the value the back-office sent with the authorization request; the token
+	// must carry it back (OpenID Connect Core §3.1.3.7).
+	Nonce string `json:"nonce"`
 }
 
 type audience []string
@@ -362,13 +367,86 @@ func (p *Provider) DeviceLogin(ctx context.Context, clientID, clientSecret strin
 	return "", errors.New("oidc: the code expired before the login was completed")
 }
 
+// AuthCodeURL is where the back-office sends an operator's browser to sign in: the provider's
+// authorization endpoint asking for a code (the authorization code grant) for clientID, to be
+// returned to redirectURI with state, an ID token carrying nonce, and the PKCE challenge of a
+// verifier only the back-office holds (S256, RFC 7636).
+func (p *Provider) AuthCodeURL(ctx context.Context, clientID, redirectURI, state, nonce, verifier string) (string, error) {
+	m, err := p.Discover(ctx)
+	if err != nil {
+		return "", err
+	}
+	if m.AuthorizationEndpoint == "" {
+		return "", errors.New("oidc: the provider offers no authorization endpoint")
+	}
+	u, err := url.Parse(m.AuthorizationEndpoint)
+	if err != nil || (u.Scheme != "https" && !strings.HasPrefix(m.AuthorizationEndpoint, "http://127.0.0.1")) {
+		return "", fmt.Errorf("oidc: the authorization endpoint %q is not an https URL", m.AuthorizationEndpoint)
+	}
+	q := u.Query()
+	for k, v := range map[string]string{"response_type": "code", "client_id": clientID, "redirect_uri": redirectURI, "scope": "openid email profile",
+		"state": state, "nonce": nonce, "code_challenge": Challenge(verifier), "code_challenge_method": "S256"} {
+		q.Set(k, v)
+	}
+	u.RawQuery = q.Encode()
+	return u.String(), nil
+}
+
+// Challenge is a PKCE verifier's S256 challenge: BASE64URL(SHA-256(verifier)).
+func Challenge(verifier string) string {
+	sum := sha256.Sum256([]byte(verifier))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+// Exchange trades an authorization code for the ID token, proving with verifier that it is
+// the party that asked for the code. A confidential client authenticates with its secret in
+// HTTP Basic (client_secret_basic, the default every provider accepts); a public one sends
+// only its client_id. The token still has to be verified (Verify) and its nonce checked.
+func (p *Provider) Exchange(ctx context.Context, clientID, clientSecret, code, redirectURI, verifier string) (string, error) {
+	m, err := p.Discover(ctx)
+	if err != nil {
+		return "", err
+	}
+	form := url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {redirectURI}, "code_verifier": {verifier}}
+	var basic *[2]string
+	if clientSecret != "" {
+		// RFC 6749 §2.3.1: each part is form-encoded before it is joined and base64-encoded.
+		basic = &[2]string{url.QueryEscape(clientID), url.QueryEscape(clientSecret)}
+	} else {
+		form.Set("client_id", clientID)
+	}
+	var tok struct {
+		IDToken     string `json:"id_token"`
+		Error       string `json:"error"`
+		Description string `json:"error_description"`
+	}
+	status, err := p.post(ctx, m.TokenEndpoint, form, basic, &tok)
+	switch {
+	case err != nil && status == 0:
+		return "", fmt.Errorf("oidc: the token endpoint: %w", err)
+	case tok.Error != "":
+		return "", fmt.Errorf("oidc: the provider refused the code: %s %s", tok.Error, tok.Description)
+	case status != http.StatusOK || tok.IDToken == "":
+		return "", fmt.Errorf("oidc: the token endpoint answered HTTP %d without an ID token", status)
+	}
+	return tok.IDToken, nil
+}
+
 func (p *Provider) postForm(ctx context.Context, u string, form url.Values, out any) (int, error) {
+	return p.post(ctx, u, form, nil, out)
+}
+
+// post sends a form, with HTTP Basic client credentials when basic is set.
+func (p *Provider) post(ctx context.Context, u string, form url.Values, basic *[2]string, out any) (int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, strings.NewReader(form.Encode()))
 	if err != nil {
 		return 0, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
+	if basic != nil {
+		req.SetBasicAuth(basic[0], basic[1])
+	}
 	resp, err := p.client().Do(req)
 	if err != nil {
 		return 0, err

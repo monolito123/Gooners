@@ -185,6 +185,15 @@ type Config struct {
 	KYBAutoApprove              bool
 	// Operators are identified through the company's identity provider (OpenID Connect).
 	Operators OperatorSSO
+	// The back-office (internal/backoffice): its listener (OPS_ADDR, off when empty), its
+	// address as operators' browsers reach it (OPS_PUBLIC_URL; the redirect URI registered at
+	// the provider is that plus /ops/callback), its own web client at the provider
+	// (OPS_OIDC_CLIENT_ID and OPS_OIDC_CLIENT_SECRET: the authorization code grant) and,
+	// optionally, TLS on the listener (OPS_TLS_CERT/KEY; with OPS_TLS_CA, client
+	// certificates from that CA are required: operators' managed devices).
+	OpsAddr, OpsPublicURL        string
+	OpsClientID, OpsClientSecret string
+	OpsTLS                       *TLSFiles
 	// TSAURLs are the RFC 3161 time-stamping authorities that date each daily transparency
 	// root (an ICP-Brasil ACT, DigiCert, Sectigo...); TSARoots is a PEM bundle of their roots
 	// (empty: the system's roots).
@@ -248,6 +257,17 @@ func hexEnv(k string) ([]byte, error) {
 		return nil, fmt.Errorf("%s: %w", k, err)
 	}
 	return b, nil
+}
+
+// localURL reports whether u is a plain-http address on this machine, where browsers keep
+// Secure cookies.
+func localURL(u string) bool {
+	for _, p := range []string{"http://localhost:", "http://localhost/", "http://127.0.0.1:", "http://127.0.0.1/", "http://[::1]:"} {
+		if strings.HasPrefix(u+"/", p) {
+			return true
+		}
+	}
+	return false
 }
 
 func tlsEnv(prefix string) *TLSFiles {
@@ -369,6 +389,8 @@ func Read() (*Config, error) {
 	c.ScreeningURL, c.ScreeningToken = os.Getenv("SCREENING_URL"), os.Getenv("SCREENING_TOKEN")
 	c.KYBRegistry, c.KYBRegistryURL, c.KYBAutoApprove = os.Getenv("KYB_REGISTRY"), os.Getenv("KYB_REGISTRY_URL"), os.Getenv("KYB_AUTO_APPROVE") == "on"
 	c.Operators = ReadOperatorSSO()
+	c.OpsAddr, c.OpsPublicURL, c.OpsTLS = os.Getenv("OPS_ADDR"), strings.TrimSuffix(os.Getenv("OPS_PUBLIC_URL"), "/"), tlsEnv("OPS_TLS")
+	c.OpsClientID, c.OpsClientSecret = os.Getenv("OPS_OIDC_CLIENT_ID"), os.Getenv("OPS_OIDC_CLIENT_SECRET")
 	for _, u := range strings.Split(os.Getenv("TSA_URLS"), ",") {
 		if u = strings.TrimSpace(u); u != "" {
 			c.TSAURLs = append(c.TSAURLs, u)
@@ -540,6 +562,14 @@ func (c *Config) Validate() error {
 		return errors.New("config: KYB_REGISTRY_URL must be an https address outside the sandbox")
 	case c.Operators.Issuer != "" && (c.Operators.ClientID == "" || !strings.HasPrefix(c.Operators.Issuer, "https://")):
 		return errors.New("config: operator SSO needs OPERATOR_OIDC_ISSUER (https) and OPERATOR_OIDC_CLIENT_ID")
+	case c.OpsAddr != "" && (c.Operators.Issuer == "" || c.OpsClientID == "" || c.OpsPublicURL == ""):
+		return errors.New("config: the back-office (OPS_ADDR) signs operators in at their identity provider: set OPERATOR_OIDC_ISSUER, OPS_OIDC_CLIENT_ID (a web client allowing the authorization code grant) and OPS_PUBLIC_URL")
+	case c.OpsAddr != "" && !strings.HasPrefix(c.OpsPublicURL, "https://") && (c.Env == Production || !localURL(c.OpsPublicURL)):
+		return errors.New("config: OPS_PUBLIC_URL must be the back-office's https:// address (http://localhost only outside production): its session cookie is Secure")
+	case c.OpsAddr != "" && c.Env == Production && c.OpsClientSecret == "":
+		return errors.New("config: in production the back-office is a confidential client: set OPS_OIDC_CLIENT_SECRET (from the secret manager)")
+	case c.OpsTLS != nil && (c.OpsTLS.Cert == "" || c.OpsTLS.Key == ""):
+		return errors.New("config: TLS on the back-office's listener needs OPS_TLS_CERT and OPS_TLS_KEY")
 	}
 	if c.AuditExportBucket != "" && c.AWSRegion == "" {
 		return errors.New("config: AUDIT_EXPORT_BUCKET needs AWS_REGION")

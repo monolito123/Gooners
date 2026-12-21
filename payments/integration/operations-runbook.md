@@ -10,6 +10,8 @@ Every command that changes access or money needs `-reason` and records who ran i
 
 Who ran it comes from the company's identity provider. Run `platform login` once per session (the provider's device login; the token lasts about an hour), and check it with `platform whoami`. The commands then record your verified e-mail. `-actor`, shown below, is optional, and if given must be that e-mail. Production refuses commands without the login. Outside production, without `OPERATOR_OIDC_ISSUER`, `-actor` is taken as typed.
 
+**The back-office.** The daily decisions also have a web screen at `OPS_PUBLIC_URL`, behind the same identity provider ([integration points #24](integration-points.md#8-operations)). It shows a queue per partner and decides KYB, compliance cases, fraud reviews and reconciliation exceptions. It also revokes API keys and terminals, and searches and verifies the audit trail. It runs the same code as the commands and records your verified e-mail the same way, so each procedure below applies whichever you use, and this work needs no database credentials. Issuing API keys, imports and manual postings (`recon-allocate`, `write-off`) stay in the commands. A session lasts at most eight hours and ends after 30 minutes without use; *Sair* ends it at once.
+
 ## 1. Daily schedule (Brasília time)
 
 | When | What | How |
@@ -21,8 +23,8 @@ Who ran it comes from the company's identity provider. Run `platform login` once
 | 02:00 | Custody reconciliation: each exchange's balances against the ledger ([09 §8](../docs/09-digital-assets-international-b3.md#8-operations-and-what-is-left)) | Automatic. Re-run with `platform recon-custody`; exceptions under the platform tenant `00000000-0000-0000-0000-000000000000` |
 | First days of the month | Last month's DeCripto written for review (§4.10) | Automatic; `platform decripto -month YYYY-MM` writes the file |
 | By the last business day of the month | File last month's DeCripto at the Coleta Nacional (§4.10) | e-CAC with the company's e-CNPJ; then `platform decripto-filed` |
-| 09:00 | Work the exception queue (§5), the platform tenant's included | `platform recon-exceptions -tenant …` |
-| Every minute; decided the same day | Deposits held by the screening of their senders, travel-rule reviews (§4.12) | Console › Compliance, or `platform compliance-cases -tenant …`; held deposits whose screening failed are re-screened every ten minutes by the job |
+| 09:00 | Work the exception queue (§5), the platform tenant's included | Back-office › Conciliação, or `platform recon-exceptions -tenant …` |
+| Every minute; decided the same day | Deposits held by the screening of their senders, travel-rule reviews (§4.12) | Back-office › Compliance, or `platform compliance-cases -tenant …`; held deposits whose screening failed are re-screened every ten minutes by the job |
 | 10:00 | File the day's representments with the sponsor (§4.6) | `platform disputes-list -tenant … -status represented` |
 | Daily | Safeguarding: reserve vs the CCME statement and Selic custody ([04 §3.6](../docs/04-serverless-backend.md#36-safeguarding-reconciliation)) | Treasury |
 | Daily, and after any manual posting | Ledger invariants L1–L5 | `platform verify-ledger` (exit 1 on a violation) |
@@ -102,7 +104,7 @@ In production a merchant is created as `kyb_in_review` and cannot take payments.
 - It compares the legal name, the city and the representatives with what was declared. Representatives are matched by name and the CPF digits the registry publishes.
 - It screens every name against the sanctions lists: the company, its trade name, its partners and the representatives.
 
-The result is on the merchant. Partners see `kyb.outcome` and the findings they can act on; operators see everything with `platform kyb`:
+The result is on the merchant. Partners see `kyb.outcome` and the findings they can act on. Operators see everything on the merchant's page in the back-office (*Lojistas e KYB*), or with `platform kyb`:
 
 ```bash
 platform kyb -tenant T -merchant mer_…            # registry data, every finding, the screening
@@ -112,13 +114,13 @@ platform kyb -tenant T -merchant mer_…            # registry data, every findi
 - **review**: people decide. A high-risk MCC, a company opened less than 180 days ago, a suspended CNPJ, a name or a representative the registry does not show, or an individual (CPF), whose identity is checked with documents and liveness. A name on a sanctions list also opens a compliance case (`kind: merchant_kyb`, §4.11). Compliance closes it, and only then is the merchant decided.
 - **rejected**: the CNPJ is closed, unfit, null or unknown. Close the merchant after reading the result.
 
-A registry that does not answer is retried every ten minutes; nothing is decided without it. Once the partner corrects the data, or the registry is updated, ask for a fresh check:
+A registry that does not answer is retried every ten minutes; nothing is decided without it. Once the partner corrects the data, or the registry is updated, ask for a fresh check (*Verificar de novo* on the merchant's page):
 
 ```bash
 platform kyb-recheck -tenant T -merchant mer_… -reason "representative corrected" -actor ana@goonerspay.example
 ```
 
-To decide:
+To decide, use the buttons on the merchant's page (each asks for the reason), or:
 
 ```bash
 platform merchant-status -tenant T -merchant mer_… -status active -reason "KYB case 2026-0042 approved" -actor ana@goonerspay.example
@@ -148,7 +150,7 @@ platform write-off -tenant T -merchant mer_… -reason "closed 2026-08; collecti
 
 ### 4.4 Lost or stolen device
 
-The partner revokes it through the API (`POST /v1/terminals/{id}/revoke` with a `reason`), or operations does:
+The partner revokes it through the API (`POST /v1/terminals/{id}/revoke` with a `reason`), or operations does, in the back-office (*Chaves e terminais*) or with:
 
 ```bash
 platform terminal-revoke -tenant T -terminal T7Q2M9KX -reason "reported stolen, ticket 512" -actor ana@goonerspay.example
@@ -164,7 +166,7 @@ platform apikey-revoke -tenant T -id ak_3f9a… -reason "key in a public log" -a
 platform apikey -tenant T -name integration -scopes payments:read,payments:write -live -expires 8760h
 ```
 
-Revocation takes effect on the next request. Keys expire after a year unless issued with `-expires 0`; before one lapses (`goonerspay_api_keys_expiring_14d`), issue the replacement and agree with the partner when the old one stops. A leaked webhook secret is rotated by the partner, or by operations with the partner's key, with no overlap: `POST /v1/webhook-endpoints/{id}/rotate-secret {"overlap_hours": 0}`; a planned rotation keeps the default 24 hours, during which deliveries carry both signatures.
+The back-office (*Chaves e terminais*) lists the keys and revokes them; issuing stays in the command, which shows the key once. Revocation takes effect on the next request. Keys expire after a year unless issued with `-expires 0`; before one lapses (`goonerspay_api_keys_expiring_14d`), issue the replacement and agree with the partner when the old one stops. A leaked webhook secret is rotated by the partner, or by operations with the partner's key, with no overlap: `POST /v1/webhook-endpoints/{id}/rotate-secret {"overlap_hours": 0}`; a planned rotation keeps the default 24 hours, during which deliveries carry both signatures.
 
 ### 4.6 Chargebacks
 
@@ -187,7 +189,7 @@ platform recon-pix -tenant T -date $(TZ=America/Sao_Paulo date +%F)
 
 ### 4.9 Fraud shield reviews
 
-The fraud shield ([07 §3](../docs/07-enhancements.md#3-autonomous-fraud-shield)) holds the money of a sale it doubts, or freezes a terminal it believes compromised, and opens a review. List them with `GET /v1/risk/reviews` (key with `risk:read`). Each shows the action, both scores and the signal codes; the payment, its journal entries (`GET /v1/payment-intents/{id}/journal`) and the merchant's history give the rest. Call the merchant when in doubt: a till that sold to the same card five times may be a regular customer.
+The fraud shield ([07 §3](../docs/07-enhancements.md#3-autonomous-fraud-shield)) holds the money of a sale it doubts, or freezes a terminal it believes compromised, and opens a review. List them in the back-office (*Revisões de fraude*, with a button for each resolution) or with `GET /v1/risk/reviews` (key with `risk:read`). Each shows the action, both scores and the signal codes; the payment, its journal entries (`GET /v1/payment-intents/{id}/journal`) and the merchant's history give the rest. Call the merchant when in doubt: a till that sold to the same card five times may be a regular customer.
 
 - Genuine: `POST /v1/risk/reviews/{id}/resolve` with `{"resolution": "release", "note": "…"}`. The held money settles on its schedule; a terminal frozen by the review sells again.
 - Fraud: `{"resolution": "fraud", "note": "…"}`. The money stays held to cover the chargeback (the refund or chargeback, once booked, releases it to settle on schedule); a terminal frozen by the review is revoked (the merchant re-enrolls the phone after a check, §4.4). Refund the cardholder when the issuer asks, and consider restricting the merchant (§4.2).
@@ -212,11 +214,11 @@ When screening errors (`result = 'error'`), withdrawals are refused with `503`: 
 
 A deposit whose sender is on a sanctions list (`sanctions_hit`), or whose senders could not be screened (`screening_failed`), is held: the coins are booked to `liability.compliance_hold.<asset>`, the charge waits and the merchant's terminal says the payment is being checked. Nothing tells the merchant or the customer why, and nobody may (Law 9.613/1998, art. 11).
 
-1. Open the case: Console › Compliance, or `platform compliance-cases -tenant T` (the platform tenant `00000000-0000-0000-0000-000000000000` holds the deposits no charge matches). The case lists the transaction, the senders, the matches and any errors.
+1. Open the case: Back-office › Compliance, or `platform compliance-cases -tenant T` (the platform tenant `00000000-0000-0000-0000-000000000000` holds the deposits no charge matches). The case lists the transaction, the senders, the matches and any errors.
 2. `screening_failed`: the job screens it again every ten minutes once the lookup or the list is back, and releases it if every sender is clear. Release it by hand only after screening the senders yourself, and say how in the note.
 3. `sanctions_hit`: compare the match with the list's entry (the address, the asset, the program). `name_match` (a payer or an originator whose name is on the list): namesakes are common; compare the document, the date and place of birth and the country with the list's entry before deciding, and say what you compared in the note. A deposit held because the name could not be screened is not released by the job: decide it by hand. A **possible match** (the case's `possible` list: a name that only resembles a listed one, by one letter, a transliteration or a partial name) is decided the same way. Releasing or closing it clears that name for that entry in the tenant, so the same person is not flagged again for it. Block when in doubt; an exact match is never cleared. A false positive (the list's own error, or an entry since removed): release, with the evidence in the note; the charge settles for the intent's amount.
 4. A real match: block. The coins stay frozen in `liability.compliance_hold`; they are never returned to the sender, and the charge is canceled. The same day, report the frozen assets to the Ministry of Justice and Public Security as Law 13.810/2019 and Resolution BCB 44/2020 require, and file the communication to the COAF (Siscoaf); record both protocol numbers in the case's note trail (the decision note says what was done; add the protocols to the ticket).
-5. Every decision is `platform compliance-decide -tenant T -case cc_… -action release|block -reason "…" -actor you@goonerspay.example`, or the console's buttons; the decision, its author and the note are kept.
+5. Every decision is `platform compliance-decide -tenant T -case cc_… -action release|block -reason "…" -actor you@goonerspay.example`, or the back-office's buttons; the decision, its author and the note are kept.
 
 A blocked deposit is released only by a court order or the Ministry's instruction: the case's decision is final in the platform; the release is a manual journal with the order's reference, approved by two people.
 
@@ -228,7 +230,7 @@ A withdrawal to another provider goes only after that provider accepts the trave
 
 ## 5. Reconciliation exceptions
 
-`platform recon-exceptions` lists the open ones. Close each with what was done:
+The back-office (*Conciliação*) and `platform recon-exceptions` list the open ones. Close each with what was done (*Marcar como resolvida*, or `recon-resolve`); moving money (`recon-allocate`) stays in the command:
 
 ```bash
 platform recon-allocate -tenant T -amount 4912 -to liability.merchant_wallet.mer_… -reason "line 5: sale on a terminal registered late" -actor ana@goonerspay.example
@@ -269,6 +271,8 @@ The trail is a hash chain and append-only: `UPDATE` and `DELETE` on `ops_audit` 
 ```bash
 platform audit-verify      # prints rows, head, anchors compared and any problem; exits 1 if the trail was altered
 ```
+
+The back-office's *Trilha de auditoria* filters the trail by partner, target and operator, and its *Conferir agora* runs the same check. Each back-office sign-in is a row too (`operator.sign_in`, with the provider's subject).
 
 **Copies.** Every day the trail is also copied to WORM storage (`AUDIT_EXPORT_BUCKET`, S3 Object Lock in compliance mode for ten years). Nobody can change or delete a copy before then, the account's root user included. `audit_exports` lists them: the object key, the chain's head after the day and the object's SHA-256.
 

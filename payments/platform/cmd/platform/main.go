@@ -60,6 +60,7 @@ import (
 	"github.com/monolito123/Gooners/payments/platform/internal/attest"
 	"github.com/monolito123/Gooners/payments/platform/internal/authswitch"
 	"github.com/monolito123/Gooners/payments/platform/internal/awsauth"
+	"github.com/monolito123/Gooners/payments/platform/internal/backoffice"
 	"github.com/monolito123/Gooners/payments/platform/internal/brokerage"
 	"github.com/monolito123/Gooners/payments/platform/internal/carddata"
 	"github.com/monolito123/Gooners/payments/platform/internal/chain"
@@ -614,6 +615,23 @@ func serve(ctx context.Context) error {
 		mux := http.NewServeMux()
 		mux.Handle("GET /metrics", metrics.Default.Handler())
 		servers = append(servers, newServer(c.MetricsAddr, mux, c.CardPresentTimeout))
+	}
+	if c.OpsAddr != "" {
+		// The back-office: the operator commands in a browser, behind the operators' SSO.
+		bo, err := backoffice.New(backoffice.Config{Env: c.Env, PublicURL: c.OpsPublicURL, Issuer: c.Operators.Issuer, ClientID: c.OpsClientID,
+			ClientSecret: c.OpsClientSecret, Domains: c.Operators.Domains, Group: c.Operators.Group}, svc, pool, log)
+		if err != nil {
+			return err
+		}
+		ops := newServer(c.OpsAddr, bo.Handler(), c.CardPresentTimeout)
+		if c.OpsTLS != nil {
+			// With OPS_TLS_CA, only devices holding a certificate from that CA (operators'
+			// managed laptops) reach the sign-in at all.
+			if ops.TLSConfig, err = loadTLS(c.OpsTLS, c.OpsTLS.CA != ""); err != nil {
+				return err
+			}
+		}
+		servers = append(servers, ops)
 	}
 	errc := make(chan error, len(servers))
 	for _, s := range servers {

@@ -48,7 +48,7 @@ The sandbox runs every point on a simulator or a stand-in, which is why the whol
 | 21 | Partners' webhook endpoints | Event delivery | Built | Per partner |
 | 22 | Partner token service (`/oauth2/token`, mTLS) | Certificate-bound partner tokens | Built | Optional (API keys remain) |
 | 23 | Prometheus and alerting | The runbook's alerts | Built (metrics) | Operationally required |
-| 24 | Operator identity (SSO: Google Workspace, Microsoft Entra ID, Okta, Keycloak) | Who ran each operator command | Built (OIDC for the commands); Missing (a back-office UI) | Required |
+| 24 | Operator identity (SSO: Google Workspace, Microsoft Entra ID, Okta, Keycloak) | Who ran each operator command | Built (OIDC for the commands and the back-office) | Required |
 | 25 | KYB: CNPJ registry (BrasilAPI or a self-hosted minhareceita); KYC provider for individuals | Clearing merchants before they sell | Built (registry and checks); Missing (CPF identity, liveness, PEP) | Required |
 | 26 | Crypto exchanges (Binance, Kraken, Coinbase) | Crypto payments, conversions, withdrawals | Built | With crypto |
 | 27 | Sanctions lists (OFAC SDN, UN Security Council) and a screening provider | Merchants' names at KYB; with crypto, addresses, senders and names | Built (lists); Contract (provider) | Required |
@@ -89,9 +89,11 @@ Set `PUBLIC_TERMINAL_URL` to the listener's `https://` address as phones reach i
 | Inbound | Terminals | `TERMINAL_ADDR` |
 | Inbound | The PSP's Pix webhook, mutual TLS | `PIX_WEBHOOK_ADDR` |
 | Inbound | Metrics | `METRICS_ADDR`, internal only |
+| Inbound | Back-office | `OPS_ADDR`, internal only (VPN or zero-trust proxy) |
 | Outbound | Scheme hosts | `ROUTES_FILE` addresses |
 | Outbound | PSP and payout bank | `PIX_BASE_URL`, `PIX_TOKEN_URL`, `PAYOUT_BASE_URL` |
 | Outbound | Registrar | `REGISTRAR_URL` |
+| Outbound | Operators' identity provider | `OPERATOR_OIDC_ISSUER`: discovery and keys, and the back-office's token exchange |
 | Outbound | Google's attestation status list | `android.googleapis.com` |
 | Outbound | Relays | `RELAYS`, `wss://` |
 | Outbound | Partners' webhook URLs | Anywhere public; private addresses are refused |
@@ -284,10 +286,19 @@ What remains: route a public host to the platform and set `RECEIPT_CLAIM_BASE` t
 2. Set `OPERATOR_OIDC_ISSUER` and `OPERATOR_OIDC_CLIENT_ID`. Set `OPERATOR_OIDC_CLIENT_SECRET` only for Google, whose device clients carry one.
 3. Limit who may operate with `OPERATOR_OIDC_DOMAINS` (`goonerspay.com.br`) and/or `OPERATOR_OIDC_GROUP` (a `groups` claim).
 
-An operator runs `platform login` (the provider's device login), and `platform whoami` shows the identity recorded. Each command verifies the stored ID token: the provider's keys (discovery and JWKS, RS256 or ES256), the client, expiry, and a verified e-mail inside the limits. The e-mail becomes the actor; `-actor` may only repeat it. Automation passes a workload identity token in `OPERATOR_ID_TOKEN`. Production requires all of this, and refuses commands without it. What remains:
+An operator runs `platform login` (the provider's device login), and `platform whoami` shows the identity recorded. Each command verifies the stored ID token: the provider's keys (discovery and JWKS, RS256 or ES256), the client, expiry, and a verified e-mail inside the limits. The e-mail becomes the actor; `-actor` may only repeat it. Automation passes a workload identity token in `OPERATOR_ID_TOKEN`. Production requires all of this, and refuses commands without it.
 
-- the commands still need database credentials, so reach them through a bastion;
-- a back-office UI over the same commands is not built.
+**The back-office** is built too: a web screen for the daily queue, on its own listener inside `platform serve` (`internal/backoffice`). To turn it on:
+
+1. Register a second client at the same provider: a web application with the authorization code grant and PKCE. Its redirect URI is `OPS_PUBLIC_URL` followed by `/ops/callback`.
+2. Set `OPS_ADDR` (the listener), `OPS_PUBLIC_URL` (the `https` address operators open), `OPS_OIDC_CLIENT_ID` and `OPS_OIDC_CLIENT_SECRET` (production requires the secret). With `OPS_TLS_CERT` and `OPS_TLS_KEY` it serves TLS itself, and `OPS_TLS_CA` also asks for client certificates; without them, a proxy in front terminates TLS.
+3. Keep it off the internet, behind the company's VPN or zero-trust proxy, like `METRICS_ADDR`.
+
+The server runs the sign-in: the state, the nonce and the PKCE verifier are bound to a short-lived cookie. It verifies the ID token as the commands do, against the same domains and group. The browser gets only a session cookie (`__Host-`, `HttpOnly`, `SameSite=Strict`), and the database keeps only its SHA-256. A session ends after 8 hours, or after 30 minutes without use. Writes from other origins are refused.
+
+The screens show a queue per partner: KYB in review, open compliance cases, fraud reviews and reconciliation exceptions. Operators decide each one there, revoke API keys and terminals, and search and verify the audit trail. Each action calls the same method as its command and records the verified e-mail; sign-ins are audited too. What remains:
+
+- the other commands (issuing keys, imports, manual postings) still need database credentials, so reach them through a bastion.
 
 **25. KYB and KYC.** Built:
 
@@ -390,7 +401,7 @@ The code to write, smallest first. Contracts and certifications run alongside ([
    - ~~online PIN for readers~~ (#10, #15): built, translated by the payment HSM and retried once by both apps. What remains is the acquirer's PIN key from the sponsor's key ceremony, and on iPhone the Tap to Pay provider's PIN token;
    - ~~the apps' terminal key, CSR and mutual-TLS client~~ (#3): built. What remains is the terminal host's public address (`PUBLIC_TERMINAL_URL`) with a certificate phones trust.
 5. **The sponsor's dialect file** (#4) and the converter for its report and chargeback files (#5).
-6. ~~Operator SSO in front of the commands~~ (#24): built. What remains is a back-office UI. ~~The KYB registry check~~ (#25): built. What remains is a provider for individuals' identity, liveness and PEP.
+6. ~~Operator SSO in front of the commands~~ and ~~the back-office~~ (#24): built. ~~The KYB registry check~~ (#25): built. What remains is a provider for individuals' identity, liveness and PEP.
 7. **Card-not-present** (#35): the 3DS server, network tokens, then stored cards. Each starts with a counterparty's contract or certification.
 8. **Later:** OpenTimestamps (#20). These are built: ~~Play Integrity~~ (#14; linking the app to its Cloud project in the Play Console remains), ~~the partner token service~~ (#22), ~~RFC 3161 time stamps~~ (#20), and ~~the WORM audit copies~~ (#33).
 
