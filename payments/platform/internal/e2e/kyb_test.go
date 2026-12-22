@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/monolito123/Gooners/payments/platform/internal/kyb"
 	"github.com/monolito123/Gooners/payments/platform/internal/payments"
@@ -20,6 +22,7 @@ import (
 // and what sanctions screening found is never shown to the partner.
 func TestKYB(t *testing.T) {
 	var registryDown atomic.Bool
+	var company atomic.Value // changes to the clean company's registration
 	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cnpj := strings.TrimPrefix(r.URL.Path, "/api/cnpj/v1/")
 		if registryDown.Load() {
@@ -38,6 +41,9 @@ func TestKYB(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"message":"CNPJ não encontrado.","type":"not_found","name":"NotFoundError"}`))
 			return
+		}
+		if change, _ := company.Load().(map[string]any); cnpj == "12345678000195" {
+			maps.Copy(a, change)
 		}
 		_ = json.NewEncoder(w).Encode(a)
 	}))
@@ -212,5 +218,41 @@ func TestKYB(t *testing.T) {
 	}
 	if err := st.svc.RequestKYBRecheck(ctx, tenant, clean, "x", "ops:alice"); err == nil {
 		t.Fatal("a recheck of an active merchant")
+	}
+
+	// A month later the registrations are read again (docs/07 §1.4): a company that changed is
+	// advanced less until someone looks into it. The two active merchants share the CNPJ.
+	recheck := func(after time.Duration, want int) {
+		t.Helper()
+		if n, err := st.svc.RecheckRegistrations(ctx, time.Now().Add(after)); err != nil || n != want {
+			t.Fatalf("%d registrations read again, want %d: %v", n, want, err)
+		}
+	}
+	const day = 24 * time.Hour
+	recheck(29*day, 0)
+	recheck(31*day, 2)
+	if m := get(clean); m["risk_tier"] != "B" || m["risk_reasons"] != nil {
+		t.Fatalf("an unchanged company: %v %v", m["risk_tier"], m["risk_reasons"])
+	}
+	registryDown.Store(true)
+	recheck(62*day, 0) // asked again a day later
+	recheck(62*day, 0) // not every minute
+	registryDown.Store(false)
+	company.Store(map[string]any{"qsa": []map[string]any{{"nome_socio": "JOAO DESCONHECIDO", "cnpj_cpf_do_socio": "***111222**", "qualificacao_socio": "Sócio-Administrador"}}})
+	recheck(64*day, 2)
+	if m := get(clean); m["risk_tier"] != "C" || fmt.Sprint(m["risk_reasons"]) != "[kyb_change]" {
+		t.Fatalf("a company with other partners: %v %v", m["risk_tier"], m["risk_reasons"])
+	}
+	r, err := st.svc.MerchantRisk(ctx, tenant, clean)
+	if err != nil || len(r.Reasons) != 1 || !strings.Contains(string(r.Reasons[0].Detail), "JOAO DESCONHECIDO") || !strings.Contains(string(r.Reasons[0].Detail), "ANA SOUZA") {
+		t.Fatalf("what changed: %+v %v", r, err)
+	}
+	// Once cleared, the same registration is the merchant's known one.
+	if _, err := st.svc.ClearDowngrade(ctx, tenant, clean, payments.LowerKYBChange, "the shop was sold; new partners verified", "ops:alice"); err != nil {
+		t.Fatal(err)
+	}
+	recheck(95*day, 2)
+	if m := get(clean); m["risk_tier"] != "B" {
+		t.Fatalf("after the review: %v %v", m["risk_tier"], m["risk_reasons"])
 	}
 }

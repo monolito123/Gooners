@@ -164,13 +164,31 @@ func CardCapture(brand, merchant string, a CardCaptureAmounts) []Posting {
 	return out
 }
 
-// InstantRelease makes a payable available now, net of the advance fee.
-func InstantRelease(merchant string, payable, fee int64) []Posting {
-	out := []Posting{dr(MerchantPayable(merchant), payable), cr(MerchantWallet(merchant), payable-fee)}
+// InstantRelease makes a payable available now, net of the advance fee and of the part held in
+// the rolling reserve. The hold is in the advance's own journal, so the money held is never
+// available in between.
+func InstantRelease(merchant string, payable, fee, reserve int64) []Posting {
+	out := []Posting{dr(MerchantPayable(merchant), payable)}
+	if n := payable - fee - reserve; n != 0 {
+		out = append(out, cr(MerchantWallet(merchant), n))
+	}
+	if reserve > 0 {
+		out = append(out, cr(MerchantReserve(merchant), reserve))
+	}
 	if fee > 0 {
 		out = append(out, cr(AccRevenueAdvanceFees, fee))
 	}
 	return out
+}
+
+// ReserveRelease gives held money back to the merchant's wallet.
+func ReserveRelease(merchant string, n int64) []Posting {
+	return []Posting{dr(MerchantReserve(merchant), n), cr(MerchantWallet(merchant), n)}
+}
+
+// ReserveUse pays what the merchant owes from its reserve.
+func ReserveUse(merchant string, n int64) []Posting {
+	return []Posting{dr(MerchantReserve(merchant), n), cr(MerchantRecoverable(merchant), n)}
 }
 
 // ScheduledRelease makes a payable available on its settlement date, with no fee.

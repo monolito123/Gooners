@@ -46,6 +46,9 @@ func (s *Server) routes(mux *http.ServeMux) {
 	api("GET /ops/api/tenants/{tenant}/merchants/{id}", s.merchant)
 	api("POST /ops/api/tenants/{tenant}/merchants/{id}/status", s.merchantStatus)
 	api("POST /ops/api/tenants/{tenant}/merchants/{id}/kyb-recheck", s.kybRecheck)
+	api("POST /ops/api/tenants/{tenant}/merchants/{id}/tier", s.merchantTier)
+	api("POST /ops/api/tenants/{tenant}/merchants/{id}/downgrades/{reason}/clear", s.clearDowngrade)
+	api("GET /ops/api/tenants/{tenant}/downgrades", s.downgrades)
 	api("GET /ops/api/tenants/{tenant}/cases", s.cases)
 	api("POST /ops/api/tenants/{tenant}/cases/{id}/decision", s.decideCase)
 	api("GET /ops/api/tenants/{tenant}/risk-reviews", s.riskReviews)
@@ -142,7 +145,8 @@ func (s *Server) merchants(w http.ResponseWriter, r *http.Request, _ *operator) 
 }
 
 // merchant is a merchant with its full KYB result (the registry's data, every finding and the
-// screening: for operators only) and the statuses it may move to.
+// screening: for operators only), what is advanced to it and why, and the statuses it may
+// move to.
 func (s *Server) merchant(w http.ResponseWriter, r *http.Request, _ *operator) {
 	ctx, tenant, id := r.Context(), r.PathValue("tenant"), r.PathValue("id")
 	m, err := s.svc.GetMerchant(ctx, tenant, id)
@@ -158,7 +162,54 @@ func (s *Server) merchant(w http.ResponseWriter, r *http.Request, _ *operator) {
 		s.fail(w, r, err)
 		return
 	}
+	if out["risk"], err = s.svc.MerchantRisk(ctx, tenant, id); err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) downgrades(w http.ResponseWriter, r *http.Request, _ *operator) {
+	l, err := s.svc.Downgrades(r.Context(), r.PathValue("tenant"))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, page[payments.Downgrade]{l, false})
+}
+
+func (s *Server) merchantTier(w http.ResponseWriter, r *http.Request, op *operator) {
+	var in struct{ Tier, Reason string }
+	if !decode(w, r, &in) {
+		return
+	}
+	why, ok := reason(w, r, "reason", in.Reason)
+	if !ok {
+		return
+	}
+	m, err := s.svc.SetMerchantTier(r.Context(), r.PathValue("tenant"), r.PathValue("id"), in.Tier, why, op.Email)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, m)
+}
+
+func (s *Server) clearDowngrade(w http.ResponseWriter, r *http.Request, op *operator) {
+	var in struct{ Note string }
+	if !decode(w, r, &in) {
+		return
+	}
+	note, ok := reason(w, r, "note", in.Note)
+	if !ok {
+		return
+	}
+	m, err := s.svc.ClearDowngrade(r.Context(), r.PathValue("tenant"), r.PathValue("id"), r.PathValue("reason"), note, op.Email)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, m)
 }
 
 func (s *Server) merchantStatus(w http.ResponseWriter, r *http.Request, op *operator) {

@@ -282,6 +282,7 @@ private struct ApprovedView: View {
                 .multilineTextAlignment(.center).foregroundStyle(Theme.warning)
         } else if let net = sale.netAvailable {
             Text((sale.instant ? "Disponível agora: " : "Você recebe: ") + Money(net).format()).bold()
+            if let note = sale.note { Text(note).font(.footnote).multilineTextAlignment(.center).foregroundStyle(Theme.textSecondary) }
         }
         if let claimURL = sale.claimURL {
             Text("Recibo para o cliente. Toque no código para mantê-lo na tela.").font(.footnote).foregroundStyle(Theme.textSecondary)

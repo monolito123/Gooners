@@ -41,10 +41,22 @@ public enum Wording {
         "crypto_withdrawal_reversed": "Envio de cripto devolvido", "conversion": "Conversão", "fx_credit": "Recebido do exterior",
         "international_payout": "Pagamento no exterior", "international_payout_reversed": "Pagamento no exterior devolvido",
         "investment_buy": "Compra na B3", "investment_settlement": "Liquidação na B3",
+        "instant_release": "Venda liberada na hora", "scheduled_release": "Venda liberada na data", "transfer": "Transferência",
+        "reserve_release": "Reserva de garantia devolvida", "shortfall_recovery": "Valor em aberto quitado",
+        "suspense_allocation": "Acerto de conciliação",
     ]
 
     /// A ledger entry's type in the merchant's words; an unknown type reads as its code.
     public static func entry(_ type: String) -> String { entries[type] ?? type.replacingOccurrences(of: "_", with: " ") }
+
+    /// Why an approved sale pays less, or later, than usual (docs/07 §1.4); nil when it does not.
+    public static func saleNote(reserve: Int64, limited: Bool) -> String? {
+        if limited { return "Seu limite de antecipação está em uso. O valor entra na data normal, sem tarifa de antecipação." }
+        return reserve > 0 ? "Mais \(Money(reserve).format()) na reserva de garantia. Em Dinheiro você vê quando ela volta." : nil
+    }
+
+    /// What the rolling reserve is for, beside its amount.
+    public static let reserve = "Parte de cada antecipação fica guardada para cobrir contestações e volta para o saldo nestas datas:"
 
     /// An API failure as a calm sentence.
     public static func calm(status: Int, detail: String?) -> String {
@@ -55,6 +67,9 @@ public enum Wording {
         case 403: return "Este aparelho não pode fazer isso. Peça ao dono da loja."
         case 410: return "A cotação expirou. O preço anterior não vale mais: peça outra."
         default: break
+        }
+        if d.contains("within the merchant's limit") {
+            return "O valor passa do que pode ser antecipado agora. Nada foi cobrado. Use um valor menor ou espere a data das vendas."
         }
         if d.contains("insufficient funds") || d.contains("holds less than") { return "Saldo insuficiente. Nada foi cobrado. Use um valor menor." }
         switch status {

@@ -1,5 +1,6 @@
 package br.com.gooners.pay.core.wording
 
+import br.com.gooners.pay.core.Money
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
@@ -33,10 +34,23 @@ object Wording {
         "crypto_withdrawal_reversed" to "Envio de cripto devolvido", "conversion" to "Conversão", "fx_credit" to "Recebido do exterior",
         "international_payout" to "Pagamento no exterior", "international_payout_reversed" to "Pagamento no exterior devolvido",
         "investment_buy" to "Compra na B3", "investment_settlement" to "Liquidação na B3",
+        "instant_release" to "Venda liberada na hora", "scheduled_release" to "Venda liberada na data", "transfer" to "Transferência",
+        "reserve_release" to "Reserva de garantia devolvida", "shortfall_recovery" to "Valor em aberto quitado",
+        "suspense_allocation" to "Acerto de conciliação",
     )
 
     /** A ledger entry's type in the merchant's words; an unknown type reads as its code. */
     fun entry(type: String): String = entries[type] ?: type.replace('_', ' ')
+
+    /** Why an approved sale pays less, or later, than usual (docs/07 §1.4); null when it does not. */
+    fun saleNote(reserve: Long, limited: Boolean): String? = when {
+        limited -> "Seu limite de antecipação está em uso. O valor entra na data normal, sem tarifa de antecipação."
+        reserve > 0 -> "Mais ${Money(reserve).format()} na reserva de garantia. Em Dinheiro você vê quando ela volta."
+        else -> null
+    }
+
+    /** What the rolling reserve is for, beside its amount. */
+    const val RESERVE = "Parte de cada antecipação fica guardada para cobrir contestações e volta para o saldo nestas datas:"
 
     /** An API failure as a calm sentence. */
     fun calm(status: Int, detail: String?): String {
@@ -46,6 +60,7 @@ object Wording {
             status == 401 -> "A sessão deste aparelho terminou. Nada mudou. Abra o app de novo."
             status == 403 -> "Este aparelho não pode fazer isso. Peça ao dono da loja."
             status == 410 -> "A cotação expirou. O preço anterior não vale mais: peça outra."
+            "within the merchant's limit" in d -> "O valor passa do que pode ser antecipado agora. Nada foi cobrado. Use um valor menor ou espere a data das vendas."
             "insufficient funds" in d || "holds less than" in d -> "Saldo insuficiente. Nada foi cobrado. Use um valor menor."
             status == 422 -> "Algo no pedido não confere: $d"
             status == 409 -> "Não foi possível agora: $d"

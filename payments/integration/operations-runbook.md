@@ -16,11 +16,12 @@ Who ran it comes from the company's identity provider. Run `platform login` once
 
 | When | What | How |
 |------|------|-----|
-| Every minute | Scheduled receivable releases, unknown payout outcomes, dispute deadlines and 48-hour warnings, recovery of what merchants owe | `platform serve`. One replica runs them at a time (lease in `job_leases`) |
+| Every minute | Scheduled receivable releases, unknown payout outcomes, dispute deadlines and 48-hour warnings, recovery of what merchants owe (from their wallets, then their reserves), reserves past their 90 days | `platform serve`. One replica runs them at a time (lease in `job_leases`) |
 | 06:00 | Pix reconciliation of the previous day against `GET /pix` | Automatic. Re-run with `platform recon-pix -tenant … -date YYYY-MM-DD` |
 | When the sponsor's settlement report arrives | Card settlement reconciliation | `platform recon-card -tenant … -report <report id> -date … -file report.csv` |
 | When the sponsor's chargeback file arrives | Chargeback intake and outcomes | `platform disputes-import -tenant … -file chargebacks.csv` |
 | 02:00 | Custody reconciliation: each exchange's balances against the ledger ([09 §8](../docs/09-digital-assets-international-b3.md#8-operations-and-what-is-left)) | Automatic. Re-run with `platform recon-custody`; exceptions under the platform tenant `00000000-0000-0000-0000-000000000000` |
+| 04:00 | Merchants' dispute ratios against the schemes' programmes, fraud spikes and ticket shifts; those that need it are advanced less (§4.14). A few merchants' CNPJ registrations are also read again each minute, so each is checked about every 30 days | Automatic; `platform downgrades -tenant …` lists the open reasons |
 | First days of the month | Last month's DeCripto written for review (§4.10) | Automatic; `platform decripto -month YYYY-MM` writes the file |
 | By the last business day of the month | File last month's DeCripto at the Coleta Nacional (§4.10) | e-CAC with the company's e-CNPJ; then `platform decripto-filed` |
 | 09:00 | Work the exception queue (§5), the platform tenant's included | Back-office › Conciliação, or `platform recon-exceptions -tenant …` |
@@ -90,6 +91,10 @@ The platform serves Prometheus metrics on `METRICS_ADDR` (internal network only)
 | `goonerspay_deposit_screenings_total{verdict="screening_failed"}`, `goonerspay_deposits_unscreened` | Any for 15 minutes | A sender lookup is down (the node, Esplora, the provider): the logs name it. Deposits wait meanwhile and are re-screened once it is back |
 | `goonerspay_travel_rule_refusals_24h{status="unreachable"}` | Above 3 in an hour | The travel-rule network or its adapter is down: withdrawals to other providers are refused meanwhile (§4.13) |
 | `goonerspay_name_screenings_total{result="error"}` | Any for 15 minutes | The SDN list is stale or unreadable: withdrawals with travel-rule data are refused and deposits with an originator held meanwhile (§4.11) |
+| `goonerspay_risk_downgrades_open` | A reason older than two business days | §4.14: the merchant is advanced less until someone looks |
+| `goonerspay_merchants_over_dispute_threshold` | Any | The scheme can identify this merchant: restrict it (§4.2) or agree a remediation plan with the sponsor the same day |
+| `goonerspay_dispute_ratio_bps` by `programme` | Above 30 (0.30%: 60% of the 0.50% Visa allows an acquirer), or `card_testing` above its weekly baseline | The schemes watch the acquirer's portfolio too: find the merchants that weigh most in `merchant_monitoring` |
+| `goonerspay_reserve_mismatch_centavos` | Not zero for 5 minutes | The reserve accounts and their lots disagree: look for `settle reserves` errors in the logs before anything else touches the merchant |
 | `goonerspay_api_keys_expiring_14d` | Above 0 | Issue the partner's replacement key and agree when the old one lapses (§4.5) |
 | `goonerspay_decripto_unfiled` | Above 0 five business days before the deadline | File it (§4.10) |
 | `goonerspay_risk_assessments_total` by `action` | Declines or holds above their weekly baseline | A new attack, or a rule misfiring on honest sales: read `goonerspay_risk_signals_total` by `signal`, and move a misfiring rule to shadow (`RISK_MODE=shadow`) while it is fixed |
@@ -227,6 +232,26 @@ Travel-rule reviews (`originator_missing`, `beneficiary_mismatch`) hold nothing.
 ### 4.13 Travel-rule refusals
 
 A withdrawal to another provider goes only after that provider accepts the travel-rule message. `422 travel_rule_rejected` carries its reason (an unknown account, a name that does not match its customer): the merchant corrects the beneficiary or the provider, nothing moved. `503` means the network or the receiving provider did not answer: retry later; if a provider never answers, it may not be on any travel-rule network yet, and the merchant must send to a wallet they own instead. Report recurring difficulties with a counterparty to the Central Bank as Resolution BCB 520/2025 asks. Every attempt is in `travel_rule_messages` (Console › Compliance › Regra de viagem).
+
+### 4.14 A merchant advanced less
+
+The platform lowers a merchant's risk tier one level for each open reason: it advances less and holds more in reserve ([07 §1.4](../docs/07-enhancements.md#14-eligibility-limits-and-reserves)). The merchant keeps selling, and sales past its limit settle on their normal dates. The back-office shows the open reasons under *Revisões de fraude* and on each merchant's page; the partner sees them in `risk_reasons` and gets `account.reserve.changed`.
+
+| Reason | Look at | Close it when |
+|--------|---------|---------------|
+| `dispute_ratio` | The month's disputes: one product, one terminal, one kind of buyer? | The cause is gone (a faulty batch refunded, a clearer statement descriptor). A pattern calls for a restriction (§4.2) |
+| `fraud_spike` | The cards and terminals of the sales confirmed as fraud | The terminals involved are revoked and the week after is clean |
+| `ticket_shift` | Ask the merchant what changed; compare with its MCC | The new business is known, and its MCC and KYB still fit |
+| `journal_fork` | The terminal's journal ([03 §7.1](../docs/03-nostr-layer.md#71-hash-chained-journal)): a copied key, a restored backup or a fault | The device is accounted for. Its terminal stays revoked |
+| `kyb_change` | The difference shown, against the merchant's file | New partners passed KYB. A closed CNPJ calls for §4.3 |
+
+```bash
+platform merchant-risk -tenant T -merchant mer_…       # its tier, limit, reserve, reasons and ratios
+platform downgrade-clear -tenant T -merchant mer_… -cause dispute_ratio -reason "supplier's faulty batch, all refunded" -actor ana@goonerspay.example
+platform merchant-tier -tenant T -merchant mer_… -tier A -reason "two clean years" -actor ana@goonerspay.example
+```
+
+What you closed does not open the reason again; new events do. A new merchant starts at tier B or lower, and `merchant-tier` is how it moves up.
 
 ## 5. Reconciliation exceptions
 

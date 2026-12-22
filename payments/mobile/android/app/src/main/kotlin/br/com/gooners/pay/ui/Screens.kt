@@ -478,6 +478,7 @@ private fun ColumnScope.ApprovedView(s: CheckoutState.Approved, co: CheckoutCont
             color = MaterialTheme.colorScheme.tertiary)
     } else {
         s.netAvailable?.let { Text((if (s.instant) "Disponível agora: " else "Você recebe: ") + Money(it).format(), fontWeight = FontWeight.SemiBold) }
+        s.note?.let { Hint(it) }
     }
     s.claimUrl?.let {
         Hint("Recibo para o cliente. Toque no código para mantê-lo na tela.")
@@ -656,7 +657,19 @@ private fun MoneyTab(vm: MainViewModel) {
                     if (b.pendingByDate.isEmpty()) Hint("Nada a receber por enquanto.")
                     if (b.held > 0) Text("Retido para análise: ${Money(b.held).format()}. Seu dinheiro está seguro; avisamos quando for liberado.",
                         color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodyMedium)
-                    if (b.reserved > 0) Hint("Reserva de garantia: ${Money(b.reserved).format()}")
+                    if (b.reserved > 0) {
+                        Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Reserva de garantia", fontWeight = FontWeight.SemiBold)
+                            Text(Money(b.reserved).format(), fontWeight = FontWeight.SemiBold)
+                        }
+                        Hint(Wording.RESERVE)
+                        b.reservedByDate.take(3).forEach {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(Wording.day(it.date, today).replaceFirstChar { c -> c.uppercase() })
+                                Text(Money(it.amount).format())
+                            }
+                        }
+                    }
                 }
             }
             TextButton(vm::refreshMoney, border = controlBorder) { Text("Atualizar") }
@@ -718,6 +731,7 @@ private fun PayoutCard(vm: MainViewModel, m: MoneyState, busy: Boolean, close: (
             } else {
                 Text("Saque de ${Money(q.amount).format()}")
                 Text("Tarifa: ${Money(q.feeTotal).format()}")
+                if (q.funding.reserved > 0) Text("Fica na reserva de garantia: ${Money(q.funding.reserved).format()}")
                 Text("Chega na conta: ${Money(q.netToDestination).format()}", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium)
                 Hint("Para ${m.destination?.key.orEmpty()}.")
                 Countdown(q.expiresAt)

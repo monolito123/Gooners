@@ -58,7 +58,18 @@ struct MoneyView: View {
                         Text("Retido para análise: \(Money(held).format()). Seu dinheiro está seguro; avisamos quando for liberado.")
                             .font(.footnote).foregroundStyle(Theme.warning)
                     }
-                    if let r = b.reserved, r > 0 { LabeledContent("Reserva de garantia", value: Money(r).format()).foregroundStyle(Theme.textSecondary) }
+                }
+                if let r = b.reserved, r > 0 {
+                    Section {
+                        LabeledContent("Total", value: Money(r).format()).bold()
+                        ForEach((b.reservedByDate ?? []).prefix(3), id: \.self) { d in
+                            LabeledContent(Wording.day(d.date, today: today).capitalizedFirst, value: Money(d.amount).format())
+                        }
+                    } header: {
+                        Text("Reserva de garantia")
+                    } footer: {
+                        Text(Wording.reserve)
+                    }
                 }
             }
             Section {
@@ -112,6 +123,7 @@ struct MoneyView: View {
             if let q = model.quote {
                 LabeledContent("Saque", value: Money(q.amount).format())
                 LabeledContent("Tarifa", value: Money(q.feeTotal).format())
+                if let r = q.funding?.reserved, r > 0 { LabeledContent("Fica na reserva de garantia", value: Money(r).format()) }
                 LabeledContent("Chega na conta", value: Money(q.netToDestination).format()).bold()
                 Text("Para \(model.destination?.key ?? "").").font(.footnote).foregroundStyle(Theme.textSecondary)
                 Countdown(expiresAt: q.expiresAt)

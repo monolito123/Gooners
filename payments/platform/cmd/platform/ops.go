@@ -24,6 +24,10 @@ import (
 // opsCommands are the operator commands (see the package comment and the runbook).
 var opsCommands = map[string]func(context.Context, []string) error{
 	"merchant-status":     merchantStatus,
+	"merchant-risk":       merchantRisk,
+	"merchant-tier":       merchantTier,
+	"downgrades":          downgrades,
+	"downgrade-clear":     downgradeClear,
 	"terminal-revoke":     terminalRevoke,
 	"apikey-list":         apikeyList,
 	"apikey-revoke":       apikeyRevoke,
@@ -96,7 +100,11 @@ func withService(ctx context.Context, f func(*payments.Service) error) error {
 		if err := requireMigrated(ctx, pool); err != nil {
 			return err
 		}
-		return f(payments.New(payments.Config{}, payments.Deps{Pool: pool, Ledger: ledger.New(pool, log), Logger: log}))
+		adv, err := config.ReadAdvances() // the commands show and enforce the platform's own limits
+		if err != nil {
+			return err
+		}
+		return f(payments.New(payments.Config{Limits: adv.Limits, ReserveDays: adv.ReserveDays, Programmes: adv.Programmes}, payments.Deps{Pool: pool, Ledger: ledger.New(pool, log), Logger: log}))
 	})
 }
 
@@ -133,6 +141,80 @@ func merchantStatus(ctx context.Context, args []string) error {
 			return err
 		}
 		return printJSON(m)
+	})
+}
+
+// merchantRisk prints what is advanced to a merchant and why (docs/07 §1.4).
+func merchantRisk(ctx context.Context, args []string) error {
+	var merchant string
+	o, err := newOps("merchant-risk", args, func(fs *flag.FlagSet) { fs.StringVar(&merchant, "merchant", "", "merchant ID") })
+	if err != nil {
+		return err
+	}
+	return withService(ctx, func(svc *payments.Service) error {
+		r, err := svc.MerchantRisk(ctx, *o.tenant, merchant)
+		if err != nil {
+			return err
+		}
+		return printJSON(r)
+	})
+}
+
+func merchantTier(ctx context.Context, args []string) error {
+	var merchant, tier string
+	o, err := newOps("merchant-tier", args, func(fs *flag.FlagSet) {
+		fs.StringVar(&merchant, "merchant", "", "merchant ID")
+		fs.StringVar(&tier, "tier", "", "the plan's risk tier: A, B, C or D")
+	})
+	if err != nil {
+		return err
+	}
+	if err := o.requireActor(ctx); err != nil {
+		return err
+	}
+	return withService(ctx, func(svc *payments.Service) error {
+		r, err := svc.SetMerchantTier(ctx, *o.tenant, merchant, tier, *o.reason, *o.actor)
+		if err != nil {
+			return err
+		}
+		return printJSON(r)
+	})
+}
+
+// downgrades lists the reasons lowering merchants' risk tiers in a tenant.
+func downgrades(ctx context.Context, args []string) error {
+	o, err := newOps("downgrades", args, nil)
+	if err != nil {
+		return err
+	}
+	return withService(ctx, func(svc *payments.Service) error {
+		l, err := svc.Downgrades(ctx, *o.tenant)
+		if err != nil {
+			return err
+		}
+		return printJSON(l)
+	})
+}
+
+// downgradeClear closes one, once an operator has looked into it (runbook §4.14).
+func downgradeClear(ctx context.Context, args []string) error {
+	var merchant, cause string
+	o, err := newOps("downgrade-clear", args, func(fs *flag.FlagSet) {
+		fs.StringVar(&merchant, "merchant", "", "merchant ID")
+		fs.StringVar(&cause, "cause", "", "dispute_ratio, fraud_spike, ticket_shift, journal_fork or kyb_change")
+	})
+	if err != nil {
+		return err
+	}
+	if err := o.requireActor(ctx); err != nil {
+		return err
+	}
+	return withService(ctx, func(svc *payments.Service) error {
+		r, err := svc.ClearDowngrade(ctx, *o.tenant, merchant, cause, *o.reason, *o.actor)
+		if err != nil {
+			return err
+		}
+		return printJSON(r)
 	})
 }
 

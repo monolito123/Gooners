@@ -22,6 +22,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/monolito123/Gooners/payments/platform/internal/pricing"
+	"github.com/monolito123/Gooners/payments/platform/internal/risk"
 	"github.com/monolito123/Gooners/payments/platform/internal/travelrule"
 )
 
@@ -225,6 +227,8 @@ type Config struct {
 	PlatformLEI string
 	// RiskMode is how the fraud shield acts (docs/07 §3): enforce, shadow or off.
 	RiskMode string
+	// Advances bounds what is advanced to merchants (docs/07 §1.4).
+	Advances AdvanceSettings
 	Relays   []string
 	// RelaysPublic are the relay addresses customers' browsers use (NIP-05, the claim page),
 	// when the platform publishes through private ones; the same as Relays by default.
@@ -238,6 +242,37 @@ type Config struct {
 	TrustProxy                                      bool    // behind the edge: client IP from X-Forwarded-For
 	MaxPaymentAmount                                int64   // centavos per payment intent; 0 = default
 	PublicURL                                       string  // the API's external base URL; NIP-98 and DPoP sign it
+}
+
+// AdvanceSettings bound what is advanced to merchants. Unset, the service's defaults apply.
+type AdvanceSettings struct {
+	// Limits are each risk tier's exposure limit and rolling reserve; ReserveDays is how long
+	// the reserve is held (docs/07 §1.4).
+	Limits      pricing.Limits
+	ReserveDays int
+	// Programmes are the card schemes' monitoring thresholds for merchants (docs/01 §7.3).
+	Programmes []risk.Programme
+}
+
+// ReadAdvances reads the settings that bound advances: the platform's, and the operator
+// commands' that show them.
+func ReadAdvances() (a AdvanceSettings, err error) {
+	if v := os.Getenv("ADVANCE_LIMITS"); v != "" {
+		if a.Limits, err = pricing.ParseLimits(v); err != nil {
+			return a, fmt.Errorf("config: ADVANCE_LIMITS: %w", err)
+		}
+	}
+	if v := os.Getenv("RESERVE_DAYS"); v != "" {
+		if a.ReserveDays, err = strconv.Atoi(v); err != nil || a.ReserveDays < 1 || a.ReserveDays > 730 {
+			return a, errors.New("config: RESERVE_DAYS is between 1 and 730")
+		}
+	}
+	if v := os.Getenv("DISPUTE_THRESHOLDS"); v != "" {
+		if a.Programmes, err = risk.ParseProgrammes(v); err != nil {
+			return a, fmt.Errorf("config: DISPUTE_THRESHOLDS: %w", err)
+		}
+	}
+	return a, nil
 }
 
 func env(k, def string) string {
@@ -439,6 +474,9 @@ func Read() (*Config, error) {
 	case "enforce", "shadow", "off":
 	default:
 		return nil, fmt.Errorf("config: RISK_MODE must be enforce, shadow or off")
+	}
+	if c.Advances, err = ReadAdvances(); err != nil {
+		return nil, err
 	}
 	if r := os.Getenv("RELAYS"); r != "" {
 		c.Relays = strings.Split(r, ",")

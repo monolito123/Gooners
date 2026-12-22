@@ -28,6 +28,7 @@ import (
 	"github.com/monolito123/Gooners/payments/platform/internal/pricing"
 	"github.com/monolito123/Gooners/payments/platform/internal/receipts"
 	"github.com/monolito123/Gooners/payments/platform/internal/registrar"
+	"github.com/monolito123/Gooners/payments/platform/internal/risk"
 	"github.com/monolito123/Gooners/payments/platform/internal/terminalpki"
 	"github.com/monolito123/Gooners/payments/platform/internal/tsa"
 	"github.com/monolito123/Gooners/payments/platform/internal/vault"
@@ -47,8 +48,14 @@ type Config struct {
 	PixExpiry       time.Duration // charge validity
 	Costs           pricing.Costs
 	QuoteTTL        time.Duration
-	RelayURL        string
-	NIP05Domain     string
+	// Limits bound what is advanced to each risk tier; ReserveDays is how long the rolling
+	// reserve is held; Programmes are the schemes' monitoring thresholds. Zero values take the
+	// defaults (pricing.DefaultLimits, 90 days, risk.DefaultProgrammes).
+	Limits      pricing.Limits
+	ReserveDays int
+	Programmes  []risk.Programme
+	RelayURL    string
+	NIP05Domain string
 	// TerminalURL is the terminal listener's address (https), sent with each certificate.
 	TerminalURL string
 	Now         func() time.Time
@@ -115,6 +122,7 @@ type Service struct {
 	registrar    registrar.Registrar
 	log          *slog.Logger
 	baselines    sync.Map // tenant/merchant → baseline (risk.go)
+	volumes      sync.Map // tenant/merchant → volumeCache (advances.go)
 	exchanges    *exchange.Router
 	fx           fx.Provider
 	broker       brokerage.Broker
@@ -194,6 +202,15 @@ func New(cfg Config, d Deps) *Service {
 	if cfg.Costs.TierSpread == nil {
 		cfg.Costs = pricing.DefaultCosts
 	}
+	if cfg.Limits == nil {
+		cfg.Limits = pricing.DefaultLimits
+	}
+	if cfg.ReserveDays <= 0 {
+		cfg.ReserveDays = pricing.ReserveDays
+	}
+	if cfg.Programmes == nil {
+		cfg.Programmes = risk.DefaultProgrammes
+	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
@@ -269,18 +286,22 @@ type MerchantInput struct {
 
 // Merchant as returned by the API.
 type Merchant struct {
-	ID         string       `json:"id"`
-	Object     string       `json:"object"`
-	AccountID  string       `json:"account_id"`
-	LegalName  string       `json:"legal_name"`
-	TradeName  string       `json:"trade_name"`
-	MCC        string       `json:"mcc"`
-	SchemeMID  string       `json:"scheme_mid"`
-	City       string       `json:"city"`
-	RootNpub   string       `json:"root_npub,omitempty"`
-	Plan       pricing.Plan `json:"plan"`
-	Status     string       `json:"status"`
-	StatusNote string       `json:"status_reason,omitempty"`
+	ID        string       `json:"id"`
+	Object    string       `json:"object"`
+	AccountID string       `json:"account_id"`
+	LegalName string       `json:"legal_name"`
+	TradeName string       `json:"trade_name"`
+	MCC       string       `json:"mcc"`
+	SchemeMID string       `json:"scheme_mid"`
+	City      string       `json:"city"`
+	RootNpub  string       `json:"root_npub,omitempty"`
+	Plan      pricing.Plan `json:"plan"`
+	// RiskTier prices and limits the merchant's advances now: its plan's tier, lowered one
+	// level by each of RiskReasons.
+	RiskTier    string   `json:"risk_tier"`
+	RiskReasons []string `json:"risk_reasons,omitempty"`
+	Status      string   `json:"status"`
+	StatusNote  string   `json:"status_reason,omitempty"`
 	// KYB is the onboarding check's outcome and what the partner may see of it.
 	KYB        *KYBResult `json:"kyb,omitempty"`
 	CreatedAt  string     `json:"created_at,omitempty"`
@@ -325,9 +346,14 @@ func (s *Service) CreateMerchant(ctx context.Context, tenantID string, in Mercha
 	if in.Plan.CreditBps == 0 && in.Plan.DebitBps == 0 {
 		in.Plan = pricing.DefaultPlan
 	}
+	if s.cfg.Env != "sandbox" && pricing.Better(in.Plan.Tier, pricing.DefaultPlan.Tier) {
+		// The tier decides how much of the platform's money the merchant is advanced: a partner
+		// may ask for a lower one, and operators raise it once the merchant has a history.
+		return nil, invalid("a new merchant starts at tier %s or lower: operators raise its tier once it has a history", pricing.DefaultPlan.Tier)
+	}
 	id := ids.New("mer")
 	m := &Merchant{ID: id, Object: "merchant", AccountID: "acc_" + id[4:], LegalName: in.LegalName, TradeName: in.TradeName, MCC: in.MCC,
-		SchemeMID: in.SchemeMID, City: in.City, RootNpub: in.RootNpub, Plan: in.Plan, Status: "active", rootPubHex: rootHex}
+		SchemeMID: in.SchemeMID, City: in.City, RootNpub: in.RootNpub, Plan: in.Plan, RiskTier: pricing.Lower(in.Plan.Tier, 0), Status: "active", rootPubHex: rootHex}
 	if s.cfg.Env == "production" || s.cfg.RequireKYB {
 		m.Status = "kyb_in_review"
 	}
@@ -352,7 +378,7 @@ func (s *Service) merchant(ctx context.Context, q pgx.Row) (*Merchant, error) {
 	var plan []byte
 	var created time.Time
 	var kybResult []byte
-	err := q.Scan(&m.ID, &m.AccountID, &m.LegalName, &m.TradeName, &m.document, &m.MCC, &m.SchemeMID, &m.City, &m.rootPubHex, &m.pixKey, &m.pixKeyType, &plan, &m.Status, &m.StatusNote, &created, &kybResult)
+	err := q.Scan(&m.ID, &m.AccountID, &m.LegalName, &m.TradeName, &m.document, &m.MCC, &m.SchemeMID, &m.City, &m.rootPubHex, &m.pixKey, &m.pixKeyType, &plan, &m.Status, &m.StatusNote, &created, &kybResult, &m.RiskReasons)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -360,6 +386,7 @@ func (s *Service) merchant(ctx context.Context, q pgx.Row) (*Merchant, error) {
 		return nil, err
 	}
 	_ = json.Unmarshal(plan, &m.Plan)
+	m.RiskTier = pricing.Lower(m.Plan.Tier, len(m.RiskReasons))
 	m.KYB = kybSummary(kybResult)
 	m.CreatedAt = created.UTC().Format(time.RFC3339)
 	if m.rootPubHex != "" {
@@ -368,7 +395,8 @@ func (s *Service) merchant(ctx context.Context, q pgx.Row) (*Merchant, error) {
 	return m, nil
 }
 
-const merchantCols = `id, account_id, legal_name, trade_name, document, mcc, scheme_mid, city, COALESCE(root_pubkey, ''), COALESCE(pix_key, ''), COALESCE(pix_key_type, ''), plan, status, COALESCE(status_reason, ''), created_at, kyb_result`
+const merchantCols = `id, account_id, legal_name, trade_name, document, mcc, scheme_mid, city, COALESCE(root_pubkey, ''), COALESCE(pix_key, ''), COALESCE(pix_key_type, ''), plan, status, COALESCE(status_reason, ''), created_at, kyb_result,
+	ARRAY(SELECT d.reason FROM risk_downgrades d WHERE d.merchant_id = merchants.id AND d.cleared_at IS NULL ORDER BY d.created_at, d.reason)`
 
 // GetMerchant loads a merchant.
 func (s *Service) GetMerchant(ctx context.Context, tenantID, id string) (*Merchant, error) {
@@ -486,8 +514,12 @@ func (s *Service) TerminalByFingerprint(ctx context.Context, fp string) (tenantI
 // Every journal that creates client money (e-money) also moves the same amount into the
 // safeguarding reserve, so invariant L5 holds after every posting (docs/04 §3.6).
 
-func releaseInstant(m string, payable, fee int64) []ledger.Posting {
-	return append(ledger.InstantRelease(m, payable, fee), ledger.SafeguardTopup(payable-fee)...)
+func releaseInstant(m string, payable, fee, reserve int64) []ledger.Posting {
+	ps := ledger.InstantRelease(m, payable, fee, reserve)
+	if payable == fee {
+		return ps
+	}
+	return append(ps, ledger.SafeguardTopup(payable-fee)...) // the reserve is client money too
 }
 
 func releaseScheduled(m string, payable int64) []ledger.Posting {

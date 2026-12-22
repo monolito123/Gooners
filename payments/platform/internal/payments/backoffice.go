@@ -20,26 +20,29 @@ type TenantQueue struct {
 	Cases      int64  `json:"open_cases"`
 	Reviews    int64  `json:"open_risk_reviews"`
 	Exceptions int64  `json:"open_recon_exceptions"`
+	Downgrades int64  `json:"open_downgrades"` // reasons lowering a merchant's risk tier
 }
 
 // OperatorQueue counts, in every tenant, the merchants waiting for a KYB decision, the open
-// compliance cases, the open fraud shield reviews and the open reconciliation exceptions.
+// compliance cases, the open fraud shield reviews, the open reconciliation exceptions and the
+// open reasons that lower merchants' risk tiers.
 // Every tenant with merchants or API keys is listed, and the platform tenant always.
 func (s *Service) OperatorQueue(ctx context.Context) ([]TenantQueue, error) {
-	rows, err := s.pool.Query(ctx, `SELECT tenant_id::text, sum(m)::bigint, sum(k)::bigint, sum(c)::bigint, sum(r)::bigint, sum(x)::bigint FROM (
-		SELECT tenant_id, count(*) AS m, count(*) FILTER (WHERE status = 'kyb_in_review') AS k, 0 AS c, 0 AS r, 0 AS x FROM merchants GROUP BY tenant_id
-		UNION ALL SELECT tenant_id, 0, 0, count(*), 0, 0 FROM compliance_cases WHERE status = 'open' GROUP BY tenant_id
-		UNION ALL SELECT tenant_id, 0, 0, 0, count(*), 0 FROM risk_assessments WHERE review_status = 'open' GROUP BY tenant_id
-		UNION ALL SELECT tenant_id, 0, 0, 0, 0, count(*) FROM recon_exceptions WHERE resolved_at IS NULL GROUP BY tenant_id
-		UNION ALL SELECT tenant_id, 0, 0, 0, 0, 0 FROM api_clients GROUP BY tenant_id
-		UNION ALL SELECT $1::uuid, 0, 0, 0, 0, 0
+	rows, err := s.pool.Query(ctx, `SELECT tenant_id::text, sum(m)::bigint, sum(k)::bigint, sum(c)::bigint, sum(r)::bigint, sum(x)::bigint, sum(d)::bigint FROM (
+		SELECT tenant_id, count(*) AS m, count(*) FILTER (WHERE status = 'kyb_in_review') AS k, 0 AS c, 0 AS r, 0 AS x, 0 AS d FROM merchants GROUP BY tenant_id
+		UNION ALL SELECT tenant_id, 0, 0, count(*), 0, 0, 0 FROM compliance_cases WHERE status = 'open' GROUP BY tenant_id
+		UNION ALL SELECT tenant_id, 0, 0, 0, count(*), 0, 0 FROM risk_assessments WHERE review_status = 'open' GROUP BY tenant_id
+		UNION ALL SELECT tenant_id, 0, 0, 0, 0, count(*), 0 FROM recon_exceptions WHERE resolved_at IS NULL GROUP BY tenant_id
+		UNION ALL SELECT tenant_id, 0, 0, 0, 0, 0, count(*) FROM risk_downgrades WHERE cleared_at IS NULL GROUP BY tenant_id
+		UNION ALL SELECT tenant_id, 0, 0, 0, 0, 0, 0 FROM api_clients GROUP BY tenant_id
+		UNION ALL SELECT $1::uuid, 0, 0, 0, 0, 0, 0
 	) q GROUP BY tenant_id ORDER BY tenant_id`, PlatformTenant)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (TenantQueue, error) {
 		var q TenantQueue
-		return q, r.Scan(&q.TenantID, &q.Merchants, &q.KYB, &q.Cases, &q.Reviews, &q.Exceptions)
+		return q, r.Scan(&q.TenantID, &q.Merchants, &q.KYB, &q.Cases, &q.Reviews, &q.Exceptions, &q.Downgrades)
 	})
 }
 

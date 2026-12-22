@@ -199,6 +199,10 @@ public struct SettlementView: Codable, Sendable, Equatable {
     public var settlesOn: String?
     /// The sale waits for a risk review before it settles (docs/07 §3.6).
     public var held: Bool?
+    /// What the platform keeps in the rolling reserve out of this advance (docs/07 §1.4).
+    public var reserve: Int64?
+    /// The advance limit is in use: the sale settles on its date instead of now.
+    public var limited: Bool?
 }
 
 /// A CSR for the terminal's key (PEM). An Android phone adds its key's attestation chain; a
@@ -250,6 +254,8 @@ public struct Balance: Codable, Sendable, Equatable {
     /// Receivables a fraud shield review holds; not in `pending` (docs/07 §3.6).
     public var held: Int64?
     public var pendingByDate: [PendingDay]?
+    /// When `reserved` comes back to `available` (docs/07 §1.4).
+    public var reservedByDate: [PendingDay]?
 }
 
 public struct Entry: Codable, Sendable, Equatable, Hashable {
@@ -290,6 +296,14 @@ public struct Quote: Codable, Sendable, Equatable {
     public var feeTotal: Int64
     public var netToDestination: Int64
     public var expiresAt: String
+    public var funding: QuoteFunding?
+}
+
+/// Where a payout's money comes from; `reserved` stays in the rolling reserve (docs/07 §1.4).
+public struct QuoteFunding: Codable, Sendable, Equatable {
+    public var fromAvailable: Int64?
+    public var advanced: Int64?
+    public var reserved: Int64?
 }
 
 struct PayoutRequest: Codable, Sendable {

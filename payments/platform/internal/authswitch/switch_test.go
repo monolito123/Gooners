@@ -208,7 +208,7 @@ func TestPartialAndFullReversal(t *testing.T) {
 	if err != nil || full.Status != authswitch.StatusReversed {
 		t.Fatalf("full: %+v %v", full, err)
 	}
-	if _, err := e.sw.Reverse(context.Background(), res.AuthID, 0, "again"); err == nil {
+	if _, err := e.sw.Reverse(context.Background(), res.AuthID, 0, "again"); !errors.Is(err, authswitch.ErrAlreadyReversed) {
 		t.Fatal("reversing a reversed authorization must fail")
 	}
 }

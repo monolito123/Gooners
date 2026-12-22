@@ -662,6 +662,9 @@ Not built. Every merchant has its account from creation (`account_id`, [§8.1](#
   "available": 184220,
   "pending": 512340,
   "reserved": 25000,
+  "reserved_by_date": [
+    { "date": "2027-01-14", "amount": 25000 }
+  ],
   "in_transit": 0,
   "instant_eligible": 498100,
   "pending_by_date": [
@@ -674,7 +677,7 @@ Not built. Every merchant has its account from creation (`account_id`, [§8.1](#
 }
 ```
 
-`available` can be paid out now. `pending` is receivable from the schemes by date. `instant_eligible` is the part of `pending` the liquidity engine will advance now, at the price a quote returns ([§7](#7-payouts-and-instant-settlement)).
+`available` can be paid out now. `pending` is receivable from the schemes by date. `instant_eligible` is the part of `pending` the liquidity engine will advance now, at the price a quote returns ([§7](#7-payouts-and-instant-settlement)): what fits in the merchant's advance limit. `reserved` is the rolling reserve held from earlier advances, and `reserved_by_date` is when it returns to `available` ([07 §1.4](07-enhancements.md#14-eligibility-limits-and-reserves)).
 
 ### 6.3 `GET /v1/accounts/{id}/entries`
 
@@ -744,9 +747,10 @@ The transfer is identified by the tenant and the `Idempotency-Key`. A retry, eve
   "funding": {
     "from_available": 184220,
     "advanced": 215780,
+    "reserved": 0,
     "advance_detail": [
-      { "receivable_date": "2026-10-30", "amount": 61200, "business_days": 1, "fee": 40 },
-      { "receivable_date": "2026-11-28", "amount": 154580, "business_days": 21, "fee": 2147 }
+      { "receivable_date": "2026-10-30", "amount": 61200, "business_days": 1, "fee": 40, "reserve": 0 },
+      { "receivable_date": "2026-11-28", "amount": 154580, "business_days": 21, "fee": 2147, "reserve": 0 }
     ]
   },
   "fee_total": 2187,
@@ -758,6 +762,8 @@ The transfer is identified by the tenant and the `Idempotency-Key`. A retry, eve
 ```
 
 The fee is priced per receivable from time value and risk: `amount × ((1 + r)^(business_days/252) − 1)`, where `r` is the funding cost plus the merchant's risk-tier spread (here tier B, 18% a year, about 1.39% a month) ([07 §1.3](07-enhancements.md#13-pricing-an-advance)). `npm run check` recomputes these fees. Advanced receivables are recorded against the registered receivable units, so the same receivable can never be advanced or pledged twice.
+
+A quote advances at most what is left of the merchant's limit. In a tier with a rolling reserve, `reserve` is the part of each receivable that is held instead of paid, so more is advanced than `amount` needs. If other sales or payouts use the limit before the payout is created, it answers `409`: request a new quote.
 
 The destination key is checked and stored as DICT holds it: CPF and CNPJ as digits with valid check digits, e-mail in lowercase, phone in E.164, EVP as a UUID. A key that cannot exist gets `422` here, before anything reaches the PSP.
 
@@ -1149,7 +1155,7 @@ Receivers must reject timestamps more than 5 minutes old, compare signatures in 
 | `risk.review_opened` / `.review_resolved` | A sale was held or a terminal frozen; a review released it or confirmed fraud (§5.1) |
 | `payment_intent.med_returned` | A Pix was returned to the payer under the MED; the merchant was debited |
 | `device.revoked` | A device key was removed from the authorization list |
-| `account.reserve.changed` | Risk changed the merchant's reserve |
+| `account.reserve.changed` | The merchant's risk tier changed, and with it its advance limit and reserve: `risk_tier`, `previous_risk_tier`, `reserve_bps` and the open `reasons` ([07 §1.4](07-enhancements.md#14-eligibility-limits-and-reserves)) |
 | `payment_intent.processing` | A crypto payment arrived and is held while compliance checks who sent it (`reason: "under_review"`); it ends `captured` or `canceled` (§11.6) |
 | `compliance.address_refused` | Sanctions screening refused a withdrawal address |
 | `compliance.case_opened` / `.case_decided` | A deposit was held or a travel-rule review opened; compliance released, blocked or closed it (§11.6) |

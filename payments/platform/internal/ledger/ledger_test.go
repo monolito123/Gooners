@@ -70,7 +70,7 @@ func TestSpecCatalogue(t *testing.T) {
 	post(t, l, "opening_capital", []ledger.Posting{{ledger.AccSettlementBank, ledger.Debit, 10_000_000}, {ledger.AccEquityCapital, ledger.Credit, 10_000_000}})
 	post(t, l, "safeguard_topup", ledger.SafeguardTopup(100_000))
 	post(t, l, "card_capture", ledger.CardCapture("visa", merchant, ledger.CardCaptureAmounts{Gross: 12990, MDR: 414, Interchange: 208, SchemeFees: 16}))
-	post(t, l, "instant_release", ledger.InstantRelease(merchant, 12576, 161))
+	post(t, l, "instant_release", ledger.InstantRelease(merchant, 12576, 161, 0))
 	post(t, l, "safeguard_topup", ledger.SafeguardTopup(12415))
 	post(t, l, "pix_prefund", ledger.PixPrefund(50_000))
 	post(t, l, "payout_send", ledger.PayoutSend(merchant, 12415, 0))

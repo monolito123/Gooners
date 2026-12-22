@@ -106,6 +106,7 @@ function stacked(table) {
   for (const body of table.tBodies) for (const r of body.rows) [...r.cells].forEach((c, i) => { if (names[i] && !c.hasAttribute('colspan')) c.dataset.label = names[i]; });
   return table;
 }
+const pct = (bps) => `${((bps || 0) / 100).toLocaleString('pt-BR', { maximumFractionDigits: 2 })}%`;
 const when = (iso) => (iso ? new Date(iso).toLocaleString('pt-BR') : '');
 const brl = (c) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format((c || 0) / 100);
 const merchantLink = (id) => (id ? h('a', { href: `#/merchant/${encodeURIComponent(id)}` }, id) : '');
@@ -187,6 +188,27 @@ const transition = {
 };
 const transitionDone = { active: 'Lojista ativo: já pode vender.', restricted: 'Lojista restrito: novas vendas e saques param; o saldo fica retido.', closed: 'Lojista encerrado; os terminais foram revogados.' };
 
+// Why a merchant is advanced less than its plan allows (docs/07 §1.4), and what to look at.
+const lowerReason = {
+  dispute_ratio: ['Disputas perto do limite da bandeira', 'Veja as disputas do mês: um produto com defeito se resolve com reembolsos; um padrão pede restrição.'],
+  fraud_spike: ['Aumento repentino de fraude confirmada', 'Veja os cartões e os terminais das vendas contestadas antes de liberar.'],
+  ticket_shift: ['A venda típica mudou de valor', 'Pergunte ao lojista o que passou a vender; confira se o MCC ainda serve.'],
+  journal_fork: ['Um terminal assinou dois históricos', 'O terminal foi revogado. Descubra se houve cópia da chave, um backup restaurado ou uma falha do aparelho (runbook §4.14).'],
+  kyb_change: ['O cadastro na Receita Federal mudou', 'Compare com o cadastro: novos sócios pedem uma nova verificação de KYB.'],
+};
+const lowerDetail = (r) => {
+  const d = r.detail || {};
+  switch (r.reason) {
+    case 'dispute_ratio': return `${d.disputes} disputas em ${d.sales} vendas (${pct(d.ratio_bps)}; o programa ${programme[d.programme] || d.programme} começa em ${pct(d.threshold_bps)})`;
+    case 'fraud_spike': return `${d.last_7_days} fraudes em 7 dias, ${d.previous_28_days} nos 28 anteriores`;
+    case 'ticket_shift': return `mediana de ${brl(d.median_last_7_days)} em 7 dias; antes, ${brl(d.median_30_days_before)}`;
+    case 'journal_fork': return `aparelho ${d.device_id}`;
+    case 'kyb_change': return Object.entries(d).map(([k, v]) => `${{ status: 'situação', legal_name: 'razão social', cnae: 'atividade', partners: 'sócios' }[k] || k}: ${v.from || '—'} → ${v.to || '—'}`).join('; ');
+    default: return '';
+  }
+};
+const programme = { visa_vamp: 'Visa VAMP', mastercard_ecm: 'Mastercard ECM', elo: 'Elo' };
+const watchLevel = { ok: ['Dentro', 'ok'], watch: ['Perto do limite', 'warn'], over: ['Acima do limite', 'bad'] };
 const caseKind = { deposit_screening: 'Depósito retido', travel_rule: 'Regra de viagem', merchant_kyb: 'KYB de lojista' };
 const caseReason = {
   sanctions_hit: 'Nome ou endereço em lista de sanções', screening_failed: 'Verificação de sanções não concluída',
@@ -241,12 +263,12 @@ views.queue = async () => {
   return [
     card('Esperando uma decisão',
       h('div', { class: 'kpis' }, kpi('KYB em análise', total('kyb_in_review'), true), kpi('Casos de compliance', total('open_cases')),
-        kpi('Revisões de fraude', total('open_risk_reviews')), kpi('Exceções de conciliação', total('open_recon_exceptions')))),
+        kpi('Revisões de fraude', total('open_risk_reviews')), kpi('Níveis de risco reduzidos', total('open_downgrades')), kpi('Exceções de conciliação', total('open_recon_exceptions')))),
     card('Por parceiro', muted('Cada número leva à tela que resolve. A plataforma guarda os depósitos que nenhuma cobrança reconhece e a conciliação de custódia.'),
       h('div', { class: 'table-wrap' }, h('table', {},
-        h('thead', {}, h('tr', {}, h('th', {}, 'Parceiro'), h('th', { class: 'num' }, 'KYB'), h('th', { class: 'num' }, 'Compliance'), h('th', { class: 'num' }, 'Fraude'), h('th', { class: 'num' }, 'Conciliação'))),
+        h('thead', {}, h('tr', {}, h('th', {}, 'Parceiro'), h('th', { class: 'num' }, 'KYB'), h('th', { class: 'num' }, 'Compliance'), h('th', { class: 'num' }, 'Fraude'), h('th', { class: 'num' }, 'Nível reduzido'), h('th', { class: 'num' }, 'Conciliação'))),
         h('tbody', {}, S.tenants.map((t) => h('tr', {}, h('td', {}, h('a', { href: `#/merchants?t=${t.tenant_id}` }, tenantName(t.tenant_id)), h('br'), mono(t.tenant_id)),
-          cell(t, 'kyb_in_review', 'merchants'), cell(t, 'open_cases', 'compliance'), cell(t, 'open_risk_reviews', 'risk'), cell(t, 'open_recon_exceptions', 'recon'))))))),
+          cell(t, 'kyb_in_review', 'merchants'), cell(t, 'open_cases', 'compliance'), cell(t, 'open_risk_reviews', 'risk'), cell(t, 'open_downgrades', 'risk'), cell(t, 'open_recon_exceptions', 'recon'))))))),
   ];
 };
 
@@ -303,6 +325,33 @@ views.merchant = async (id) => {
         ['Cidade', c.city ? `${c.city}${c.state ? '/' + c.state : ''}` : ''], ['MEI', c.mei ? 'sim' : '']]),
       c.partners && c.partners.length ? h('div', { class: 'table-wrap' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Sócio ou administrador'), h('th', {}, 'Documento'), h('th', {}, 'Qualificação'))),
         h('tbody', {}, c.partners.map((p) => h('tr', {}, h('td', {}, p.name), h('td', { class: 'mono' }, p.document || ''), h('td', {}, p.role || '')))))) : null] : null));
+  }
+
+  const rk = d.risk;
+  if (rk) {
+    const tierPick = select(['A', 'B', 'C', 'D'].map((x) => [x, `Nível ${x}`]));
+    tierPick.value = rk.plan_tier;
+    const why = reasonField();
+    const clear = (x) => {
+      const note = reasonField('Nota (obrigatória)', 'o que você verificou');
+      const [label, hint] = lowerReason[x.reason] || [x.reason, ''];
+      return h('li', {}, badge('−1 nível', 'warn'), h('div', {}, h('strong', {}, label), h('div', { class: 'small' }, lowerDetail(x)), h('div', { class: 'muted small' }, `${hint} Desde ${when(x.since)}.`),
+        h('div', { class: 'decision' }, note.field, h('div', { class: 'actions' }, h('button', { type: 'button', onclick: async (e) => {
+          if (!needReason(note)) return;
+          if (await act(e.target, () => api('POST', tenantPath(`merchants/${encodeURIComponent(m.id)}/downgrades/${x.reason}/clear`), { note: note.value() }))) rerender('Motivo encerrado.', 'Só um fato novo o abre de novo.');
+        } }, 'Resolvido: devolver o nível')))));
+    };
+    out.push(card('Risco e antecipações', h('p', {}, badge(`Nível ${rk.risk_tier}`, rk.reasons.length ? 'warn' : 'ok'), ' ', h('span', { class: 'muted' }, rk.reasons.length ? `o plano é nível ${rk.plan_tier}` : 'o do plano')),
+      kv([['Vendas em 30 dias', brl(rk.volume_30d)], ['Limite de antecipação', brl(rk.exposure_limit)], ['Em uso', brl(rk.exposure)], ['Reserva por antecipação', rk.reserve_bps ? pct(rk.reserve_bps) : ''],
+        ['Em reserva', rk.reserved ? brl(rk.reserved) : ''], ['Volta à carteira', rk.reserved_by_date.map((x) => `${x.date.split('-').reverse().join('/')}: ${brl(x.amount)}`).join(' · ')], ['O lojista deve', rk.owed ? brl(rk.owed) : '']]),
+      rk.reasons.length ? h('ul', { class: 'findings' }, rk.reasons.map(clear)) : null,
+      rk.monitoring.length ? [h('h3', {}, 'Programas das bandeiras'), h('div', { class: 'table-wrap' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Programa'), h('th', { class: 'num' }, 'Disputas'), h('th', { class: 'num' }, 'Vendas'), h('th', { class: 'num' }, 'Taxa'), h('th', {}, ''))),
+        h('tbody', {}, rk.monitoring.map((x) => h('tr', {}, h('td', {}, programme[x.programme] || x.programme, h('div', { class: 'muted small' }, x.day.split('-').reverse().join('/'))), h('td', { class: 'num' }, x.disputes), h('td', { class: 'num' }, x.sales),
+          h('td', { class: 'num' }, `${pct(x.ratio_bps)} de ${pct(x.threshold_bps)}`), h('td', {}, badge(...(watchLevel[x.level] || [x.level, ''])))))))) ] : null,
+      m.status === 'active' || m.status === 'restricted' ? h('div', { class: 'decision' }, field('Nível do plano', tierPick), why.field, h('div', { class: 'actions' }, h('button', { type: 'button', onclick: async (e) => {
+        if (!needReason(why)) return;
+        if (await act(e.target, () => api('POST', tenantPath(`merchants/${encodeURIComponent(m.id)}/tier`), { tier: tierPick.value, reason: why.value() }))) rerender(`Plano no nível ${tierPick.value}.`, 'Vale para as próximas vendas e saques.');
+      } }, 'Mudar o nível do plano'))) : null));
   }
 
   const next = d.next_statuses || [];
@@ -399,7 +448,11 @@ views.risk = async () => {
   };
   status.addEventListener('change', loadReviews);
   await loadReviews();
-  return [card('Revisões do escudo antifraude', muted('Vendas cujo dinheiro o escudo reteve e terminais que ele congelou (runbook §4.9). Na dúvida, ligue para o lojista: quem comprou cinco vezes no mesmo cartão pode ser um cliente fiel.'),
+  const lowered = (await api('GET', tenantPath('downgrades'))).data;
+  return [lowered.length ? card('Lojistas com o nível de risco reduzido', muted('Cada motivo aberto reduz um nível: a plataforma antecipa menos e guarda mais em reserva até alguém verificar (docs/07 §1.4).'),
+    lowered.map((x) => h('div', { class: 'list-item' }, h('div', { class: 'what' }, h('a', { href: `#/merchant/${encodeURIComponent(x.merchant_id)}` }, x.trade_name), h('div', { class: 'small' }, (lowerReason[x.reason] || [x.reason])[0]), h('div', { class: 'muted small' }, lowerDetail(x))),
+      h('div', { class: 'muted small' }, when(x.since))))) : null,
+  card('Revisões do escudo antifraude', muted('Vendas cujo dinheiro o escudo reteve e terminais que ele congelou (runbook §4.9). Na dúvida, ligue para o lojista: quem comprou cinco vezes no mesmo cartão pode ser um cliente fiel.'),
     field('Mostrar', status)), list];
 };
 

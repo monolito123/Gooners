@@ -571,6 +571,21 @@ The platform holds evidence most acquirers lack, so it pre-assembles a case for 
 
 The risk service computes each merchant's **Visa VAMP ratio** (fraud plus disputes over settled transactions, with its separate enumeration measure) and the Mastercard excessive chargeback / excessive fraud metrics every day. Thresholds are configuration, refreshed when the schemes publish changes. Merchants crossing 60% of a threshold get alerts and stricter controls (lower instant-settlement limits, higher reserves, 3DS everywhere) long before the platform reaches a scheme programme.
 
+The platform measures this every day at 04:00 (Brasília) for each merchant with a dispute in the last 30 days, and keeps the results in `merchant_monitoring`:
+
+| Programme | Ratio, by count | Identifies a merchant from | Watched from |
+|-----------|-----------------|----------------------------|--------------|
+| Visa VAMP | Disputes ÷ sales of the same 30 days | 1.50% and 1,500 disputes | 0.90% |
+| Mastercard ECM | Disputes of 30 days ÷ sales of the 30 days before | 1.50% and 100 disputes | 0.90% |
+
+A watched merchant has at least 3 disputes, so one bad sale of a small shop does not count as a pattern. It is advanced less until an operator looks into it ([07 §1.4](07-enhancements.md#14-eligibility-limits-and-reserves)). The same ratios for the whole platform, and the share of card attempts that look like card testing (the platform's stand-in for Visa's enumeration measure), are metrics.
+
+Three limits of this measure:
+
+- **Visa's figures are for Latin America.** Visa's [2025 fact sheet](https://corporate.visa.com/content/dam/VCOM/corporate/visa-perspectives/security-and-trust/documents/visa-acquirer-monitoring-program-fact-sheet-2025.pdf) says Brazil's own programme is still to be announced. Set `DISPUTE_THRESHOLDS` when it is, and for Elo, whose thresholds come with the scheme's rules.
+- **It is stricter than VAMP.** Visa counts only card-not-present sales, and adds the fraud reports (TC40) issuers file. The platform counts every card sale and its disputes, because fraud reports reach it only through the sponsor.
+- **Mastercard's figures** are from its Excessive Chargeback Merchant tier, as an acquirer [published them](https://www.jpmorgan.com/content/dam/jpm/merchant-services/payment-network-updates/documents/mastercard-excessive-chargeback-program-guide.pdf) in 2019. Confirm them, and the separate fraud programme for e-commerce, with the sponsor.
+
 ---
 
 ## 8. Clearing, settlement and receivables

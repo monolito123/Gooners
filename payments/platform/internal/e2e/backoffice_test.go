@@ -308,20 +308,46 @@ func TestBackOffice(t *testing.T) {
 		t.Fatalf("reviews: %v", l)
 	}
 
+	// What is advanced to a merchant (docs/07 §1.4): a reason that lowers its tier waits in the
+	// queue, an operator closes it with a note, and changes the plan's tier.
+	if _, err := st.pool.Exec(ctx, `INSERT INTO risk_downgrades (id, tenant_id, merchant_id, reason, detail) VALUES ('rdg_bo', $1, $2, 'dispute_ratio', '{"disputes": 4, "sales": 90, "ratio_bps": 444, "threshold_bps": 150, "programme": "visa_vamp"}')`, tenant, clean); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range do(ops, "GET", "/ops/api/queue", nil, 200)["data"].([]any) {
+		if r := r.(map[string]any); r["tenant_id"] == tenant && r["open_downgrades"] != 1.0 {
+			t.Fatalf("the queue: %v", r)
+		}
+	}
+	if l := do(ops, "GET", base+"/downgrades", nil, 200)["data"].([]any); len(l) != 1 || l[0].(map[string]any)["merchant_id"] != clean || l[0].(map[string]any)["plan_tier"] != "B" {
+		t.Fatalf("downgrades: %v", l)
+	}
+	if rk := do(ops, "GET", base+"/merchants/"+clean, nil, 200)["risk"].(map[string]any); rk["plan_tier"] != "B" || rk["risk_tier"] != "C" || rk["reserve_bps"] != 1000.0 {
+		t.Fatalf("the merchant's risk: %v", rk)
+	}
+	do(ops, "POST", base+"/merchants/"+clean+"/downgrades/dispute_ratio/clear", map[string]any{"note": " "}, 422)
+	do(ops, "POST", base+"/merchants/"+clean+"/downgrades/fraud_spike/clear", map[string]any{"note": "nothing to clear"}, 404)
+	if rk := do(ops, "POST", base+"/merchants/"+clean+"/downgrades/dispute_ratio/clear", map[string]any{"note": "a faulty batch, all refunded"}, 200); rk["risk_tier"] != "B" {
+		t.Fatalf("after clearing: %v", rk)
+	}
+	do(ops, "POST", base+"/merchants/"+clean+"/tier", map[string]any{"tier": "E", "reason": "x"}, 422)
+	if rk := do(ops, "POST", base+"/merchants/"+clean+"/tier", map[string]any{"tier": "A", "reason": "a clean year"}, 200); rk["risk_tier"] != "A" {
+		t.Fatalf("after raising the tier: %v", rk)
+	}
+
 	// The audit trail, filtered, and its chain intact.
 	rows := do(ops, "GET", "/ops/api/audit?tenant="+tenant+"&actor=ana@goonerspay.example", nil, 200)["data"].([]any)
 	actions := []string{}
 	for _, r := range rows {
 		actions = append(actions, r.(map[string]any)["action"].(string))
 	}
-	for _, want := range []string{"merchant.status", "merchant.kyb_recheck", "api_key.revoke", "terminal.revoke", "recon.resolve"} {
+	for _, want := range []string{"merchant.status", "merchant.kyb_recheck", "api_key.revoke", "terminal.revoke", "recon.resolve", "merchant.risk_reason_cleared", "merchant.tier"} {
 		if !strings.Contains(strings.Join(actions, ","), want) {
 			t.Errorf("the trail lacks %s: %v", want, actions)
 		}
 	}
-	// One merchant's history, newest first: the platform's check, then the approval.
-	if l := do(ops, "GET", "/ops/api/audit?target="+clean, nil, 200)["data"].([]any); len(l) != 2 || l[0].(map[string]any)["action"] != "merchant.status" ||
-		l[1].(map[string]any)["action"] != "merchant.kyb_checked" || l[0].(map[string]any)["seq"].(float64) <= l[1].(map[string]any)["seq"].(float64) {
+	// One merchant's history, newest first: the platform's check, the approval, its tier.
+	if l := do(ops, "GET", "/ops/api/audit?target="+clean, nil, 200)["data"].([]any); len(l) != 4 || l[0].(map[string]any)["action"] != "merchant.tier" || l[2].(map[string]any)["action"] != "merchant.status" ||
+		l[3].(map[string]any)["action"] != "merchant.kyb_checked" || l[2].(map[string]any)["seq"].(float64) <= l[3].(map[string]any)["seq"].(float64) {
 		t.Fatalf("by target: %v", l)
 	}
 	do(ops, "GET", "/ops/api/audit?tenant=nope", nil, 422)

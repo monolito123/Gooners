@@ -15,11 +15,14 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/monolito123/Gooners/payments/platform/dialects"
@@ -112,11 +115,39 @@ func rnd(n int) []byte { b := make([]byte, n); _, _ = rand.Read(b); return b }
 // newStack starts the platform, the simulators and PostgreSQL; opts adjust the service's
 // dependencies (func(*payments.Deps): a strict attestor, for instance) or its configuration
 // (func(*payments.Config)).
+// checkEntryWords holds the console to Portuguese words for whatever a test posted to a
+// merchant's wallet. The apps have the same table; tools/check.mjs compares the three.
+func checkEntryWords(t *testing.T, pool *pgxpool.Pool) {
+	js, err := os.ReadFile("../console/static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	table := regexp.MustCompile(`(?s)const ENTRY = \{(.*?)\n\};`).FindSubmatch(js)
+	if table == nil {
+		t.Fatal("no ENTRY table in the console's app.js")
+	}
+	rows, err := pool.Query(context.Background(), `SELECT DISTINCT j.type FROM journals j JOIN postings p USING (tenant_id, journal_id)
+		WHERE p.account_id LIKE 'liability.merchant_wallet.%'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	types, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, typ := range types {
+		if !regexp.MustCompile(`\b` + typ + `: '`).Match(table[1]) {
+			t.Errorf("a merchant's statement shows %q: add its words to ENTRY in console/static/app.js, Wording.kt and Wording.swift", typ)
+		}
+	}
+}
+
 func newStack(t *testing.T, opts ...any) *stack {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	pool := testpg.Pool(t)
+	t.Cleanup(func() { checkEntryWords(t, pool) })
 	st := &stack{t: t, hooks: make(chan delivered, 64), devKey: rnd(32), bdk: rnd(16), pinKey: rnd(16), logs: &syncBuffer{}}
 	log := slog.New(slog.NewTextHandler(st.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 

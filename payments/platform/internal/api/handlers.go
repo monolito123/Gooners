@@ -101,6 +101,9 @@ func (s *Server) getMerchant(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	if from(r.Context()).merchantID != "" {
+		m.RiskReasons = nil // for the partner and the operators, not for the merchant's phones
+	}
 	writeJSON(w, http.StatusOK, m)
 }
 

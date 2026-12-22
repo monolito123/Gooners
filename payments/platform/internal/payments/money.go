@@ -28,6 +28,7 @@ type Balance struct {
 	Available       int64            `json:"available"`
 	Pending         int64            `json:"pending"`
 	Reserved        int64            `json:"reserved"`
+	ReservedByDate  []map[string]any `json:"reserved_by_date"` // when the rolling reserve returns to available
 	InstantEligible int64            `json:"instant_eligible"`
 	Held            int64            `json:"held"` // receivables waiting for a risk review; not in pending
 	PendingByDate   []map[string]any `json:"pending_by_date"`
@@ -68,10 +69,24 @@ func (s *Service) GetBalance(ctx context.Context, tenantID, accountID string) (*
 		b.Pending += n
 		b.PendingByDate = append(b.PendingByDate, map[string]any{"date": d.Format("2006-01-02"), "amount": n})
 	}
-	if _, ok := s.cfg.Costs.AnnualRate(m.Plan.Tier); ok {
-		b.InstantEligible = b.Pending
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
-	return b, rows.Err()
+	if b.ReservedByDate, err = s.reservedByDate(ctx, tenantID, m.ID); err != nil {
+		return nil, err
+	}
+	if _, ok := s.cfg.Costs.AnnualRate(m.RiskTier); ok && b.Pending > 0 {
+		volume, err := s.volume(ctx, tenantID, m.ID)
+		if err != nil {
+			return nil, err
+		}
+		room, err := s.room(ctx, s.pool, tenantID, m, volume)
+		if err != nil {
+			return nil, err
+		}
+		b.InstantEligible = min(b.Pending, room.left())
+	}
+	return b, nil
 }
 
 // AccountMerchant returns the merchant that owns an account.
@@ -141,6 +156,7 @@ type advanceLine struct {
 	Amount       int64  `json:"amount"`
 	BusinessDays int    `json:"business_days"`
 	Fee          int64  `json:"fee"`
+	Reserve      int64  `json:"reserve"` // held in the rolling reserve, not paid out
 }
 
 // Quote is the API view of a payout quote (docs/02 §7.1).
@@ -158,7 +174,9 @@ type Quote struct {
 }
 
 // QuotePayout prices a payout: available balance first, then pending receivables in date
-// order, each advanced at amount × ((1 + r)^(du/252) − 1).
+// order, each advanced at amount × ((1 + r)^(du/252) − 1), as far as the merchant's exposure
+// limit goes. A tier with a rolling reserve advances more than it pays out: the difference
+// stays in the merchant's reserve.
 func (s *Service) QuotePayout(ctx context.Context, tenantID, accountID string, amount int64, dest Destination) (*Quote, error) {
 	if amount <= 0 || amount > MaxAmount {
 		return nil, invalid("amount must be positive and at most %d centavos", MaxAmount)
@@ -183,11 +201,19 @@ func (s *Service) QuotePayout(ctx context.Context, tenantID, accountID string, a
 	fromAvail := min(avail, amount)
 	need := amount - fromAvail
 	lines := []advanceLine{} // an empty list, never null, when nothing is advanced
-	var advanced, fees int64
-	annual, eligible := s.cfg.Costs.AnnualRate(m.Plan.Tier)
+	var advanced, fees, reserved int64
+	annual, eligible := s.cfg.Costs.AnnualRate(m.RiskTier)
 	if need > 0 {
 		if !eligible {
 			return nil, fmt.Errorf("%w: available balance is %d and the merchant is not eligible for advances", ErrFunds, avail)
+		}
+		volume, err := s.volume(ctx, tenantID, m.ID)
+		if err != nil {
+			return nil, err
+		}
+		room, err := s.room(ctx, s.pool, tenantID, m, volume)
+		if err != nil {
+			return nil, err
 		}
 		type candidate struct {
 			id          int64
@@ -195,7 +221,7 @@ func (s *Service) QuotePayout(ctx context.Context, tenantID, accountID string, a
 			amount      int64
 			arrangement string
 		}
-		rows, err := s.pool.Query(ctx, `SELECT id, settles_on, amount, COALESCE(arrangement, '') FROM receivables WHERE tenant_id = $1 AND merchant_id = $2 AND status = 'pending' AND NOT held
+		rows, err := s.pool.Query(ctx, `SELECT id, settles_on, amount, COALESCE(arrangement, '') FROM receivables WHERE tenant_id = $1 AND merchant_id = $2 AND status = 'pending' AND NOT held AND claim IS NULL
 			ORDER BY settles_on, id LIMIT 1000`, tenantID, m.ID)
 		if err != nil {
 			return nil, err
@@ -232,9 +258,14 @@ func (s *Service) QuotePayout(ctx context.Context, tenantID, accountID string, a
 				return nil, fmt.Errorf("%w: the receivables registrar did not answer: %v", ErrUnavailable, err)
 			}
 		}
+		limited := false
 		for _, c := range cands {
-			if advanced >= need {
+			if advanced-reserved >= need {
 				break
+			}
+			if advanced+c.amount > room.left() {
+				limited = true
+				continue // a smaller one may still fit
 			}
 			if free != nil {
 				if free[key(c)] < c.amount {
@@ -245,18 +276,24 @@ func (s *Service) QuotePayout(ctx context.Context, tenantID, accountID string, a
 			l := advanceLine{ReceivableID: c.id, Date: c.day.Format("2006-01-02"), Amount: c.amount}
 			l.BusinessDays = pricing.BusinessDaysBetween(s.cfg.Now(), c.day)
 			l.Fee = pricing.AdvanceFee(l.Amount, annual, l.BusinessDays)
+			l.Reserve = s.cfg.Limits.Reserve(m.RiskTier, l.Amount, l.Fee)
 			lines = append(lines, l)
 			advanced += l.Amount
 			fees += l.Fee
+			reserved += l.Reserve
 		}
 		// Whole receivables are advanced; anything above the request stays in the wallet.
-		if advanced < need {
-			return nil, fmt.Errorf("%w: available %d plus receivables %d is less than %d", ErrFunds, avail, advanced, amount)
+		if advanced-reserved < need {
+			if limited {
+				mAdvanceLimited.Inc("payout")
+				return nil, fmt.Errorf("%w: available %d plus the %d that can be advanced within the merchant's limit is less than %d", ErrFunds, avail, advanced-reserved, amount)
+			}
+			return nil, fmt.Errorf("%w: available %d plus receivables %d is less than %d", ErrFunds, avail, advanced-reserved, amount)
 		}
 	}
 	net := amount - fees
-	q := &Quote{ID: ids.New("pq"), Object: "payout_quote", Amount: amount, Currency: s.cfg.Currency, FeeTotal: fees, NetToDestination: net, RiskTier: m.Plan.Tier,
-		Funding:   map[string]any{"from_available": fromAvail, "advanced": advanced, "advance_detail": lines},
+	q := &Quote{ID: ids.New("pq"), Object: "payout_quote", Amount: amount, Currency: s.cfg.Currency, FeeTotal: fees, NetToDestination: net, RiskTier: m.RiskTier,
+		Funding:   map[string]any{"from_available": fromAvail, "advanced": advanced, "reserved": reserved, "advance_detail": lines},
 		ExpiresAt: s.cfg.Now().Add(s.cfg.QuoteTTL).UTC().Format(time.RFC3339)}
 	if eligible {
 		q.EffectiveMonthly = int64(pricingMonthlyBps(annual))
@@ -316,30 +353,56 @@ func (s *Service) ExecutePayout(ctx context.Context, tenantID, quoteID string) (
 	if err := requireActive(m); err != nil {
 		return nil, err // restricted after the quote was issued
 	}
-	tag, err := s.pool.Exec(ctx, `UPDATE payout_quotes SET used = true WHERE tenant_id = $1 AND id = $2 AND NOT used`, tenantID, quoteID)
-	if err != nil {
-		return nil, err
-	}
-	if tag.RowsAffected() == 0 {
-		return nil, fmt.Errorf("%w: quote not found or already used", ErrConflict) // a concurrent request spent it
-	}
-	lines := []advanceLine{} // an empty list, never null, when nothing is advanced
+	var lines []advanceLine
 	_ = json.Unmarshal(detail, &lines)
 	var dest Destination
 	_ = json.Unmarshal(destJSON, &dest)
+	as := make([]advance, len(lines))
+	for i, l := range lines {
+		as[i] = advance{id: l.ReceivableID, amount: l.Amount, fee: l.Fee, reserve: l.Reserve}
+	}
+	var volume int64
+	if len(as) > 0 {
+		if volume, err = s.volume(ctx, tenantID, merchantID); err != nil {
+			return nil, err
+		}
+	}
+	// The quote is spent and its receivables claimed in one step: the exposure limit is checked
+	// again here, since other sales and payouts may have used it since the quote.
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE payout_quotes SET used = true WHERE tenant_id = $1 AND id = $2 AND NOT used`, tenantID, quoteID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return fmt.Errorf("%w: quote not found or already used", ErrConflict) // a concurrent request spent it
+		}
+		if len(as) == 0 {
+			return nil
+		}
+		return s.claimAdvances(ctx, tx, tenantID, merchantID, volume, as)
+	})
+	switch {
+	case errors.Is(err, errOverLimit):
+		mAdvanceLimited.Inc("payout")
+		return nil, fmt.Errorf("%w: %v; request a new quote", ErrConflict, err)
+	case errors.Is(err, errClaimed):
+		return nil, fmt.Errorf("%w: %v; request a new quote", ErrConflict, err)
+	case err != nil:
+		return nil, err
+	}
 
 	// The assignment of the advanced receivables is registered before any money moves; if the
 	// registrar refuses (a lien registered since the quote), the quote is given back.
-	if s.registrar != nil && len(lines) > 0 {
-		ids := make([]int64, len(lines))
-		for i, l := range lines {
-			ids[i] = l.ReceivableID
-		}
-		reg, err := s.receivableLines(ctx, tenantID, ids)
+	if s.registrar != nil && len(as) > 0 {
+		reg, err := s.receivableLines(ctx, tenantID, advanceIDs(as))
 		if err == nil {
 			err = s.commitAdvance(ctx, tenantID, merchantID, "advance:"+quoteID, "payout_advance", quoteID, reg)
 		}
 		if err != nil {
+			if err := s.dropClaims(ctx, advanceIDs(as)); err != nil {
+				s.log.Error("give the receivables back", "quote", quoteID, "err", err) // their claims lapse
+			}
 			_, _ = s.pool.Exec(ctx, `UPDATE payout_quotes SET used = false WHERE tenant_id = $1 AND id = $2`, tenantID, quoteID)
 			if errors.Is(err, registrar.ErrUnavailable) {
 				return nil, fmt.Errorf("%w: the receivables are committed at the registrar; request a new quote", ErrConflict)
@@ -348,15 +411,8 @@ func (s *Service) ExecutePayout(ctx context.Context, tenantID, quoteID string) (
 		}
 	}
 
-	for _, l := range lines {
-		tag, err := s.pool.Exec(ctx, `UPDATE receivables SET status = 'advanced', advance_fee = $3 WHERE tenant_id = $1 AND id = $2 AND status = 'pending' AND NOT held`, tenantID, l.ReceivableID, l.Fee)
-		if err != nil {
-			return nil, err
-		}
-		if tag.RowsAffected() == 0 {
-			return nil, fmt.Errorf("%w: receivable %d is no longer pending", ErrConflict, l.ReceivableID)
-		}
-		if err := s.post(ctx, tenantID, fmt.Sprintf("advance:%d", l.ReceivableID), "instant_release", quoteID, releaseInstant(merchantID, l.Amount, l.Fee)); err != nil {
+	for _, a := range as {
+		if err := s.payAdvance(ctx, tenantID, merchantID, quoteID, a); err != nil {
 			return nil, err
 		}
 	}
@@ -441,41 +497,46 @@ func (s *Service) ReconcilePayouts(ctx context.Context) error {
 	return nil
 }
 
-// ReleaseDue makes receivables available on their settlement date (standard settlement).
+// ReleaseDue makes receivables available on their settlement date (standard settlement), a batch
+// at a time. One that cannot be released does not hold up the others: its claim lapses, and
+// FinishClaims settles what became of it before the next attempt.
 func (s *Service) ReleaseDue(ctx context.Context, day time.Time) (int, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id, tenant_id::text, merchant_id, amount FROM receivables WHERE status = 'pending' AND NOT held AND settles_on <= $1 ORDER BY id`, pricing.Date(day))
-	if err != nil {
-		return 0, err
-	}
 	type r struct {
 		id            int64
 		tenant, merch string
 		amount        int64
 	}
-	var rs []r
-	for rows.Next() {
-		var x r
-		if err := rows.Scan(&x.id, &x.tenant, &x.merch, &x.amount); err != nil {
-			rows.Close()
-			return 0, err
-		}
-		rs = append(rs, x)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return 0, err
-	}
 	n := 0
-	for _, x := range rs {
-		if err := s.post(ctx, x.tenant, fmt.Sprintf("release-scheduled:%d", x.id), "scheduled_release", fmt.Sprint(x.id), releaseScheduled(x.merch, x.amount)); err != nil {
+	var failed error
+	for {
+		rows, err := s.pool.Query(ctx, `UPDATE receivables SET claim = 'scheduled', claimed_until = $2 WHERE id IN (
+				SELECT id FROM receivables WHERE status = 'pending' AND NOT held AND claim IS NULL AND settles_on <= $1 ORDER BY id LIMIT 500 FOR UPDATE SKIP LOCKED)
+			RETURNING id, tenant_id::text, merchant_id, amount`, pricing.Date(day), s.cfg.Now().Add(claimTTL))
+		if err != nil {
 			return n, err
 		}
-		if _, err := s.pool.Exec(ctx, `UPDATE receivables SET status = 'released' WHERE id = $1 AND status = 'pending' AND NOT held`, x.id); err != nil {
+		rs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (r, error) {
+			var x r
+			return x, row.Scan(&x.id, &x.tenant, &x.merch, &x.amount)
+		})
+		if err != nil {
 			return n, err
 		}
-		n++
+		if len(rs) == 0 {
+			return n, failed
+		}
+		for _, x := range rs {
+			err := s.post(ctx, x.tenant, receivableKey(x.id), journalScheduled, fmt.Sprint(x.id), releaseScheduled(x.merch, x.amount))
+			if err == nil {
+				err = s.finishClaim(ctx, x.id, journalScheduled)
+			}
+			if err != nil {
+				failed = errors.Join(failed, fmt.Errorf("receivable %d: %w", x.id, err))
+				continue
+			}
+			n++
+		}
 	}
-	return n, nil
 }
 
 // RecordSchemeSettlement posts cash received from a scheme against the scheme receivable,

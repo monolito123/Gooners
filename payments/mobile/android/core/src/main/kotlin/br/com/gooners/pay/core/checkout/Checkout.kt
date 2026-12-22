@@ -18,6 +18,7 @@ import br.com.gooners.pay.core.sandbox.CardReadException
 import br.com.gooners.pay.core.sandbox.CardReader
 import br.com.gooners.pay.core.sandbox.EmvApplication
 import br.com.gooners.pay.core.sandbox.base64Ciphertext
+import br.com.gooners.pay.core.wording.Wording
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -70,6 +71,8 @@ sealed interface CheckoutState {
     data class Approved(
         val amount: Money, val method: String, val claimUrl: String?, val netAvailable: Long?, val instant: Boolean, val held: Boolean = false,
         val intentId: String = "", val paidWith: PayMethod = PayMethod.CREDIT, val returnsInMillis: Long? = null,
+        /** Why it pays less, or later, than usual (Wording.saleNote). */
+        val note: String? = null,
     ) : CheckoutState
     /** "Cancelar venda" is on its way. */
     data class Undoing(val amount: Money) : CheckoutState
@@ -427,7 +430,8 @@ class CheckoutController(
 
         fun outcome(amount: Money, r: TerminalResult): CheckoutState = when (r.status) {
             "approved" -> CheckoutState.Approved(amount, listOfNotNull(r.card?.brand?.replaceFirstChar { it.uppercase() }, r.card?.last4?.let { "•••• $it" }).joinToString(" "),
-                r.receipt?.claimQr, r.settlement?.netAvailable, r.settlement?.mode == "instant", r.settlement?.held == true)
+                r.receipt?.claimQr, r.settlement?.netAvailable, r.settlement?.mode == "instant", r.settlement?.held == true,
+                note = r.settlement?.let { Wording.saleNote(it.reserve, it.limited) })
             "timeout" -> CheckoutState.Declined(amount, "Tempo esgotado. Nenhum valor foi cobrado. Aproxime o cartão de novo.")
             // Reached only after a PIN went with the card: the checkout asks for it once (card()).
             "pin_required" -> CheckoutState.Declined(amount, PIN_AGAIN)

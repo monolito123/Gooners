@@ -29,6 +29,11 @@ func (s *Service) RunPeriodic(ctx context.Context, holder string) {
 		return err == nil && ok
 	}
 	now := s.cfg.Now()
+	if n, err := s.FinishClaims(ctx); err != nil {
+		s.log.Error("finish interrupted releases", "err", err)
+	} else if n > 0 {
+		s.log.Info("interrupted releases resolved", "count", n)
+	}
 	if n, err := s.ReleaseDue(ctx, now); err != nil {
 		s.log.Error("release due", "err", err)
 	} else if n > 0 {
@@ -151,6 +156,30 @@ func (s *Service) RunPeriodic(ctx context.Context, holder string) {
 	} else if n > 0 {
 		s.log.Info("recovered merchant shortfalls", "count", n)
 	}
+	// What the wallets could not cover comes from the rolling reserves; lots past their date
+	// go back to the wallets (docs/07 §1.4).
+	if n, err := s.SettleReserves(ctx, now); err != nil {
+		s.log.Error("settle reserves", "err", err)
+	} else if n > 0 {
+		s.log.Info("reserve movements posted", "count", n)
+	}
+	// Merchants close to a scheme's monitoring programme, or suddenly different, are advanced
+	// less (docs/01 §7.3).
+	s.daily(ctx, "merchant-monitoring", now, MonitoringHour, func() error {
+		n, err := s.MonitorMerchants(ctx, now)
+		if err == nil && n > 0 {
+			s.log.Info("merchants' risk tiers lowered", "count", n)
+		}
+		return err
+	})
+	if n, err := s.RecheckRegistrations(ctx, now); err != nil {
+		s.log.Error("re-check registrations", "err", err)
+	} else if n > 0 {
+		s.log.Info("merchants' registrations re-checked", "count", n)
+	}
+	if !renew() {
+		return
+	}
 	if s.pix != nil && now.In(brt).Hour() >= PixReconHour {
 		day := now.In(brt).AddDate(0, 0, -1)
 		rows, err := s.pool.Query(ctx, `SELECT DISTINCT m.tenant_id::text FROM merchants m WHERE NOT EXISTS (
@@ -185,12 +214,36 @@ func (s *Service) RunPeriodic(ctx context.Context, holder string) {
 	}
 }
 
+// daily runs a job once a day, from hour (Brasília time) on. A job that fails runs again the next
+// minute; one the platform was down for runs when it is back.
+func (s *Service) daily(ctx context.Context, job string, now time.Time, hour int, run func() error) {
+	if now.In(brt).Hour() < hour {
+		return
+	}
+	day := now.In(brt).Format("2006-01-02")
+	var done bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM daily_jobs WHERE job = $1 AND day = $2::date)`, job, day).Scan(&done); err != nil || done {
+		if err != nil {
+			s.log.Error("daily job", "job", job, "err", err)
+		}
+		return
+	}
+	if err := run(); err != nil {
+		s.log.Error("daily job", "job", job, "err", err)
+		return
+	}
+	if _, err := s.pool.Exec(ctx, `INSERT INTO daily_jobs (job, day) VALUES ($1, $2::date) ON CONFLICT DO NOTHING`, job, day); err != nil {
+		s.log.Error("daily job", "job", job, "err", err)
+	}
+}
+
 // Counters updated by the business flows.
 var (
 	mAuthorizations = metrics.Default.Counter("goonerspay_card_authorizations_total", "Card-present authorizations by outcome.", "outcome")
 	mPixReceived    = metrics.Default.Counter("goonerspay_pix_received_total", "Pix payments credited to merchants.")
 	mDisputes       = metrics.Default.Counter("goonerspay_disputes_opened_total", "Chargebacks received.", "scheme")
 	mMED            = metrics.Default.Counter("goonerspay_pix_med_returns_total", "Pix returned under the MED.", "natureza")
+	mAdvanceLimited = metrics.Default.Counter("goonerspay_advances_limited_total", "Instant releases and payout advances a merchant's exposure limit stopped.", "flow")
 )
 
 // RegisterMetrics adds the database-backed gauges operations alert on (runbook §3).
@@ -255,6 +308,17 @@ func (s *Service) RegisterMetrics(r *metrics.Registry) {
 		GROUP BY tenant_id`)
 	grouped("goonerspay_merchant_shortfall_centavos", "Amounts merchants owe (chargebacks and MED returns beyond their balance), per tenant.", "tenant",
 		`SELECT tenant_id::text, SUM(balance) FROM balances WHERE account_id LIKE 'asset.merchant\_recoverable.%' GROUP BY tenant_id`)
+	// The reserve accounts against their lots: zero, but for a movement being posted right now.
+	grouped("goonerspay_reserve_mismatch_centavos", "Merchants' reserve balances that differ from their reserve lots, summed per tenant.", "tenant",
+		`SELECT COALESCE(b.tenant_id, l.tenant_id)::text, SUM(abs(COALESCE(b.n, 0) - COALESCE(l.n, 0))) FROM
+			(SELECT tenant_id, substr(account_id, 28) AS merchant, SUM(balance) AS n FROM balances WHERE account_id LIKE 'liability.merchant\_reserve.%' GROUP BY 1, 2) b
+			FULL JOIN (SELECT tenant_id, merchant_id AS merchant, SUM(remaining) AS n FROM reserve_lots WHERE remaining > 0 GROUP BY 1, 2) l
+			ON l.tenant_id = b.tenant_id AND l.merchant = b.merchant GROUP BY 1`)
+	count("goonerspay_risk_downgrades_open", "Reasons lowering a merchant's risk tier that no operator has cleared.", `SELECT count(*) FROM risk_downgrades WHERE cleared_at IS NULL`)
+	grouped("goonerspay_merchants_over_dispute_threshold", "Merchants the card schemes' monitoring programmes would identify, by programme, at the last daily run.", "programme",
+		`SELECT programme, count(*) FROM merchant_monitoring WHERE level = 'over' AND day = (SELECT MAX(day) FROM merchant_monitoring) GROUP BY programme`)
+	grouped("goonerspay_dispute_ratio_bps", "Disputes over sales in 30 days for the whole platform, by programme (and card_testing: attempts that look like it), at the last daily run.", "programme",
+		`SELECT programme, ratio_bps FROM platform_monitoring WHERE day = (SELECT MAX(day) FROM platform_monitoring)`)
 	grouped("goonerspay_recon_suspense_centavos", "Settlement cash waiting for allocation, per tenant.", "tenant",
 		`SELECT tenant_id::text, SUM(balance) FROM balances WHERE account_id = '`+ledger.AccReconSuspense+`' GROUP BY tenant_id`)
 }

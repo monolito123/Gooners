@@ -219,7 +219,8 @@ views.overview = async () => {
       card('A receber', h('div', { class: 'big money' }, brl(bal.pending)),
         pending.length ? h('ul', { class: 'small' }, pending.slice(0, 5).map((d) => h('li', {}, `${relDay(d.date)}: ${brl(d.amount)}`))) : h('p', { class: 'muted' }, 'Nada a receber.'),
         bal.held ? h('p', { class: 'small' }, badge('Retido para análise', 'warn'), ' ', brl(bal.held)) : null,
-        bal.reserved ? h('p', { class: 'small muted' }, `Reserva: ${brl(bal.reserved)}`) : null),
+        bal.reserved ? h('div', { class: 'small' }, h('p', {}, `Reserva de garantia: ${brl(bal.reserved)}. `, h('span', { class: 'muted' }, 'Cobre contestações e volta para o saldo:')),
+          h('ul', {}, (bal.reserved_by_date || []).slice(0, 3).map((d) => h('li', {}, `${relDay(d.date)}: ${brl(d.amount)}`)))) : null),
       card('Outros ativos', holdings.data.length
         ? h('ul', {}, holdings.data.map((x) => h('li', {}, amountFmt(x.amount, x.asset), x.value_brl != null ? h('span', { class: 'muted' }, ` ≈ ${brl(x.value_brl)}`) : '')))
         : h('p', { class: 'muted' }, 'Só reais por enquanto.'),
@@ -308,6 +309,8 @@ const ENTRY = {
   crypto_settle: 'Pagamento em cripto', crypto_deposit: 'Depósito em cripto', crypto_sale: 'Venda de cripto', crypto_withdrawal: 'Envio de cripto',
   crypto_withdrawal_reversed: 'Envio de cripto devolvido', conversion: 'Conversão', fx_credit: 'Recebido do exterior', international_payout: 'Pagamento no exterior',
   international_payout_reversed: 'Pagamento no exterior devolvido', investment_buy: 'Compra na B3', investment_settlement: 'Liquidação na B3',
+  instant_release: 'Venda liberada na hora', scheduled_release: 'Venda liberada na data', transfer: 'Transferência', reserve_release: 'Reserva de garantia devolvida',
+  shortfall_recovery: 'Valor em aberto quitado', suspense_allocation: 'Acerto de conciliação',
 };
 
 function entriesTable(rows) {
@@ -565,7 +568,8 @@ views.payouts = async () => {
         destination: { type: 'pix', key_type: keyType.value, key: key.value.trim() } }));
       if (!q) return;
       const timer = h('span', { class: 'muted' });
-      out.replaceChildren(card('Confira antes de confirmar', kv([['Saque', brl(q.amount)], ['Tarifa', brl(q.fee_total)], ['Chega na conta', brl(q.net_to_destination)]]), h('p', {}, timer),
+      out.replaceChildren(card('Confira antes de confirmar', kv([['Saque', brl(q.amount)], ['Tarifa', brl(q.fee_total)],
+        ...(q.funding?.reserved ? [['Fica na reserva de garantia', brl(q.funding.reserved)]] : []), ['Chega na conta', brl(q.net_to_destination)]]), h('p', {}, timer),
         h('div', { class: 'actions' }, h('button', { class: 'primary', type: 'button', onclick: async (ev2) => {
           const p = await act(ev2.target, () => api('POST', '/v1/payouts', { quote_id: q.id }));
           if (p) out.replaceChildren(card('Saque enviado', kv([['Valor', brl(p.amount)], ['Situação', p.status], ['E2E', p.end_to_end_id]])));

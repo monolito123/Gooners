@@ -110,6 +110,12 @@ final class UnitTests: XCTestCase {
         XCTAssertEqual(Wording.day("2027-01-04", today: today), "04/01/2027")
         XCTAssertEqual(Wording.entry("investment_buy"), "Compra na B3")
         XCTAssertEqual(Wording.entry("something_new"), "something new")
+        XCTAssertNil(Wording.saleNote(reserve: 0, limited: false))
+        XCTAssertEqual(Wording.saleNote(reserve: 1200, limited: false)?.replacingOccurrences(of: "\u{a0}", with: " "),
+                       "Mais R$ 12,00 na reserva de garantia. Em Dinheiro você vê quando ela volta.")
+        XCTAssertTrue(Wording.saleNote(reserve: 1200, limited: true)!.contains("sem tarifa de antecipação"))
+        XCTAssertTrue(Wording.calm(status: 422, detail: "insufficient funds: available 0 plus the 5000 that can be advanced within the merchant's limit is less than 9000")
+            .contains("antecipado agora"))
         XCTAssertTrue(Wording.calm(status: 422, detail: "insufficient funds: the wallet holds less than 10").hasPrefix("Saldo insuficiente."))
         XCTAssertTrue(Wording.calm(status: 0, detail: nil).contains("Nada foi enviado"))
     }
@@ -170,7 +176,7 @@ extension ReceiptView {
 }
 
 extension SettlementView {
-    init(mode: String, netAvailable: Int64) { self.init(mode: mode, merchantDiscount: nil, advanceFee: nil, netAvailable: netAvailable, settlesOn: nil) }
+    init(mode: String, netAvailable: Int64) { self.init(mode: mode, merchantDiscount: nil, advanceFee: nil, netAvailable: netAvailable, settlesOn: nil, held: nil, reserve: nil, limited: nil) }
 }
 
 

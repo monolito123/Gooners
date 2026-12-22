@@ -60,6 +60,8 @@ public struct Sale: Sendable, Equatable {
     public var intentID = ""
     public var paidWith: PayMethod = .credit
     public var returnsIn: Duration?
+    /// Why it pays less, or later, than usual (Wording.saleNote).
+    public var note: String?
 }
 
 /// What the checkout screen shows (docs/05 §3.3). Every state is a value tests can compare.
@@ -468,7 +470,8 @@ public final class CheckoutController {
             let method = [r.card?.brand.map { $0.prefix(1).uppercased() + $0.dropFirst() }, r.card?.last4.map { "•••• " + $0 }]
                 .compactMap { $0 }.joined(separator: " ")
             return .approved(Sale(amount: amount, method: method, claimURL: r.receipt?.claimQr, netAvailable: r.settlement?.netAvailable,
-                                  instant: r.settlement?.mode == "instant", held: r.settlement?.held == true))
+                                  instant: r.settlement?.mode == "instant", held: r.settlement?.held == true,
+                                  note: r.settlement.flatMap { Wording.saleNote(reserve: $0.reserve ?? 0, limited: $0.limited ?? false) }))
         case "timeout": return .declined(amount, message: "Tempo esgotado. Nenhum valor foi cobrado. Aproxime o cartão de novo.")
         // Reached only after a PIN went with the card: the checkout asks for it once (card(_:)).
         case "pin_required": return .declined(amount, message: pinAgain)

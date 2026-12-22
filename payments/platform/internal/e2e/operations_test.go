@@ -345,7 +345,8 @@ func TestOperations(t *testing.T) {
 	}
 
 	var audited int
-	_ = st.pool.QueryRow(ctx, `SELECT count(*) FROM ops_audit WHERE tenant_id = $1`, tenant).Scan(&audited)
+	// Operators' actions only: the periodic run above may also lower the merchant's risk tier.
+	_ = st.pool.QueryRow(ctx, `SELECT count(*) FROM ops_audit WHERE tenant_id = $1 AND actor <> 'risk:monitoring'`, tenant).Scan(&audited)
 	if audited != 7 { // 3 status changes, terminal, key, allocation, exception (refusals are not recorded)
 		t.Errorf("audit trail has %d entries", audited)
 	}

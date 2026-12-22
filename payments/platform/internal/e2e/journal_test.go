@@ -3,6 +3,7 @@ package e2e
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -131,5 +132,15 @@ func TestTerminalJournal(t *testing.T) {
 	_ = st.pool.QueryRow(t.Context(), `SELECT status FROM terminals WHERE id = $1`, p.terminal).Scan(&status)
 	if status != "revoked" {
 		t.Fatalf("a forked device's terminal is %s", status)
+	}
+	// Its merchant is advanced less until someone finds out why (docs/07 §1.4). The partner sees
+	// the reason; the merchant's phones only the tier.
+	var merchant string
+	_ = st.pool.QueryRow(t.Context(), `SELECT merchant_id FROM terminals WHERE id = $1`, p.terminal).Scan(&merchant)
+	if _, m := st.call("GET", "/v1/merchants/"+merchant, nil, 200); m["risk_tier"] != "B" || fmt.Sprint(m["risk_reasons"]) != "[journal_fork]" {
+		t.Fatalf("the forked device's merchant: %v %v", m["risk_tier"], m["risk_reasons"])
+	}
+	if c, m := p.do("GET", "/v1/merchants/"+merchant, nil); c == 200 && m["risk_reasons"] != nil {
+		t.Fatalf("a phone sees %v", m["risk_reasons"])
 	}
 }

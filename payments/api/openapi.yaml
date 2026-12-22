@@ -3392,8 +3392,15 @@ components:
               type: integer
             advance_fee:
               type: integer
+            reserve:
+              type: integer
+              description: The part of the advance held in the rolling reserve (docs/07 §1.4). Absent when none is.
             net_available:
               type: integer
+              description: What the merchant receives, after the discount, the advance fee and the reserve.
+            limited:
+              type: boolean
+              description: The merchant's advance limit is in use, so a sale that would have settled instantly settles on its date.
             settles_on:
               type: string
               format: date
@@ -3421,6 +3428,10 @@ components:
                     enum: [instant, standard]
                   advance_fee:
                     type: integer
+                  reserve:
+                    type: integer
+                  limited:
+                    type: boolean
 
     RiskReview:
       type: object
@@ -3728,10 +3739,24 @@ components:
           type: integer
         reserved:
           type: integer
+          description: The rolling reserve held from this merchant's advances (docs/07 §1.4).
+        reserved_by_date:
+          type: array
+          description: When the reserve returns to available, unless the merchant comes to owe it.
+          items:
+            type: object
+            required: [date, amount]
+            properties:
+              date:
+                type: string
+                format: date
+              amount:
+                type: integer
         in_transit:
           type: integer
         instant_eligible:
           type: integer
+          description: The part of pending that fits in the merchant's advance limit now.
         held:
           type: integer
           description: Receivables a fraud shield review holds; not in pending until released.
@@ -3842,6 +3867,10 @@ components:
               $ref: "#/components/schemas/MinorUnits"
             advanced:
               $ref: "#/components/schemas/MinorUnits"
+            reserved:
+              type: integer
+              minimum: 0
+              description: Held in the rolling reserve out of the amount advanced, not paid out.
             advance_detail:
               type: array
               items:
@@ -3857,6 +3886,9 @@ components:
                     description: Business days (DU/252 convention) until the scheme settles this receivable.
                   fee:
                     $ref: "#/components/schemas/MinorUnits"
+                  reserve:
+                    type: integer
+                    minimum: 0
         fee_total:
           $ref: "#/components/schemas/MinorUnits"
         net_to_destination:
@@ -4173,6 +4205,16 @@ components:
           type: string
         plan:
           $ref: "#/components/schemas/Plan"
+        risk_tier:
+          type: string
+          enum: [A, B, C, D]
+          description: The tier that prices and limits the merchant's advances now, its plan's tier lowered one level by each of risk_reasons.
+        risk_reasons:
+          type: array
+          description: Why the tier is lower than the plan's (docs/07 §1.4). An operator closes each one after looking into it. Not shown to the merchant's phones.
+          items:
+            type: string
+            enum: [dispute_ratio, fraud_spike, ticket_shift, journal_fork, kyb_change]
         status:
           type: string
           enum: [kyb_in_review, action_required, active, restricted, closed]
@@ -4241,7 +4283,10 @@ components:
         tier:
           type: string
           enum: [A, B, C, D]
-          description: Risk tier; D is not eligible for instant settlement.
+          description: |
+            Risk tier. It decides the price of an advance, how much may be advanced and how much
+            is held in reserve; D is not eligible for instant settlement. Outside the sandbox a
+            new merchant starts at B or lower, and operators raise it once it has a history.
         instant:
           type: boolean
           description: Instant settlement requested.

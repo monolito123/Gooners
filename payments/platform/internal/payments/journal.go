@@ -199,6 +199,12 @@ func (s *Service) IngestJournal(ctx context.Context, tenantID, merchantID, devic
 				return err
 			}
 		}
+		if forked {
+			// A device with two histories: the merchant is advanced less until someone finds out
+			// why (docs/07 §1.4).
+			_, err := s.lowerTier(ctx, tx, tenantID, merchantID, LowerJournalFork, map[string]any{"device_id": deviceID})
+			return err
+		}
 		return nil
 	})
 	if err != nil {

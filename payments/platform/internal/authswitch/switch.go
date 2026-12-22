@@ -236,6 +236,10 @@ func (s *Switch) replay(rec *Record) (Result, error) {
 	}, nil
 }
 
+// ErrAlreadyReversed is a reversal of an authorization that was fully reversed, or whose full
+// reversal is on its way.
+var ErrAlreadyReversed = errors.New("authswitch: the authorization is already reversed")
+
 // Reverse voids an approved authorization before clearing. amount 0 reverses it fully;
 // a smaller amount is a partial reversal that leaves amount−reversed authorized.
 // If the host does not answer, the reversal is queued and the status is reversal_pending.
@@ -243,6 +247,9 @@ func (s *Switch) Reverse(ctx context.Context, authID string, amount int64, reaso
 	rec, err := s.store.Get(ctx, authID)
 	if err != nil {
 		return Result{}, err
+	}
+	if rec.Status == StatusReversed || rec.Status == StatusReversalPending {
+		return Result{}, ErrAlreadyReversed
 	}
 	if rec.Status != StatusApproved && rec.Status != StatusPartiallyRev {
 		return Result{}, fmt.Errorf("authswitch: cannot reverse an authorization in status %s", rec.Status)

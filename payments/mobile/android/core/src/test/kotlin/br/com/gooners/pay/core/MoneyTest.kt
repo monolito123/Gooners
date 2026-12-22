@@ -45,6 +45,10 @@ class MoneyTest {
         assertEquals("04/01/2027", w.day("2027-01-04", today))
         assertEquals("Compra na B3", w.entry("investment_buy"))
         assertEquals("something new", w.entry("something_new"))
+        assertEquals(null, w.saleNote(0, false))
+        assertEquals("Mais R$ 12,00 na reserva de garantia. Em Dinheiro você vê quando ela volta.", w.saleNote(1200, false)?.replace('\u00a0', ' '))
+        assertTrue(w.saleNote(1200, true)!!.contains("sem tarifa de antecipação"))
+        assertTrue(w.calm(422, "insufficient funds: available 0 plus the 5000 that can be advanced within the merchant's limit is less than 9000").contains("antecipado agora"))
         assertTrue(w.calm(422, "insufficient funds: the wallet holds less than 10").startsWith("Saldo insuficiente."))
         assertTrue(w.calm(0, null).contains("Nada foi enviado"))
     }

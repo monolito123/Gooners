@@ -534,6 +534,17 @@ if (existsSync(consoleFormat)) {
     99999999: 'R$ 1 mi', 125000000: 'R$ 1,3 mi', 1500000000: 'R$ 15 mi' };
   check(Object.entries(compact).every(([k, v]) => f.compact(Number(k)) === v), 'compact axis labels match the app cores');
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  // What a merchant reads for each ledger entry: one table in the console and one in each core.
+  const words = (file, block, pair) => {
+    const table = readFileSync(join(root, ...file.split('/')), 'utf8').match(block)?.[1] ?? '';
+    return Object.fromEntries([...table.matchAll(pair)].map((m) => [m[1], m[2]]).sort(([a], [b]) => (a < b ? -1 : 1)));
+  };
+  const web = words('platform/internal/console/static/app.js', /const ENTRY = \{([\s\S]*?)\n\};/, /(\w+): '([^']*)'/g);
+  const kt = words('mobile/android/core/src/main/kotlin/br/com/gooners/pay/core/wording/Wording.kt', /val entries = mapOf\(([\s\S]*?)\n {4}\)/, /"(\w+)" to "([^"]*)"/g);
+  const swift = words('mobile/ios/Sources/GoonersPayKit/Wording.swift', /let entries: \[String: String\] = \[([\s\S]*?)\n {4}\]/, /"(\w+)": "([^"]*)"/g);
+  check(Object.keys(web).length >= 30 && same(web, kt) && same(web, swift),
+    `the console and both apps use the same words for ${Object.keys(web).length} kinds of ledger entry` +
+    (same(web, kt) && same(web, swift) ? '' : `; console and Android differ: ${!same(web, kt)}, console and iOS: ${!same(web, swift)}`));
   check(same(f.ticks(0), [0, 10000]) && same(f.ticks(50), [0, 100]) && same(f.ticks(12000), [0, 5000, 10000, 15000]) && same(f.ticks(1000000), [0, 500000, 1000000])
     && same(f.ticks(1200000), [0, 500000, 1000000, 1500000]) && same(f.axis(24), [0, 6, 12, 18, 23]) && same(f.axis(7), [0, 1, 2, 3, 4, 5, 6]) && same(f.axis(30), [0, 6, 12, 18, 24, 29]),
   'axis ticks and labels match the app cores');

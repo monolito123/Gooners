@@ -456,10 +456,10 @@ func (s *Service) capture(ctx context.Context, tenantID string, pi *Intent, m *M
 		return nil, err
 	}
 	dates := pricing.SettlementDates(s.cfg.Now(), funding, pi.installments)
-	instant, feeTotal := false, int64(0)
+	var own settledShare
 	if kept > 0 {
 		var err error
-		if instant, feeTotal, err = s.settleShare(ctx, tenantID, pi, m, kept, brand, funding, dates, hold, ""); err != nil {
+		if own, err = s.settleShare(ctx, tenantID, pi, m, kept, brand, funding, dates, hold, ""); err != nil {
 			return nil, err
 		}
 	}
@@ -469,17 +469,18 @@ func (s *Service) capture(ctx context.Context, tenantID string, pi *Intent, m *M
 		if err != nil {
 			return nil, err
 		}
-		inst, fee, err := s.settleShare(ctx, tenantID, pi, r, o.amount, brand, funding, dates, hold, ":"+r.ID)
+		sh, err := s.settleShare(ctx, tenantID, pi, r, o.amount, brand, funding, dates, hold, ":"+r.ID)
 		if err != nil {
 			return nil, err
 		}
-		splitOut = append(splitOut, map[string]any{"account_id": r.AccountID, "amount": o.amount, "mode": settlementModeName(inst), "advance_fee": fee})
+		splitOut = append(splitOut, sh.show(map[string]any{"account_id": r.AccountID, "amount": o.amount, "mode": settlementModeName(sh.instant), "advance_fee": sh.fee}))
 	}
 	if _, err := s.pool.Exec(ctx, `UPDATE payment_intents SET status = $3, amount_captured = amount, fee = $4, settlement_mode = $5, captured_at = $6, updated_at = now()
-		WHERE tenant_id = $1 AND id = $2`, tenantID, pi.ID, StatusCaptured, mdr, settlementMode(instant, len(dates)), s.cfg.Now()); err != nil {
+		WHERE tenant_id = $1 AND id = $2`, tenantID, pi.ID, StatusCaptured, mdr, settlementMode(own.instant, len(dates)), s.cfg.Now()); err != nil {
 		return nil, err
 	}
-	out := map[string]any{"mode": settlementModeName(instant), "merchant_discount": mdr, "advance_fee": feeTotal, "net_available": kept - feeTotal, "settles_on": dates[len(dates)-1].Format("2006-01-02")}
+	out := own.show(map[string]any{"mode": settlementModeName(own.instant), "merchant_discount": mdr, "advance_fee": own.fee, "net_available": kept - own.fee - own.reserve,
+		"settles_on": dates[len(dates)-1].Format("2006-01-02")})
 	if len(splitOut) > 0 {
 		out["splits"] = splitOut
 	}
@@ -496,70 +497,104 @@ func settlementModeName(instant bool) string {
 	return "standard"
 }
 
-// settleShare books one merchant's part of a captured sale: its receivables by settlement date
-// and, when its own plan settles instantly, their advance (registered first, docs/07 §1.6). A
-// held sale's receivables wait for its risk review (docs/07 §3.6). suffix tells the merchant
-// of record's keys ("") from a split recipient's.
-func (s *Service) settleShare(ctx context.Context, tenantID string, pi *Intent, m *Merchant, payable int64, brand, funding string, dates []time.Time, hold bool, suffix string) (bool, int64, error) {
-	parts := pricing.Split(payable, len(dates))
-	annual, eligible := s.cfg.Costs.AnnualRate(m.Plan.Tier)
-	instant := m.Plan.Instant && eligible && !hold
-	arr := arrangement(brand, funding)
-	type rec struct {
-		id   int64
-		i    int
-		date time.Time
+// settledShare is how one merchant's part of a sale settled.
+type settledShare struct {
+	instant      bool
+	fee, reserve int64
+	limited      bool // it would have settled instantly, but the merchant's exposure limit is full
+}
+
+// show adds to a settlement what the merchant needs to know beyond the usual.
+func (sh settledShare) show(out map[string]any) map[string]any {
+	if sh.reserve > 0 {
+		out["reserve"] = sh.reserve
 	}
-	var recs []rec
-	for i, d := range dates {
-		if parts[i] == 0 {
-			continue // a share too small for every installment to carry a centavo
+	if sh.limited {
+		out["limited"] = true
+	}
+	return out
+}
+
+// settleShare books one merchant's part of a captured sale: its receivables by settlement date
+// and, when its own plan settles instantly and its exposure limit has room, their advance
+// (registered first, docs/07 §1.6). A held sale's receivables wait for its risk review
+// (docs/07 §3.6). suffix tells the merchant of record's effect ("") from a split recipient's.
+func (s *Service) settleShare(ctx context.Context, tenantID string, pi *Intent, m *Merchant, payable int64, brand, funding string, dates []time.Time, hold bool, suffix string) (settledShare, error) {
+	parts := pricing.Split(payable, len(dates))
+	annual, eligible := s.cfg.Costs.AnnualRate(m.RiskTier)
+	out := settledShare{instant: m.Plan.Instant && eligible && !hold}
+	arr := arrangement(brand, funding)
+	var volume int64
+	if out.instant {
+		// Read before this sale's receivables exist: a sale does not raise its own limit.
+		var err error
+		if volume, err = s.volume(ctx, tenantID, m.ID); err != nil {
+			return out, err
 		}
-		var id int64
-		if err := s.pool.QueryRow(ctx, `INSERT INTO receivables (tenant_id, merchant_id, payment_intent_id, brand, arrangement, settles_on, amount, status, held)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', $8) RETURNING id`, tenantID, m.ID, pi.ID, brand, arr, d, parts[i], hold).Scan(&id); err != nil {
-			return false, 0, err
-		}
-		recs = append(recs, rec{id, i, d})
+	}
+	var as []advance
+	book := func(instant bool) error {
+		return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+			as = nil
+			for i, d := range dates {
+				if parts[i] == 0 {
+					continue // a share too small for every installment to carry a centavo
+				}
+				a := advance{amount: parts[i]}
+				if err := tx.QueryRow(ctx, `INSERT INTO receivables (tenant_id, merchant_id, payment_intent_id, brand, arrangement, settles_on, amount, status, held)
+					VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', $8) RETURNING id`, tenantID, m.ID, pi.ID, brand, arr, d, a.amount, hold).Scan(&a.id); err != nil {
+					return err
+				}
+				if instant {
+					a.fee = pricing.AdvanceFee(a.amount, annual, pricing.BusinessDaysBetween(s.cfg.Now(), d))
+					a.reserve = s.cfg.Limits.Reserve(m.RiskTier, a.amount, a.fee)
+				}
+				as = append(as, a)
+			}
+			if !instant {
+				return nil
+			}
+			return s.claimAdvances(ctx, tx, tenantID, m.ID, volume, as)
+		})
+	}
+	err := book(out.instant)
+	if errors.Is(err, errOverLimit) {
+		out.instant, out.limited = false, true
+		mAdvanceLimited.Inc("sale")
+		err = book(false)
+	}
+	if err != nil {
+		return out, err
 	}
 	// Instant settlement advances the receivables: their assignment to the platform is
 	// registered first. Without it the share settles on schedule.
-	if instant && s.registrar != nil {
+	if out.instant && s.registrar != nil {
 		// The card authorization is waiting: a slow registrar costs the merchant the instant
 		// release, never the sale.
 		rctx, cancel := context.WithTimeout(ctx, registrarBudget)
-		recIDs := make([]int64, len(recs))
-		for k, r := range recs {
-			recIDs[k] = r.id
-		}
-		lines, err := s.receivableLines(rctx, tenantID, recIDs)
+		lines, err := s.receivableLines(rctx, tenantID, advanceIDs(as))
 		if err == nil {
 			err = s.commitAdvance(rctx, tenantID, m.ID, "capture:"+pi.ID+suffix, "instant_release", pi.ID, lines)
 		}
 		cancel()
 		if err != nil {
 			s.log.Warn("instant settlement not registered; the share settles on schedule", "payment_intent", pi.ID, "merchant", m.ID, "err", err)
-			instant = false
+			out.instant = false
+			if err := s.dropClaims(ctx, advanceIDs(as)); err != nil {
+				return out, err
+			}
 		}
 	}
-	var feeTotal int64
-	if instant {
-		for _, r := range recs {
-			fee := pricing.AdvanceFee(parts[r.i], annual, pricing.BusinessDaysBetween(s.cfg.Now(), r.date))
-			key := fmt.Sprintf("release:%s:%d", pi.ID, r.i)
-			if suffix != "" {
-				key = fmt.Sprintf("release:%s%s:%d", pi.ID, suffix, r.i)
+	if out.instant {
+		for _, a := range as {
+			if err := s.payAdvance(ctx, tenantID, m.ID, pi.ID, a); err != nil {
+				return out, err
 			}
-			if err := s.post(ctx, tenantID, key, "instant_release", pi.ID, releaseInstant(m.ID, parts[r.i], fee)); err != nil {
-				return false, 0, err
-			}
-			if _, err := s.pool.Exec(ctx, `UPDATE receivables SET status = 'advanced', advance_fee = $2 WHERE id = $1`, r.id, fee); err != nil {
-				return false, 0, err
-			}
-			feeTotal += fee
+			out.fee += a.fee
+			out.reserve += a.reserve
 		}
 	}
-	return instant, feeTotal, nil
+	return out, nil
 }
 
 func (s *Service) issueReceipt(ctx context.Context, tenantID string, pi *Intent, m *Merchant, method, auth map[string]any, journal string) map[string]any {
@@ -851,10 +886,12 @@ func (s *Service) Cancel(ctx context.Context, tenantID, id string) (*Intent, err
 	if err := s.reverseCaptureJournals(ctx, tenantID, pi, m); err != nil {
 		return nil, err
 	}
-	if _, err := s.sw.Reverse(ctx, pi.authID, 0, "requested_by_merchant"); err != nil {
+	// From here on the cancellation is completed even if this process stops: the sale's claims
+	// last until finishCancel, and FinishClaims comes back here with those that lapse.
+	if _, err := s.sw.Reverse(ctx, pi.authID, 0, "requested_by_merchant"); err != nil && !errors.Is(err, authswitch.ErrAlreadyReversed) {
 		return nil, err // reversal_pending is not an error: store-and-forward delivers it
 	}
-	if _, err := s.pool.Exec(ctx, `UPDATE payment_intents SET status = $3, updated_at = now() WHERE tenant_id = $1 AND id = $2`, tenantID, id, StatusCanceled); err != nil {
+	if err := s.finishCancel(ctx, tenantID, id); err != nil {
 		return nil, err
 	}
 	s.notify(ctx, tenantID, "payment_intent.canceled", map[string]any{"id": id})
@@ -862,48 +899,34 @@ func (s *Service) Cancel(ctx context.Context, tenantID, id string) (*Intent, err
 }
 
 func (s *Service) reverseCaptureJournals(ctx context.Context, tenantID string, pi *Intent, m *Merchant) error {
-	rows, err := s.pool.Query(ctx, `SELECT id, merchant_id, amount, status, advance_fee FROM receivables WHERE tenant_id = $1 AND payment_intent_id = $2 ORDER BY id`, tenantID, pi.ID)
-	if err != nil {
-		return err
-	}
-	type rcv struct {
-		id          int64
-		merchant    string
-		amount, fee int64
-		status      string
-	}
-	var rs []rcv
-	for rows.Next() {
-		var r rcv
-		if err := rows.Scan(&r.id, &r.merchant, &r.amount, &r.status, &r.fee); err != nil {
-			rows.Close()
-			return err
-		}
-		rs = append(rs, r)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	var ps []ledger.Posting
-	for _, r := range rs {
-		switch r.status {
-		case "advanced":
-			ps = append(ps, ledger.Reverse(releaseInstant(r.merchant, r.amount, r.fee))...)
-		case "released":
-			ps = append(ps, ledger.Reverse(releaseScheduled(r.merchant, r.amount))...)
-		}
-	}
 	mdr := pricing.MDR(m.Plan, pi.Amount, pi.funding, pi.installments)
 	others, _ := splitShares(m.ID, pi.splits, pi.Amount, mdr)
-	capture := ledger.CardCapture(pi.brand, m.ID, ledger.CardCaptureAmounts{
-		Gross: pi.Amount, MDR: mdr, Interchange: s.cfg.Costs.Interchange(pi.Amount, pi.funding), SchemeFees: s.cfg.Costs.SchemeFees(pi.Amount)})
-	ps = append(ps, ledger.Reverse(append(capture, splitPostings(ledger.MerchantPayable, m.ID, others)...))...)
-	if err := s.post(ctx, tenantID, "cancel:"+pi.ID, "card_capture_reversal", pi.ID, ps); err != nil {
+	var posted bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM journals WHERE tenant_id = $1 AND idempotency_key = $2)`, tenantID, cancelKey(pi.ID)).Scan(&posted); err != nil {
 		return err
 	}
-	if _, err = s.pool.Exec(ctx, `UPDATE receivables SET status = 'reversed' WHERE tenant_id = $1 AND payment_intent_id = $2`, tenantID, pi.ID); err != nil {
-		return err
+	if posted { // an earlier attempt stopped after its journal, or is still at work
+		if err := s.resumeCancel(ctx, tenantID, pi.ID); err != nil {
+			return err
+		}
+	} else {
+		released, err := s.claimCancel(ctx, tenantID, pi.ID)
+		if err != nil {
+			return err
+		}
+		capture := ledger.CardCapture(pi.brand, m.ID, ledger.CardCaptureAmounts{
+			Gross: pi.Amount, MDR: mdr, Interchange: s.cfg.Costs.Interchange(pi.Amount, pi.funding), SchemeFees: s.cfg.Costs.SchemeFees(pi.Amount)})
+		ps := append(released, ledger.Reverse(append(capture, splitPostings(ledger.MerchantPayable, m.ID, others)...))...)
+		if err := s.post(ctx, tenantID, cancelKey(pi.ID), "card_capture_reversal", pi.ID, ps); err != nil {
+			if errors.Is(err, ErrFunds) {
+				// Refused for certain: the receivables go on as they were. After any other
+				// error the journal may have been posted, so FinishClaims finds out.
+				if err := s.dropCancel(ctx, tenantID, pi.ID); err != nil {
+					s.log.Error("give a sale's receivables back", "payment_intent", pi.ID, "err", err) // their claims lapse
+				}
+			}
+			return err
+		}
 	}
 	if s.registrar != nil {
 		// The platform no longer finances the reversed sale: free its assignment at the

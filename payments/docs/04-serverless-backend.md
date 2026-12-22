@@ -335,7 +335,8 @@ The worked example is a R$ 129,90 Visa credit tap. The merchant's MDR is 3.19% (
 | Journal type | Debit | Credit | Example (centavos) |
 |--------------|-------|--------|--------------------|
 | `card_capture` | `scheme_receivable.visa` 12766 · `expense.interchange` 208 · `expense.scheme_fees` 16 | `merchant_payable.m` 12576 · `revenue.mdr` 414 | Σ 12990 = Σ 12990 |
-| `instant_release` (advance) | `merchant_payable.m` 12576 | `merchant_wallet.m` 12415 · `revenue.advance_fees` 161 | Σ 12576 |
+| `instant_release` (advance) | `merchant_payable.m` 12576 | `merchant_wallet.m` 12415 · `revenue.advance_fees` 161 | Σ 12576. For a tier with a rolling reserve, the held part goes to `merchant_reserve.m` in the same journal |
+| `scheduled_release` (on its date) | `merchant_payable.m` | `merchant_wallet.m` | A sale that was not advanced |
 | `safeguard_topup` (treasury) | `safeguarding_reserve` 12415 | `settlement_bank` 12415 | Backs the new e-money at once |
 | `pix_prefund` (treasury, intraday) | `pix_settlement` 50000 | `settlement_bank` 50000 | Own funds pre-position the Pix account; client money is never used to pre-fund |
 | `payout_send` (Pix) | `merchant_wallet.m` 12415 | `pix_in_transit` 12415 | Still a client liability until SPI confirms |
@@ -349,7 +350,8 @@ The worked example is a R$ 129,90 Visa credit tap. The merchant's MDR is 3.19% (
 | `shortfall_write_off` | `expense.fraud_loss` | `merchant_recoverable.m` | Operator decision, audited |
 | `pix_med_return` | `merchant_wallet.m` (or `merchant_recoverable.m`) | `safeguarding_reserve` (or `settlement_bank` for the shortfall) | A Pix the payer's PSP returned under the MED |
 | `scheme_settlement` (report) | `settlement_bank` · `scheme_payable` (refunds, chargebacks) · true-ups | `scheme_receivable` (sales, reversals) · true-ups | One journal per settlement report; unmatched cash goes to `recon_suspense` ([runbook §2.1](../integration/operations-runbook.md#21-settlement-report)) |
-| `reserve_hold` / `reserve_release` | `merchant_wallet.m` / `merchant_reserve.m` | `merchant_reserve.m` / `merchant_wallet.m` | Risk-driven |
+| `reserve_release` | `merchant_reserve.m` | `merchant_wallet.m` | 90 days after the advance ([07 §1.4](07-enhancements.md#14-eligibility-limits-and-reserves)) |
+| `reserve_use` | `merchant_reserve.m` | `merchant_recoverable.m` | Pays what the merchant owes when its wallet cannot; also releases its safeguarding |
 | `interchange_true_up` | `expense.interchange` or `scheme_receivable` | the other | Estimated interchange at capture vs actual at settlement |
 
 Each journal balances on its own. `npm run check` posts this whole sequence into PostgreSQL, checks L5 after every journal, and verifies L1–L4 at the end. (Writing that check caught an early draft of this table that paid Pix out of an unfunded settlement account. The `pix_prefund` row fixes it.)

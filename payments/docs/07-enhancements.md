@@ -73,10 +73,19 @@ The merchant sees the result in reais before confirming. A merchant who does not
 | Input | Effect |
 |-------|--------|
 | Risk tier (chargeback and fraud history, tenure, MCC, KYB strength, volume stability, device integrity) | Spread *sₜ*, exposure limit, reserve percentage |
-| **Exposure limit** = advanced but not yet settled, per merchant | Tier A: up to 30 days of average volume. Tier C: 3 days |
-| Rolling reserve | 0% (A) to 10% (C) of advanced amounts, held 90 days in `merchant_reserve` |
-| Automatic downgrade | VAMP ratio above 60% of the threshold, a fraud spike, a journal fork ([03 §7.1](03-nostr-layer.md#71-hash-chained-journal)), KYB changes, a sudden ticket-size shift |
+| **Exposure limit** = advanced but not yet settled, per merchant | Tier A: up to 30 days of average volume. Tier B: 15 days. Tier C: 3 days. Tier D: nothing |
+| Rolling reserve | 0% (A and B) to 10% (C) of advanced amounts, held 90 days in `merchant_reserve` |
+| Automatic downgrade | Dispute ratio above 60% of a scheme programme's threshold, a fraud spike, a journal fork ([03 §7.1](03-nostr-layer.md#71-hash-chained-journal)), KYB changes, a sudden ticket-size shift |
 | "Hold settlement" decision from the fraud shield (§3.6) | That sale is approved but settles on its normal date. No advance |
+
+**How the platform applies this** (`internal/pricing/limits.go`, `internal/payments/advances.go`, `monitoring.go`):
+
+- **Tiers.** A merchant's plan has a tier. Each open downgrade reason lowers it one level until an operator closes the reason ([runbook §4.14](../integration/operations-runbook.md#414-a-merchant-advanced-less)). Outside the sandbox a new merchant starts at B or lower: a partner cannot grant itself tier A.
+- **Limit.** The average volume is the merchant's card sales of the last 30 days, divided by 30. A merchant with little history has a starting limit instead: R$ 50.000 (A), R$ 20.000 (B) or R$ 2.000 (C). A sale that does not fit settles on its normal date (`limited` in the response), and a payout advances only what fits. Concurrent sales and payouts share one limit: a receivable is claimed, under the merchant's row lock, before its money moves.
+- **Reserve.** The held part is posted in the advance's own journal, so it is never available in between. If a chargeback or a MED return leaves the merchant owing money its wallet cannot cover, the reserve pays, the oldest part first. The rest returns to the wallet 90 days after its advance. It counts as client money for safeguarding (L5).
+- **Downgrade reasons.** `dispute_ratio` ([01 §7.3](01-acquiring-engine.md#73-monitoring-programmes)); `fraud_spike` (at least 3 confirmed frauds in 7 days, and 3 times the weekly average of the 4 weeks before); `ticket_shift` (the week's median sale is at least 4 times the previous month's and at least R$ 100,00, over 10 and 20 sales); `journal_fork`; `kyb_change` (the CNPJ registration is read again every 30 days, and its situation, name, activity or partners changed).
+
+The tier B values, the starting limits and the thresholds of the last three reasons are this reference's choices, not a rule from outside. Set `ADVANCE_LIMITS` and `RESERVE_DAYS` to your own risk appetite before going live.
 
 ### 1.5 Funding optimizer
 

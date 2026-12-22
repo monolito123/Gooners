@@ -169,6 +169,10 @@ data class SettlementView(
     @SerialName("settles_on") val settlesOn: String = "",
     /** The sale waits for a risk review before it settles (docs/07 §3.6). */
     val held: Boolean = false,
+    /** What the platform keeps in the rolling reserve out of this advance (docs/07 §1.4). */
+    val reserve: Long = 0,
+    /** The advance limit is in use: the sale settles on its date instead of now. */
+    val limited: Boolean = false,
 )
 
 /** A CSR for the terminal's key and, from Android, the key's attestation chain (base64 DER, leaf first). */
@@ -219,6 +223,8 @@ data class Balance(
     /** Receivables a fraud shield review holds; not in [pending] (docs/07 §3.6). */
     val held: Long = 0,
     @SerialName("pending_by_date") val pendingByDate: List<PendingDay> = emptyList(),
+    /** When [reserved] comes back to [available] (docs/07 §1.4). */
+    @SerialName("reserved_by_date") val reservedByDate: List<PendingDay> = emptyList(),
 )
 
 @Serializable
@@ -252,6 +258,15 @@ data class Quote(
     @SerialName("fee_total") val feeTotal: Long,
     @SerialName("net_to_destination") val netToDestination: Long,
     @SerialName("expires_at") val expiresAt: String,
+    val funding: QuoteFunding = QuoteFunding(),
+)
+
+/** Where a payout's money comes from; [reserved] stays in the rolling reserve (docs/07 §1.4). */
+@Serializable
+data class QuoteFunding(
+    @SerialName("from_available") val fromAvailable: Long = 0,
+    val advanced: Long = 0,
+    val reserved: Long = 0,
 )
 
 @Serializable
