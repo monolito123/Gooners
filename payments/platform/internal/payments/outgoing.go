@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/monolito123/Gooners/payments/platform/internal/assets"
+	"github.com/monolito123/Gooners/payments/platform/internal/db"
 	"github.com/monolito123/Gooners/payments/platform/internal/exchange"
 	"github.com/monolito123/Gooners/payments/platform/internal/fx"
 	"github.com/monolito123/Gooners/payments/platform/internal/ids"
@@ -177,8 +178,8 @@ func (s *Service) askOutgoing(ctx context.Context, t *outgoing, again bool) (exc
 	var failed error
 	out, err := ask(ctx, exchange.Withdrawal{ClientID: t.id, Asset: t.asset, Network: t.to.Network, Address: t.to.Address, Memo: t.to.Memo, Units: t.units,
 		FeeUnits: t.fee, MostFee: mostFeeTimes * t.fee, AskedAt: t.askedAt, VenueID: t.ref, Used: func(ref string) bool {
-			var used bool
-			if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM asset_transfers WHERE venue = $1 AND venue_ref = $2 AND id <> $3)`, t.venue, ref, t.id).Scan(&used); err != nil {
+			var used bool // by a transfer of any partner: they share the platform's account
+			if err := s.pool.QueryRow(db.Everywhere(ctx), `SELECT EXISTS (SELECT 1 FROM asset_transfers WHERE venue = $1 AND venue_ref = $2 AND id <> $3)`, t.venue, ref, t.id).Scan(&used); err != nil {
 				failed = err
 			}
 			return used

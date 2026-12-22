@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/monolito123/Gooners/payments/platform/internal/assets"
+	"github.com/monolito123/Gooners/payments/platform/internal/db"
 	"github.com/monolito123/Gooners/payments/platform/internal/exchange"
 	"github.com/monolito123/Gooners/payments/platform/internal/ledger"
 	"github.com/monolito123/Gooners/payments/platform/internal/travelrule"
@@ -200,10 +201,11 @@ func (s *Service) ConfirmCrypto(ctx context.Context, tenantID, id, code, network
 	expires := s.cfg.Now().Add(cryptoChargeTTL)
 	for attempt := 0; ; attempt++ {
 		// The tail tells this payment's deposit apart from others to the same address: from open
-		// charges, and from those of the last day, whose coins may still arrive.
+		// charges, and from those of the last day, whose coins may still arrive. Every partner's
+		// charges share the venue's addresses.
 		u := units + uniqueTail(a)
 		var tag pgconn.CommandTag
-		tag, err = s.pool.Exec(ctx, `INSERT INTO crypto_charges (payment_intent_id, tenant_id, merchant_id, exchange, asset, network, address, memo, units, price, status, expires_at, payer, payer_sealed)
+		tag, err = s.pool.Exec(db.Everywhere(ctx), `INSERT INTO crypto_charges (payment_intent_id, tenant_id, merchant_id, exchange, asset, network, address, memo, units, price, status, expires_at, payer, payer_sealed)
 			SELECT $1, $2::uuid, $3, $4::text, $5::text, $6::text, $7::text, $8::text, $9::bigint, $10, 'pending', $11::timestamptz, $12::jsonb, NULLIF($13, '')
 			WHERE NOT EXISTS (SELECT 1 FROM crypto_charges WHERE exchange = $4 AND asset = $5 AND network = $6 AND address = $7 AND memo = $8 AND units = $9 AND expires_at > $11::timestamptz - interval '1 day')`,
 			id, tenantID, pi.MerchantID, venue.Name(), a.Code, network, address, memo, u, price, expires, payerJSON, payerSealed)

@@ -227,7 +227,7 @@ erDiagram
 
 Isolation rules:
 
-1. **Every row carries `tenant_id`**, every query is scoped by it, and the database enforces row-level security as a second line of defence behind service code.
+1. **Every row carries `tenant_id`**, every query is scoped by it, and the database enforces row-level security as a second line of defence behind service code. A partner's request runs under a database role that sees only that partner's rows, so a query that forgets its tenant finds nothing of anybody else's. The few questions that are about all partners (one card tried at many shops, one registrar unit per company) say so in the code.
 2. **Every tenant has its own key encryption key (KEK)** in the HSM. Off-boarding a tenant is crypto-shredding its KEK, after the legal retention period.
 3. **Per-tenant quotas** for request rate, concurrent authorizations and webhook throughput, enforced at the edge, so one partner's spike cannot starve another.
 4. **The platform is the regulated entity.** Partners never hold client funds. Their end customers' balances are sub-ledger accounts inside the platform's segregated e-money liability.

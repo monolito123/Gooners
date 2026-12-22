@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/monolito123/Gooners/payments/platform/internal/db"
 	"github.com/monolito123/Gooners/payments/platform/internal/pricing"
 	"github.com/monolito123/Gooners/payments/platform/internal/registrar"
 )
@@ -48,8 +49,10 @@ func (s *Service) unitTotals(ctx context.Context, keys []registrar.UnitKey) ([]r
 	return out, nil
 }
 
-// registerUnits brings the registrar's totals for keys up to date.
+// registerUnits brings the registrar's totals for keys up to date. A unit is one for the company,
+// whichever partners it sells through.
 func (s *Service) registerUnits(ctx context.Context, tenantID, merchantID string, keys []registrar.UnitKey) error {
+	ctx = db.Everywhere(ctx)
 	units, err := s.unitTotals(ctx, keys)
 	if err != nil {
 		return err

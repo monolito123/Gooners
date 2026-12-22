@@ -19,13 +19,15 @@ import (
 //go:embed migrations/*.sql
 var migrations embed.FS
 
-// Open connects to url and checks the connection.
+// Open connects to url and checks the connection. The pool's statements run for whoever their
+// context names (WithTenant), so a proxy in between must keep a connection for one client.
 func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(url)
 	if err != nil {
 		return nil, fmt.Errorf("db: %w", err)
 	}
 	cfg.MaxConnLifetime = 30 * time.Minute
+	cfg.PrepareConn = forTenant
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("db: %w", err)

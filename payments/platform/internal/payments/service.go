@@ -487,20 +487,20 @@ func (s *Service) registerTerminal(ctx context.Context, tenantID, merchantID, ty
 	if req != nil && s.terminalCA == nil {
 		return nil, ErrNoTerminalCA
 	}
+	if certFingerprint != "" {
+		// A certificate belongs to one terminal, of whichever partner: one registered twice would
+		// authenticate as the terminal the lookup found, so another merchant's sales could land here.
+		var taken bool
+		if err := s.pool.QueryRow(db.Everywhere(ctx), `SELECT EXISTS (SELECT 1 FROM terminals WHERE cert_fingerprint = $1 OR prev_cert_fingerprint = $1)`, certFingerprint).
+			Scan(&taken); err != nil {
+			return nil, err
+		}
+		if taken {
+			return nil, fmt.Errorf("%w: that certificate is already registered to a terminal", ErrConflict)
+		}
+	}
 	var t *Terminal
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if certFingerprint != "" {
-			// A certificate belongs to one terminal: one registered twice would authenticate as
-			// whichever terminal the lookup found, so another merchant's sales could land here.
-			var taken bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM terminals WHERE cert_fingerprint = $1 OR prev_cert_fingerprint = $1)`, certFingerprint).
-				Scan(&taken); err != nil {
-				return err
-			}
-			if taken {
-				return fmt.Errorf("%w: that certificate is already registered to a terminal", ErrConflict)
-			}
-		}
 		for i := 0; ; i++ {
 			u := ids.ULID()
 			id := "T" + u[len(u)-7:]

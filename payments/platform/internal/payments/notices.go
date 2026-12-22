@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/monolito123/Gooners/payments/platform/internal/assets"
+	"github.com/monolito123/Gooners/payments/platform/internal/db"
 	"github.com/monolito123/Gooners/payments/platform/internal/ids"
 	"github.com/monolito123/Gooners/payments/platform/internal/webhooks"
 	"github.com/monolito123/Gooners/payments/platform/pkg/nostr"
@@ -150,14 +151,16 @@ func (s *Service) SetNotices(ctx context.Context, tenantID, merchantID string, i
 		if err := audit(ctx, tx, tenantID, actor, "merchant.nostr_notices", merchantID, detail); err != nil {
 			return err
 		}
-		profile, err := s.keepProfile(ctx, tx)
-		if err != nil {
-			return err
-		}
-		if len(relays) > 0 { // the merchant's app looks there for who is writing
-			if _, err := tx.Exec(ctx, `INSERT INTO nostr_deliveries (event_id, role, recipient, relays) VALUES ($1, $2, '', $3) ON CONFLICT DO NOTHING`, profile, forEverybody, relays); err != nil {
+		if err := db.As(ctx, tx, func() error { // the profile is the platform's, and goes to the relays of every partner's merchants
+			profile, err := s.keepProfile(ctx, tx)
+			if err != nil || len(relays) == 0 {
 				return err
 			}
+			// The merchant's app looks there for who is writing.
+			_, err = tx.Exec(ctx, `INSERT INTO nostr_deliveries (event_id, role, recipient, relays) VALUES ($1, $2, '', $3) ON CONFLICT DO NOTHING`, profile, forEverybody, relays)
+			return err
+		}); err != nil {
+			return err
 		}
 		about := []string{}
 		for _, t := range noticeTypes {

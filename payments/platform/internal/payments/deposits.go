@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/monolito123/Gooners/payments/platform/internal/assets"
+	"github.com/monolito123/Gooners/payments/platform/internal/db"
 	"github.com/monolito123/Gooners/payments/platform/internal/exchange"
 	"github.com/monolito123/Gooners/payments/platform/internal/ids"
 	"github.com/monolito123/Gooners/payments/platform/internal/ledger"
@@ -392,8 +393,10 @@ func (s *Service) raiseDeposit(ctx context.Context, tx pgx.Tx, venue string, r *
 		return err
 	}
 	day := s.cfg.Now().In(brt)
-	return saveRun(ctx, tx, PlatformTenant, &ReconRun{ID: ids.New("rr"), Kind: "custody", Source: "deposit:" + venue + "/" + r.ID, Date: day.Format("2006-01-02"),
-		Summary: map[string]any{"deposit": venue + "/" + r.ID}, Exceptions: []ReconItem{unapplied(venue, r.ID, r.Asset, r.intent, r.Units, false)}}, day)
+	return db.As(ctx, tx, func() error { // the exception is the platform's, also when a partner's officer released the deposit
+		return saveRun(ctx, tx, PlatformTenant, &ReconRun{ID: ids.New("rr"), Kind: "custody", Source: "deposit:" + venue + "/" + r.ID, Date: day.Format("2006-01-02"),
+			Summary: map[string]any{"deposit": venue + "/" + r.ID}, Exceptions: []ReconItem{unapplied(venue, r.ID, r.Asset, r.intent, r.Units, false)}}, day)
+	})
 }
 
 // markLate notes on a charge the deposit that came after its end. A quote that has run out and whose
@@ -805,7 +808,7 @@ func (s *Service) SimulateCryptoPayment(ctx context.Context, tenantID, id, from 
 		from = exchange.SandboxSenders[c.Network]
 	}
 	mem.SimulateDepositFrom(from, c.Asset, c.Network, c.Address, c.Memo, c.Units)
-	if _, err := s.PollCryptoDeposits(ctx); err != nil {
+	if _, err := s.PollCryptoDeposits(db.Everywhere(ctx)); err != nil { // as the job does, for everybody
 		return nil, err
 	}
 	return s.GetIntent(ctx, tenantID, id)

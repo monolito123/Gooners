@@ -9,7 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// PgStore persists authorizations and the reversal queue in PostgreSQL / CockroachDB.
+// PgStore persists authorizations and the reversal queue in PostgreSQL.
 type PgStore struct{ pool *pgxpool.Pool }
 
 // NewPgStore returns a store on a migrated database.

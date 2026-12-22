@@ -99,7 +99,7 @@ func (e *InsufficientFundsError) Error() string {
 	return fmt.Sprintf("ledger: insufficient funds on %s: balance %d, debit %d", e.Account, e.Balance, e.Needed)
 }
 
-// Ledger posts journals to PostgreSQL / CockroachDB.
+// Ledger posts journals to PostgreSQL.
 type Ledger struct {
 	pool *pgxpool.Pool
 	log  *slog.Logger

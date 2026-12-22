@@ -26,6 +26,7 @@ import (
 
 	"github.com/monolito123/Gooners/payments/platform/internal/attest"
 	"github.com/monolito123/Gooners/payments/platform/internal/console"
+	"github.com/monolito123/Gooners/payments/platform/internal/db"
 	"github.com/monolito123/Gooners/payments/platform/internal/ids"
 	"github.com/monolito123/Gooners/payments/platform/internal/metrics"
 	"github.com/monolito123/Gooners/payments/platform/internal/mobileauth"
@@ -558,7 +559,7 @@ func (s *Server) authenticate(scope string, sessionOK, stoppedOK bool, next http
 				return
 			}
 		}
-		next(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, p)))
+		next(w, r.WithContext(db.WithTenant(context.WithValue(r.Context(), ctxKey{}, p), p.tenantID)))
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// This request's own copy: the sandbox maps a terminal route to payments:write for a

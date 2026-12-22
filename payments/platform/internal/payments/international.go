@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/monolito123/Gooners/payments/platform/internal/assets"
+	"github.com/monolito123/Gooners/payments/platform/internal/db"
 	"github.com/monolito123/Gooners/payments/platform/internal/exchange"
 	"github.com/monolito123/Gooners/payments/platform/internal/fx"
 	"github.com/monolito123/Gooners/payments/platform/internal/ids"
@@ -336,7 +337,7 @@ func (s *Service) SimulateFXCredit(ctx context.Context, tenantID, merchantID, cu
 	}
 	since := time.Now().Add(-time.Second)
 	mem.SimulateCredit(a.Code, fx.Reference(merchantID), payer, units)
-	if _, err := s.PollFXCredits(ctx, since); err != nil {
+	if _, err := s.PollFXCredits(db.Everywhere(ctx), since); err != nil { // as the job does, for everybody
 		return nil, err
 	}
 	return s.InternationalAccounts(ctx, tenantID, merchantID)

@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/monolito123/Gooners/payments/platform/internal/db"
 	"github.com/monolito123/Gooners/payments/platform/internal/ids"
 	"github.com/monolito123/Gooners/payments/platform/internal/metrics"
 	"github.com/monolito123/Gooners/payments/platform/internal/risk"
@@ -76,7 +77,8 @@ func (s *Service) assessRisk(ctx context.Context, tenantID string, pi *Intent, m
 	var lastATC *int
 	var outcomes []string
 	var merchantCreated time.Time
-	err := s.pool.QueryRow(ctx, `SELECT
+	// A stolen card is tried at the shops of every partner.
+	err := s.pool.QueryRow(db.Everywhere(ctx), `SELECT
 		(SELECT count(*) FROM risk_assessments WHERE card_fingerprint = $1 AND created_at > $3::timestamptz - interval '10 minutes' AND payment_intent_id <> $6),
 		(SELECT count(DISTINCT merchant_id) FROM risk_assessments WHERE card_fingerprint = $1 AND created_at > $3::timestamptz - interval '1 hour' AND merchant_id <> $5),
 		(SELECT count(DISTINCT card_fingerprint) FROM risk_assessments WHERE terminal_id = $2 AND created_at > $3::timestamptz - interval '10 minutes' AND card_fingerprint <> $1),

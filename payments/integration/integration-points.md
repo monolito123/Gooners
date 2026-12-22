@@ -65,6 +65,12 @@ The sandbox runs every point on a simulator or a stand-in, which is why the whol
 
 **1. PostgreSQL 16.** Set `DATABASE_URL`. `serve` runs the migrations in `internal/db/migrations/` at start. Plan backups and point-in-time recovery, since the ledger is the system of record.
 
+Requests of partners run under a second database role, `goonerspay_partner`, for which row-level security hides everybody else's rows ([00 §6.2](../docs/00-executive-summary.md#62-tenancy-model)). Three things follow:
+
+- **The database user** owns the tables and is no superuser. The migrations create the role, which needs `CREATEROLE`. Where the user may not have that, or another database on the server has the role already, an administrator runs `CREATE ROLE goonerspay_partner NOLOGIN;` (if it is missing) and `GRANT goonerspay_partner TO <user>;` first. The migration's error says which.
+- **No transaction pooling.** Each connection remembers whom it works for, so a proxy such as PgBouncer must run in session mode. The platform has its own pool.
+- **Restoring to another server** needs the role before the dump: create it as above.
+
 **2. Public HTTPS endpoint.** Set `PUBLIC_API_URL` to the https base, because phones sign the exact URL in every NIP-98 login and DPoP proof. Terminate TLS in one of two ways:
 
 - In the platform: `HTTP_ADDR`, `HTTP_TLS_CERT`, `HTTP_TLS_KEY`.
