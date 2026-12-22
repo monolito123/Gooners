@@ -191,7 +191,7 @@ func (s *Service) QuotePayout(ctx context.Context, tenantID, accountID string, a
 	if dest.KeyType, dest.Key, err = normalizePixKey(dest.KeyType, dest.Key); err != nil {
 		return nil, err
 	}
-	if err := requireActive(m); err != nil {
+	if err := requireMoneyOut(m); err != nil {
 		return nil, err // restricted merchants' funds stay held
 	}
 	avail, err := s.ledger.Balance(ctx, tenantID, ledger.MerchantWallet(m.ID))
@@ -350,8 +350,8 @@ func (s *Service) ExecutePayout(ctx context.Context, tenantID, quoteID string) (
 	if err != nil {
 		return nil, err
 	}
-	if err := requireActive(m); err != nil {
-		return nil, err // restricted after the quote was issued
+	if err := requireMoneyOut(m); err != nil {
+		return nil, err // restricted or frozen after the quote was issued
 	}
 	var lines []advanceLine
 	_ = json.Unmarshal(detail, &lines)

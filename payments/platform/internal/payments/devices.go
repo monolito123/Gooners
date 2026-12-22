@@ -75,10 +75,15 @@ func (s *Service) attestor() (Attestor, error) {
 // RegisterDevice binds a device key to a merchant. The request carries the merchant root
 // key's kind 17710 device list, which must name the device and be newer than the list the
 // platform holds. Devices missing from the new list are revoked at once, with their
-// terminals and sessions. Each phone gets its own terminal ID. When setRoot is true and the
-// merchant has no root key yet (first enrollment from the owner's phone), the list's signer
-// becomes the root key.
-func (s *Service) RegisterDevice(ctx context.Context, tenantID, merchantID string, in DeviceInput, actor string, setRoot bool) (*Device, error) {
+// terminals and sessions. Each phone gets its own terminal ID.
+func (s *Service) RegisterDevice(ctx context.Context, tenantID, merchantID string, in DeviceInput, actor string) (*Device, error) {
+	return s.registerDevice(ctx, tenantID, merchantID, in, actor, nil)
+}
+
+// registerDevice also takes the enrollment code a phone registers itself with (nil without
+// one): the list's signer becomes the root key when the merchant has none yet, and when the
+// code belongs to an approved replacement of the one it had (rootkeys.go).
+func (s *Service) registerDevice(ctx context.Context, tenantID, merchantID string, in DeviceInput, actor string, code *enrollmentCode) (*Device, error) {
 	m, err := s.GetMerchant(ctx, tenantID, merchantID)
 	if err != nil {
 		return nil, err
@@ -87,11 +92,11 @@ func (s *Service) RegisterDevice(ctx context.Context, tenantID, merchantID strin
 		return nil, fmt.Errorf("%w: merchant %s is closed", ErrMerchantInactive, m.ID)
 	}
 	root := m.rootPubHex
-	if root == "" {
-		if !setRoot {
-			return nil, fmt.Errorf("%w: the merchant has no root key (root_npub); enroll the owner's phone first", ErrConflict)
-		}
+	switch {
+	case code != nil && (root == "" || code.rebind != ""):
 		root = in.AuthorizationEvent.PubKey
+	case root == "":
+		return nil, fmt.Errorf("%w: the merchant has no root key (root_npub); enroll the owner's phone first", ErrConflict)
 	}
 	now := s.cfg.Now()
 	listed, err := mobileauth.VerifyDeviceList(&in.AuthorizationEvent, root, m.ID, now)
@@ -136,8 +141,21 @@ func (s *Service) RegisterDevice(ctx context.Context, tenantID, merchantID strin
 	var deviceID string
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		var heldAt *int64
-		var heldID string
-		if err := tx.QueryRow(ctx, `SELECT device_list_at, COALESCE(device_list->>'id', '') FROM merchants WHERE id = $1 FOR UPDATE`, m.ID).Scan(&heldAt, &heldID); err != nil {
+		var heldID, heldRoot string
+		if err := tx.QueryRow(ctx, `SELECT device_list_at, COALESCE(device_list->>'id', ''), COALESCE(root_pubkey, '') FROM merchants WHERE id = $1 FOR UPDATE`, m.ID).Scan(&heldAt, &heldID, &heldRoot); err != nil {
+			return err
+		}
+		if code != nil && code.rebind != "" {
+			if err := s.completeRebind(ctx, tx, tenantID, m.ID, code.rebind, root, actor); err != nil {
+				return err
+			}
+			heldAt = nil // the new key's first list follows none of the old key's
+		} else if heldRoot != m.rootPubHex {
+			// Another phone brought the root key, or it was replaced, since the merchant was read.
+			return errRootChanged
+		} else if r, err := openRebind(ctx, tx, m.ID); err != nil {
+			return err
+		} else if err := r.blocksDevices(); err != nil {
 			return err
 		}
 		switch {
@@ -150,39 +168,9 @@ func (s *Service) RegisterDevice(ctx context.Context, tenantID, merchantID strin
 			return err
 		}
 		// Devices the root key dropped from the list lose access now (docs/03 §4.2 rule 2).
-		rows, err := tx.Query(ctx, `UPDATE devices SET status = 'revoked', revoked_at = now() WHERE merchant_id = $1 AND status = 'active' AND NOT (pubkey = ANY($2))
-			RETURNING id, COALESCE(terminal_id, '')`, m.ID, stillListed)
+		revoked, err := revokeDevices(ctx, tx, tenantID, m.ID, stillListed)
 		if err != nil {
 			return err
-		}
-		type gone struct{ id, terminal string }
-		var revoked []gone
-		for rows.Next() {
-			var g gone
-			if err := rows.Scan(&g.id, &g.terminal); err != nil {
-				rows.Close()
-				return err
-			}
-			revoked = append(revoked, g)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		for _, g := range revoked {
-			if _, err := tx.Exec(ctx, `UPDATE sessions SET revoked_at = now() WHERE device_id = $1 AND revoked_at IS NULL`, g.id); err != nil {
-				return err
-			}
-			if g.terminal != "" {
-				// Only an active terminal: one already revoked (lost, forked journal) or frozen
-				// by a risk review keeps its state, which re-adding the phone must not undo.
-				if _, err := tx.Exec(ctx, `UPDATE terminals SET status = 'revoked', revoked_at = now(), revoked_reason = 'device removed from the device list' WHERE id = $1 AND status = 'active'`, g.terminal); err != nil {
-					return err
-				}
-			}
-			if err := webhooks.Enqueue(ctx, tx, tenantID, "device.revoked", map[string]any{"id": g.id, "object": "device", "merchant_id": m.ID}); err != nil {
-				return err
-			}
 		}
 		err = tx.QueryRow(ctx, `INSERT INTO devices (id, tenant_id, merchant_id, pubkey, platform, label, model, integrity, attestation)
 			VALUES ($1, $2, $3, $4, $5, NULLIF($6, ''), NULLIF($7, ''), $8, $9)
@@ -218,11 +206,11 @@ func (s *Service) RegisterDevice(ctx context.Context, tenantID, merchantID strin
 				return err
 			}
 		} else if terminal != nil {
-			if _, err := tx.Exec(ctx, `UPDATE terminals SET status = 'active', revoked_at = NULL, revoked_reason = NULL WHERE id = $1 AND revoked_reason = 'device removed from the device list'`, *terminal); err != nil {
+			if _, err := tx.Exec(ctx, `UPDATE terminals SET status = 'active', revoked_at = NULL, revoked_reason = NULL WHERE id = $1 AND revoked_reason = $2`, *terminal, revokedWithDevice); err != nil {
 				return err
 			}
 		}
-		return audit(ctx, tx, tenantID, actor, "device.register", deviceID, map[string]any{"merchant_id": m.ID, "platform": tag.Platform, "revoked": len(revoked)})
+		return audit(ctx, tx, tenantID, actor, "device.register", deviceID, map[string]any{"merchant_id": m.ID, "platform": tag.Platform, "revoked": revoked})
 	})
 	if err != nil {
 		return nil, err
@@ -230,19 +218,69 @@ func (s *Service) RegisterDevice(ctx context.Context, tenantID, merchantID strin
 	return s.GetDevice(ctx, tenantID, deviceID)
 }
 
+// revokedWithDevice is why a terminal was revoked when only its phone was: adding the phone
+// again brings the terminal back.
+const revokedWithDevice = "device removed from the device list"
+
+// revokeDevices revokes a merchant's active devices whose keys keep does not name, with their
+// sessions and terminals, and returns how many.
+func revokeDevices(ctx context.Context, tx pgx.Tx, tenantID, merchantID string, keep []string) (int, error) {
+	if keep == nil {
+		keep = []string{} // NULL would keep every device
+	}
+	rows, err := tx.Query(ctx, `UPDATE devices SET status = 'revoked', revoked_at = now() WHERE merchant_id = $1 AND status = 'active' AND NOT (pubkey = ANY($2))
+		RETURNING id, COALESCE(terminal_id, '')`, merchantID, keep)
+	if err != nil {
+		return 0, err
+	}
+	type gone struct{ ID, Terminal string }
+	revoked, err := pgx.CollectRows(rows, pgx.RowToStructByPos[gone])
+	if err != nil {
+		return 0, err
+	}
+	for _, g := range revoked {
+		if _, err := tx.Exec(ctx, `UPDATE sessions SET revoked_at = now() WHERE device_id = $1 AND revoked_at IS NULL`, g.ID); err != nil {
+			return 0, err
+		}
+		if g.Terminal != "" {
+			// Only an active terminal: one already revoked (lost, forked journal) or frozen
+			// by a risk review keeps its state, which re-adding the phone must not undo.
+			if _, err := tx.Exec(ctx, `UPDATE terminals SET status = 'revoked', revoked_at = now(), revoked_reason = $2 WHERE id = $1 AND status = 'active'`, g.Terminal, revokedWithDevice); err != nil {
+				return 0, err
+			}
+		}
+		if err := webhooks.Enqueue(ctx, tx, tenantID, "device.revoked", map[string]any{"id": g.ID, "object": "device", "merchant_id": merchantID}); err != nil {
+			return 0, err
+		}
+	}
+	return len(revoked), nil
+}
+
+const deviceCols = `id, merchant_id, pubkey, platform, COALESCE(label, ''), COALESCE(model, ''), status, integrity, COALESCE(terminal_id, ''), created_at`
+
 // GetDevice loads a device.
 func (s *Service) GetDevice(ctx context.Context, tenantID, id string) (*Device, error) {
-	d := &Device{Object: "device"}
-	var pub string
-	var integrity []byte
-	var created time.Time
-	err := s.pool.QueryRow(ctx, `SELECT id, merchant_id, pubkey, platform, COALESCE(label, ''), COALESCE(model, ''), status, integrity, COALESCE(terminal_id, ''), created_at
-		FROM devices WHERE tenant_id = $1 AND id = $2`, tenantID, id).Scan(&d.ID, &d.MerchantID, &pub, &d.Platform, &d.Label, &d.Model, &d.Status, &integrity, &d.TerminalID, &created)
+	rows, err := s.pool.Query(ctx, `SELECT `+deviceCols+` FROM devices WHERE tenant_id = $1 AND id = $2`, tenantID, id)
+	if err != nil {
+		return nil, err
+	}
+	d, err := pgx.CollectExactlyOneRow(rows, scanDevice)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
+	}
+	return &d, nil
+}
+
+func scanDevice(row pgx.CollectableRow) (Device, error) {
+	d := Device{Object: "device"}
+	var pub string
+	var integrity []byte
+	var created time.Time
+	if err := row.Scan(&d.ID, &d.MerchantID, &pub, &d.Platform, &d.Label, &d.Model, &d.Status, &integrity, &d.TerminalID, &created); err != nil {
+		return d, err
 	}
 	var v struct {
 		Verdict      map[string]any `json:"verdict"`
@@ -267,8 +305,8 @@ type EnrollmentCode struct {
 // EnrollmentTTL is how long an enrollment code is valid.
 const EnrollmentTTL = 15 * time.Minute
 
-// CreateEnrollmentCode issues a single-use code (12 base-32 characters, 60 bits) for a
-// merchant. Only its hash is stored.
+// CreateEnrollmentCode issues a single-use code for a merchant's next phone. While the
+// merchant's root key is replaced, only the replacement's own code enrolls one.
 func (s *Service) CreateEnrollmentCode(ctx context.Context, tenantID, merchantID, actor string) (*EnrollmentCode, error) {
 	m, err := s.GetMerchant(ctx, tenantID, merchantID)
 	if err != nil {
@@ -277,6 +315,17 @@ func (s *Service) CreateEnrollmentCode(ctx context.Context, tenantID, merchantID
 	if m.Status == MerchantClosed {
 		return nil, fmt.Errorf("%w: merchant %s is closed", ErrMerchantInactive, m.ID)
 	}
+	if r, err := openRebind(ctx, s.pool, m.ID); err != nil {
+		return nil, err
+	} else if err := r.blocksDevices(); err != nil {
+		return nil, err
+	}
+	return s.newEnrollmentCode(ctx, tenantID, m.ID, "", actor)
+}
+
+// newEnrollmentCode makes a single-use code (12 base-32 characters, 60 bits), of which only
+// the hash is stored. A replacement's code voids the one before it.
+func (s *Service) newEnrollmentCode(ctx context.Context, tenantID, merchantID, rebind, actor string) (*EnrollmentCode, error) {
 	raw := make([]byte, 8)
 	if _, err := rand.Read(raw); err != nil {
 		return nil, err
@@ -284,21 +333,32 @@ func (s *Service) CreateEnrollmentCode(ctx context.Context, tenantID, merchantID
 	enc := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(raw)[:12]
 	code := enc[:4] + "-" + enc[4:8] + "-" + enc[8:]
 	exp := s.cfg.Now().Add(EnrollmentTTL)
-	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `INSERT INTO enrollment_codes (code_hash, tenant_id, merchant_id, expires_at, created_by) VALUES ($1, $2, $3, $4, $5)`,
-			hashCode(code), tenantID, m.ID, exp, actor); err != nil {
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		detail := map[string]any{"expires_at": exp.UTC().Format(time.RFC3339)}
+		if rebind != "" {
+			detail["rebind"] = rebind
+			if _, err := tx.Exec(ctx, `UPDATE enrollment_codes SET used_at = now() WHERE rebind_id = $1 AND used_at IS NULL`, rebind); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO enrollment_codes (code_hash, tenant_id, merchant_id, expires_at, created_by, rebind_id) VALUES ($1, $2, $3, $4, $5, NULLIF($6, ''))`,
+			hashCode(code), tenantID, merchantID, exp, actor, rebind); err != nil {
 			return err
 		}
-		return audit(ctx, tx, tenantID, actor, "enrollment_code.create", m.ID, map[string]any{"expires_at": exp.UTC().Format(time.RFC3339)})
+		return audit(ctx, tx, tenantID, actor, "enrollment_code.create", merchantID, detail)
 	})
 	if err != nil {
 		return nil, err
 	}
-	return &EnrollmentCode{Code: code, MerchantID: m.ID, ExpiresAt: exp.UTC().Format(time.RFC3339)}, nil
+	return &EnrollmentCode{Code: code, MerchantID: merchantID, ExpiresAt: exp.UTC().Format(time.RFC3339)}, nil
 }
 
+// readAloud undoes what people do to a code they read or hear. Base 32 has no 0, 1 or 8, so
+// one of them is always the letter it looks like.
+var readAloud = strings.NewReplacer("-", "", " ", "", "0", "O", "1", "I", "8", "B")
+
 func hashCode(code string) string {
-	norm := strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(code), "-", ""))
+	norm := readAloud.Replace(strings.ToUpper(code))
 	h := sha256.Sum256([]byte("enrollment:" + norm))
 	return hex.EncodeToString(h[:])
 }
@@ -309,31 +369,65 @@ type Enrollment struct {
 	TradeName  string `json:"trade_name"`
 	RootNpub   string `json:"root_npub,omitempty"` // empty: this phone creates the merchant's root key
 	ExpiresAt  string `json:"expires_at"`
+	// Devices are the merchant's phones now. An owner's new phone (with the root key they
+	// wrote down, or bringing the one that replaces it) signs a list that keeps some of them.
+	Devices []EnrolledDevice `json:"devices,omitempty"`
 }
 
-// LookupEnrollment resolves an unused, unexpired code.
-func (s *Service) LookupEnrollment(ctx context.Context, code string) (tenantID string, e *Enrollment, err error) {
-	var merchantID string
-	var exp time.Time
-	err = s.pool.QueryRow(ctx, `SELECT tenant_id::text, merchant_id, expires_at FROM enrollment_codes WHERE code_hash = $1 AND used_at IS NULL AND expires_at > $2`,
-		hashCode(code), s.cfg.Now()).Scan(&tenantID, &merchantID, &exp)
+// EnrolledDevice is a phone as a device list names it.
+type EnrolledDevice struct {
+	DeviceNpub string `json:"device_npub"`
+	Platform   string `json:"platform"`
+	Label      string `json:"label,omitempty"`
+}
+
+// enrollmentCode is an unused, unexpired code: whose it is, and the root key replacement it
+// completes, if any.
+type enrollmentCode struct {
+	tenant, merchant, rebind string
+	expires                  time.Time
+}
+
+func (s *Service) enrollmentCode(ctx context.Context, code string) (*enrollmentCode, error) {
+	c := &enrollmentCode{}
+	err := s.pool.QueryRow(ctx, `SELECT tenant_id::text, merchant_id, COALESCE(rebind_id, ''), expires_at FROM enrollment_codes WHERE code_hash = $1 AND used_at IS NULL AND expires_at > $2`,
+		hashCode(code), s.cfg.Now()).Scan(&c.tenant, &c.merchant, &c.rebind, &c.expires)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil, fmt.Errorf("%w: unknown, used or expired enrollment code", mobileauth.ErrUnauthorized)
+		return nil, fmt.Errorf("%w: unknown, used or expired enrollment code", mobileauth.ErrUnauthorized)
 	}
+	return c, err
+}
+
+// LookupEnrollment tells a phone what it needs to enroll with a code.
+func (s *Service) LookupEnrollment(ctx context.Context, code string) (*Enrollment, error) {
+	c, err := s.enrollmentCode(ctx, code)
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
-	m, err := s.GetMerchant(ctx, tenantID, merchantID)
+	m, err := s.GetMerchant(ctx, c.tenant, c.merchant)
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
-	return tenantID, &Enrollment{MerchantID: m.ID, TradeName: m.TradeName, RootNpub: m.RootNpub, ExpiresAt: exp.UTC().Format(time.RFC3339)}, nil
+	e := &Enrollment{MerchantID: m.ID, TradeName: m.TradeName, RootNpub: m.RootNpub, ExpiresAt: c.expires.UTC().Format(time.RFC3339)}
+	if c.rebind != "" {
+		e.RootNpub = "" // this phone brings the new one
+	}
+	rows, err := s.pool.Query(ctx, `SELECT `+deviceCols+` FROM devices WHERE merchant_id = $1 AND status = 'active' ORDER BY created_at`, m.ID)
+	if err != nil {
+		return nil, err
+	}
+	devices, err := pgx.CollectRows(rows, scanDevice)
+	for _, d := range devices {
+		e.Devices = append(e.Devices, EnrolledDevice{DeviceNpub: d.DeviceNpub, Platform: d.Platform, Label: d.Label})
+	}
+	return e, err
 }
 
 // Enroll registers the phone presenting an enrollment code and spends the code. On the
-// merchant's first enrollment the device list's signer becomes the merchant's root key.
+// merchant's first enrollment, and with the code of an approved root key replacement, the
+// device list's signer becomes the merchant's root key.
 func (s *Service) Enroll(ctx context.Context, code string, in DeviceInput) (*Device, error) {
-	tenantID, e, err := s.LookupEnrollment(ctx, code)
+	c, err := s.enrollmentCode(ctx, code)
 	if err != nil {
 		return nil, err
 	}
@@ -345,7 +439,7 @@ func (s *Service) Enroll(ctx context.Context, code string, in DeviceInput) (*Dev
 	if tag.RowsAffected() == 0 {
 		return nil, fmt.Errorf("%w: the enrollment code was just used", mobileauth.ErrUnauthorized)
 	}
-	d, err := s.RegisterDevice(ctx, tenantID, e.MerchantID, in, "enrollment:"+hashCode(code)[:12], true)
+	d, err := s.registerDevice(ctx, c.tenant, c.merchant, in, "enrollment:"+hashCode(code)[:12], c)
 	if err != nil {
 		// Give the code back when the request was wrong, so the owner can fix it and retry.
 		_, _ = s.pool.Exec(ctx, `UPDATE enrollment_codes SET used_at = NULL WHERE code_hash = $1`, hashCode(code))
@@ -358,14 +452,17 @@ func (s *Service) Enroll(ctx context.Context, code string, in DeviceInput) (*Dev
 
 // Session is the API view of a new session (docs/02 §3.2).
 type Session struct {
-	Token      string   `json:"session_token"`
-	TokenType  string   `json:"token_type"`
-	ExpiresIn  int      `json:"expires_in"`
-	MerchantID string   `json:"merchant_id"`
-	DeviceID   string   `json:"device_id"`
-	TerminalID string   `json:"terminal_id,omitempty"`
-	AccountID  string   `json:"account_id"`
-	Scopes     []string `json:"scopes"`
+	Token      string `json:"session_token"`
+	TokenType  string `json:"token_type"`
+	ExpiresIn  int    `json:"expires_in"`
+	MerchantID string `json:"merchant_id"`
+	DeviceID   string `json:"device_id"`
+	TerminalID string `json:"terminal_id,omitempty"`
+	AccountID  string `json:"account_id"`
+	// RootNpub is the merchant's root key now: a phone that outlived a change of it names
+	// the new one in its journal from here on.
+	RootNpub string   `json:"root_npub,omitempty"`
+	Scopes   []string `json:"scopes"`
 }
 
 // SessionScopes are what a merchant app may do.
@@ -393,12 +490,12 @@ func (s *Service) Login(ctx context.Context, ev *nostr.Event, deviceID string, j
 		}
 		return nil, fmt.Errorf("%w: this login event was already used", mobileauth.ErrUnauthorized)
 	}
-	var tenantID, merchantID, terminal, account, platform string
+	var tenantID, merchantID, terminal, account, platform, root string
 	var integrityJSON []byte
-	err := s.pool.QueryRow(ctx, `SELECT d.id, d.tenant_id::text, d.merchant_id, COALESCE(d.terminal_id, ''), m.account_id, d.platform, d.integrity
+	err := s.pool.QueryRow(ctx, `SELECT d.id, d.tenant_id::text, d.merchant_id, COALESCE(d.terminal_id, ''), m.account_id, d.platform, d.integrity, COALESCE(m.root_pubkey, '')
 		FROM devices d JOIN merchants m ON m.id = d.merchant_id
 		WHERE d.pubkey = $1 AND ($2 = '' OR d.id = $2) AND d.status = 'active' AND m.status <> 'closed' ORDER BY d.created_at DESC LIMIT 1`,
-		ev.PubKey, deviceID).Scan(&deviceID, &tenantID, &merchantID, &terminal, &account, &platform, &integrityJSON)
+		ev.PubKey, deviceID).Scan(&deviceID, &tenantID, &merchantID, &terminal, &account, &platform, &integrityJSON, &root)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("%w: the signing key is not an active device", mobileauth.ErrUnauthorized)
 	}
@@ -434,8 +531,12 @@ func (s *Service) Login(ctx context.Context, ev *nostr.Event, deviceID string, j
 		hashToken(token), ids.New("ses"), tenantID, merchantID, deviceID, jwk.Thumbprint(), SessionScopes, s.cfg.Now().Add(SessionTTL)); err != nil {
 		return nil, err
 	}
-	return &Session{Token: token, TokenType: "DPoP", ExpiresIn: int(SessionTTL.Seconds()), MerchantID: merchantID, DeviceID: deviceID,
-		TerminalID: terminal, AccountID: account, Scopes: SessionScopes}, nil
+	sess := &Session{Token: token, TokenType: "DPoP", ExpiresIn: int(SessionTTL.Seconds()), MerchantID: merchantID, DeviceID: deviceID,
+		TerminalID: terminal, AccountID: account, Scopes: SessionScopes}
+	if root != "" {
+		sess.RootNpub, _ = nostr.EncodeNpub(root)
+	}
+	return sess, nil
 }
 
 // SessionInfo is an authenticated session.

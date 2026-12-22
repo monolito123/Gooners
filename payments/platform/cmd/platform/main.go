@@ -17,6 +17,10 @@
 //	platform merchant-tier -tenant UUID -merchant ID -tier A|B|C|D -reason R -actor A
 //	platform downgrades -tenant UUID                             (the reasons lowering merchants' risk tiers)
 //	platform downgrade-clear -tenant UUID -merchant ID -cause C -reason R -actor A
+//	platform root-rebinds -tenant UUID [-merchant ID]            (root key replacements waiting, or one merchant's)
+//	platform root-rebind -tenant UUID -merchant ID -cause lost|compromised -reason R -actor A
+//	platform root-rebind-decide -tenant UUID -rebind ID -decision approve|reject -reason R -actor B
+//	platform root-rebind-code -tenant UUID -rebind ID -actor A   (the code for the phone that brings the new key)
 //	platform login                                               (operator SSO: the identity provider's device login)
 //	platform whoami                                              (the identity operator commands record)
 //	platform kyb -tenant UUID -merchant ID                       (a merchant's full KYB result)
@@ -99,7 +103,7 @@ var log = slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: sl
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: platform serve|migrate|apikey|integrations|login|whoami|verify-ledger|release-due|settle|close-day|merchant-status|merchant-risk|merchant-tier|downgrades|downgrade-clear|terminal-revoke|apikey-list|apikey-revoke|oauth-client|kyb|kyb-recheck|disputes-import|disputes-list|write-off|recon-card|recon-pix|recon-exceptions|recon-resolve|recon-allocate|recon-custody|decripto|decripto-filed|compliance-cases|compliance-decide|audit-verify")
+		fmt.Fprintln(os.Stderr, "usage: platform serve|migrate|apikey|integrations|login|whoami|verify-ledger|release-due|settle|close-day|merchant-status|merchant-risk|merchant-tier|downgrades|downgrade-clear|root-rebinds|root-rebind|root-rebind-decide|root-rebind-code|terminal-revoke|apikey-list|apikey-revoke|oauth-client|kyb|kyb-recheck|disputes-import|disputes-list|write-off|recon-card|recon-pix|recon-exceptions|recon-resolve|recon-allocate|recon-custody|decripto|decripto-filed|compliance-cases|compliance-decide|audit-verify")
 		os.Exit(2)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -554,7 +558,7 @@ func serve(ctx context.Context) error {
 		log.Info("transparency signer", "npub", npub, "remote", c.SignerURL != "")
 	}
 	svc := payments.New(payments.Config{Env: c.Env, AcquirerID: c.AcquirerID, PixKey: c.PixKey, RelayURL: firstOr(c.Relays, ""), MaxPaymentAmount: c.MaxPaymentAmount, TransparencyPadTo: c.TransparencyPadTo, PlatformDocument: c.PlatformDocument, RiskMode: c.RiskMode,
-		Limits: c.Advances.Limits, ReserveDays: c.Advances.ReserveDays, Programmes: c.Advances.Programmes,
+		Limits: c.Advances.Limits, ReserveDays: c.Advances.ReserveDays, Programmes: c.Advances.Programmes, RebindHold: c.RebindHold,
 		ReportingName: c.ReportingName, ReportingURL: c.ReportingURL, PlatformLEI: c.PlatformLEI, TravelRuleThreshold: c.TravelRuleThreshold, TravelRuleReview: c.TravelRuleReview, TravelRuleRetention: c.TravelRuleRetention,
 		CryptoFeeBps: c.CryptoFeeBps, CryptoSpreadBps: c.CryptoSpreadBps, FXFeeBps: c.FXFeeBps, FXSpreadBps: c.FXSpreadBps, IOFOutBps: c.IOFOutBps, IOFInBps: c.IOFInBps,
 		RequireKYB: deps.KYB != nil, KYBAutoApprove: c.KYBAutoApprove, AuditExportPrefix: c.AuditExportPrefix, TerminalURL: c.TerminalPublicURL}, deps)

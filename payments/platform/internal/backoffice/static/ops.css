@@ -21,6 +21,7 @@ a.count:hover { text-decoration: underline; }
 .signin { max-width: 480px; margin: 12vh auto; padding: 0 var(--space-lg); }
 .signin .brand { font-size: 28px; font-weight: 700; margin-bottom: var(--space-sm); }
 .signin .brand b { color: var(--action-border); }
+.code { font: 700 28px/36px ui-monospace, "JetBrains Mono", monospace; letter-spacing: 2px; margin: 0 0 var(--space-xs); overflow-wrap: anywhere; user-select: all; }
 .problems { margin: var(--space-sm) 0 0; padding-left: var(--space-lg); }
 .back { display: inline-flex; align-items: center; gap: var(--space-xs); font-size: 14px; font-weight: 600; text-decoration: none; margin-bottom: var(--space-md); }
 .nowrap { white-space: nowrap; overflow-wrap: normal; }

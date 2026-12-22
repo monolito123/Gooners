@@ -988,6 +988,9 @@ func (s *Service) WithdrawCrypto(ctx context.Context, tenantID string, r CryptoW
 	if err != nil {
 		return nil, err
 	}
+	if err := requireMoneyOut(m); err != nil {
+		return nil, err
+	}
 	a, err := cryptoAsset(code)
 	if err != nil {
 		return nil, err

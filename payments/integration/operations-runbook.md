@@ -91,6 +91,7 @@ The platform serves Prometheus metrics on `METRICS_ADDR` (internal network only)
 | `goonerspay_deposit_screenings_total{verdict="screening_failed"}`, `goonerspay_deposits_unscreened` | Any for 15 minutes | A sender lookup is down (the node, Esplora, the provider): the logs name it. Deposits wait meanwhile and are re-screened once it is back |
 | `goonerspay_travel_rule_refusals_24h{status="unreachable"}` | Above 3 in an hour | The travel-rule network or its adapter is down: withdrawals to other providers are refused meanwhile (§4.13) |
 | `goonerspay_name_screenings_total{result="error"}` | Any for 15 minutes | The SDN list is stale or unreadable: withdrawals with travel-rule data are refused and deposits with an originator held meanwhile (§4.11) |
+| `goonerspay_root_rebinds_waiting` | Above 0 for 30 minutes | §4.15: a second operator has to decide; if the key is compromised the merchant's payouts wait on it |
 | `goonerspay_risk_downgrades_open` | A reason older than two business days | §4.14: the merchant is advanced less until someone looks |
 | `goonerspay_merchants_over_dispute_threshold` | Any | The scheme can identify this merchant: restrict it (§4.2) or agree a remediation plan with the sponsor the same day |
 | `goonerspay_dispute_ratio_bps` by `programme` | Above 30 (0.30%: 60% of the 0.50% Visa allows an acquirer), or `card_testing` above its weekly baseline | The schemes watch the acquirer's portfolio too: find the merchants that weigh most in `merchant_monitoring` |
@@ -162,6 +163,8 @@ platform terminal-revoke -tenant T -terminal T7Q2M9KX -reason "reported stolen, 
 ```
 
 The terminal's certificate stops authenticating and its ID takes no authorizations. Register a new terminal for the replacement device.
+
+If it was the **owner's phone** and they have the root key on paper, they need no operator: the partner issues a code (console, *Terminais e aparelhos*), and on the new phone the owner taps *Sou o dono e perdi o outro celular* and types the key. Without the key: §4.15.
 
 ### 4.5 Leaked or expiring API key, leaked webhook secret
 
@@ -252,6 +255,26 @@ platform merchant-tier -tenant T -merchant mer_… -tier A -reason "two clean ye
 ```
 
 What you closed does not open the reason again; new events do. A new merchant starts at tier B or lower, and `merchant-tier` is how it moves up.
+
+### 4.15 Replacing a lost or compromised root key
+
+The root key decides which phones sell for a merchant and see its money ([03 §4.4](../docs/03-nostr-layer.md#44-recovery-compromise-and-rebinding)). An impostor who gets it replaced owns the account, so expect this procedure to be attacked: urgency, a "new phone number" and a caller who knows the CNPJ prove nothing.
+
+1. **Is the key really gone?** An owner who has it on paper needs no operator (§4.4).
+2. **Identify the legal representative again**, as at KYB: liveness and document at the identity provider, and a one-time code to the phone in the KYB record, never to a number given now. Write down the references.
+3. **Ask for the replacement.** *Lojistas* › the merchant › *Chave raiz e aparelhos*. Choose *Comprometida* if anyone else may have the key, or if you doubt it: money stops leaving at once. Sales go on.
+4. **Another operator decides.** They call the representative on the KYB number themselves. Approving a compromised key's replacement revokes every phone of the merchant until step 6; approving a lost key's leaves them selling.
+5. **Hand the code over** (*Gerar o código do aparelho novo*) while the representative has the new phone in hand. It lasts 15 minutes. Show it or say it; never send it by e-mail or through the person who called.
+6. The app creates the new key, asks which phones stay, and shows the key to be written down. Payouts reopen 24 hours later (`ROOT_REBIND_HOLD`).
+
+```bash
+platform root-rebind -tenant T -merchant mer_… -cause compromised -reason "liveness 8812, RG and code to the KYB phone" -actor ana@goonerspay.example
+platform root-rebind-decide -tenant T -rebind rkr_… -decision approve -reason "called the KYB number, ticket 640" -actor bruno@goonerspay.example
+platform root-rebind-code -tenant T -rebind rkr_… -actor ana@goonerspay.example
+platform root-rebinds -tenant T                        # those waiting; add -merchant for one merchant's history
+```
+
+If the owner says it was not them, at any point: ask for a new replacement as *compromised* (payouts stop again), restrict the merchant (§4.2) if money already left, and open a security incident. The operators, the evidence and the code's issue are in the audit trail (`merchant.root_rebind.*`, `enrollment_code.create`).
 
 ## 5. Reconciliation exceptions
 

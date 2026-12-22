@@ -229,7 +229,10 @@ type Config struct {
 	RiskMode string
 	// Advances bounds what is advanced to merchants (docs/07 §1.4).
 	Advances AdvanceSettings
-	Relays   []string
+	// RebindHold is how long money may not leave a merchant after its root key was replaced
+	// (docs/03 §4.4). Zero is the default, 24 hours.
+	RebindHold time.Duration
+	Relays     []string
 	// RelaysPublic are the relay addresses customers' browsers use (NIP-05, the claim page),
 	// when the platform publishes through private ones; the same as Relays by default.
 	RelaysPublic []string
@@ -474,6 +477,11 @@ func Read() (*Config, error) {
 	case "enforce", "shadow", "off":
 	default:
 		return nil, fmt.Errorf("config: RISK_MODE must be enforce, shadow or off")
+	}
+	if v := os.Getenv("ROOT_REBIND_HOLD"); v != "" {
+		if c.RebindHold, err = time.ParseDuration(v); err != nil || c.RebindHold < time.Hour || c.RebindHold > 7*24*time.Hour {
+			return nil, errors.New("config: ROOT_REBIND_HOLD is between 1h and 168h")
+		}
 	}
 	if c.Advances, err = ReadAdvances(); err != nil {
 		return nil, err

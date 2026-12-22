@@ -21,6 +21,7 @@ import (
 	"github.com/monolito123/Gooners/payments/platform/internal/kyb"
 	"github.com/monolito123/Gooners/payments/platform/internal/oidc/oidctest"
 	"github.com/monolito123/Gooners/payments/platform/internal/payments"
+	"github.com/monolito123/Gooners/payments/platform/pkg/nostr"
 )
 
 // The back-office (internal/backoffice): an operator signs in at the company's identity
@@ -353,6 +354,44 @@ func TestBackOffice(t *testing.T) {
 	do(ops, "GET", "/ops/api/audit?tenant=nope", nil, 422)
 	if v := do(ops, "GET", "/ops/api/audit/verify", nil, 200); v["ok"] != true || v["rows"].(float64) < 6 {
 		t.Fatal(v)
+	}
+
+	// A lost root key (docs/03 §4.4): one operator asks, another approves, and the code goes to
+	// the legal representative.
+	owner, _ := nostr.GenerateKeys()
+	if _, err := st.pool.Exec(ctx, `UPDATE merchants SET root_pubkey = $2 WHERE id = $1`, clean, owner.PubHex); err != nil {
+		t.Fatal(err)
+	}
+	do(ops, "POST", base+"/merchants/"+clean+"/root-rebinds", map[string]any{"cause": "lost", "verification": " "}, 422)
+	rb := do(ops, "POST", base+"/merchants/"+clean+"/root-rebinds", map[string]any{"cause": "compromised", "verification": "liveness 8812, RG, one-time code"}, 201)
+	rebind := base + "/root-rebinds/" + rb["id"].(string)
+	do(ops, "POST", rebind+"/decision", map[string]any{"decision": "approve", "note": "I checked it myself"}, 409)
+	do(ops, "POST", rebind+"/decision", map[string]any{"decision": "perhaps", "note": "x"}, 422)
+	do(ops, "POST", rebind+"/code", map[string]any{}, 409)
+	if l := do(ops, "GET", base+"/root-rebinds", nil, 200)["data"].([]any); len(l) != 1 || l[0].(map[string]any)["requested_by"] != "ana@goonerspay.example" {
+		t.Fatalf("waiting: %v", l)
+	}
+	for _, r := range do(ops, "GET", "/ops/api/queue", nil, 200)["data"].([]any) {
+		if r := r.(map[string]any); r["tenant_id"] == tenant && r["open_root_rebinds"] != 1.0 {
+			t.Fatalf("the queue: %v", r)
+		}
+	}
+	idp.SignIn("bruno@goonerspay.example", nil)
+	second := newBrowser()
+	signIn(second)
+	idp.SignIn("ana@goonerspay.example", nil)
+	if r := do(second, "POST", rebind+"/decision", map[string]any{"decision": "approve", "note": "called the KYB number"}, 200); r["status"] != "approved" || r["decided_by"] != "bruno@goonerspay.example" {
+		t.Fatalf("approved by another operator: %v", r)
+	}
+	do(second, "POST", "/ops/logout", nil, 204)
+	if c := do(ops, "POST", rebind+"/code", map[string]any{}, 201); c["merchant_id"] != clean || len(c["code"].(string)) != 14 {
+		t.Fatalf("the code: %v", c)
+	}
+	if root := do(ops, "GET", base+"/merchants/"+clean, nil, 200)["root"].(map[string]any); root["npub"] != nil || root["payouts_frozen"].(map[string]any)["reason"] != "root_key_compromised" || len(root["rebinds"].([]any)) != 1 {
+		t.Fatalf("the merchant's root key: %v", root)
+	}
+	if !audited("ana@goonerspay.example", "merchant.root_rebind.request", clean) || !audited("bruno@goonerspay.example", "merchant.root_rebind.approve", clean) || !audited("ana@goonerspay.example", "enrollment_code.create", clean) {
+		t.Fatal("the audit trail lacks who replaced the root key")
 	}
 
 	// Sessions end: idle for longer than the limit, past their lifetime, or signed out.

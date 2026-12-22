@@ -757,6 +757,8 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		problem(w, r, http.StatusForbidden, "assertion-invalid", "The request needs a valid App Attest assertion", err.Error())
 	case errors.Is(err, payments.ErrMerchantInactive):
 		problem(w, r, http.StatusConflict, "merchant-not-active", "The merchant is not active", err.Error())
+	case errors.Is(err, payments.ErrPayoutsFrozen):
+		problem(w, r, http.StatusConflict, "payouts-frozen", "Payouts are frozen", err.Error())
 	case errors.Is(err, payments.ErrConflict):
 		problem(w, r, http.StatusConflict, "conflict", "Conflict", err.Error())
 	case errors.Is(err, payments.ErrFunds):

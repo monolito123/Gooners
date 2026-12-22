@@ -80,6 +80,7 @@ public enum DPoP {
 /// The merchant root key's device authorization list (kind 17710, docs/03 §4.2).
 public enum DeviceList {
     public static let kind = 17710
+    public static let max = 20
 
     public struct Entry: Codable, Sendable, Equatable, Hashable {
         public var pubkeyHex: String
@@ -93,10 +94,49 @@ public enum DeviceList {
         }
     }
 
+    /// A phone the platform lists, as an entry of the next list.
+    public static func entry(_ d: EnrolledDevice) throws -> Entry {
+        Entry(pubkeyHex: try Bech32.decode(hrp: "npub", d.deviceNpub).hex, platform: d.platform, label: d.label ?? "")
+    }
+
+    /// The first list a phone signs as the owner's: itself, then the phones the owner still has (docs/03 §4.4).
+    public static func first(own: Entry, stay: [Entry]) throws -> [Entry] {
+        let list = [own] + stay.filter { $0.pubkeyHex != own.pubkeyHex }
+        guard list.count <= max else { throw OwnerPhoneError.tooManyPhones }
+        return list
+    }
+
     public static func event(root: NostrKeys, merchantID: String, devices: [Entry], createdAt: Int64, aux: Data? = nil) throws -> NostrEvent {
-        precondition((1...20).contains(devices.count), "a device list holds 1 to 20 devices")
+        precondition((1...max).contains(devices.count), "a device list holds 1 to \(max) devices")
         var tags = [["v", "1"], ["merchant", merchantID]]
         for d in devices { tags.append(["device", d.pubkeyHex, d.platform, String(d.label.prefix(40)), String(createdAt)]) }
         return try NostrEvent(createdAt: createdAt, kind: kind, tags: tags, content: "").signed(by: root, aux: aux)
+    }
+}
+
+/// Why a new phone cannot become the owner's yet, in words for the owner.
+public enum OwnerPhoneError: LocalizedError, Equatable {
+    case tooManyPhones, unreadableKey, anotherMerchantsKey
+
+    public var errorDescription: String? {
+        switch self {
+        case .tooManyPhones: "Uma loja tem até \(DeviceList.max) aparelhos. Desmarque pelo menos um."
+        case .unreadableKey: "A chave digitada não confere. Ela começa com nsec1: compare letra por letra com o papel."
+        case .anotherMerchantsKey: "Esta não é a chave desta loja. Confira se é o papel certo."
+        }
+    }
+}
+
+/// The merchant's root key, typed on a new phone from the paper the owner wrote it on (docs/03 §4.4).
+public enum WrittenRootKey {
+    /// The key, once its checksum and the merchant's npub match. The caller wipes it.
+    public static func read(_ typed: String, rootNpub: String) throws -> NostrKeys {
+        let letters = String(typed.filter { !$0.isWhitespace })
+        guard let secret = try? Bech32.decode(hrp: "nsec", letters), let key = try? NostrKeys(secret: secret) else { throw OwnerPhoneError.unreadableKey }
+        guard key.npub == rootNpub else {
+            key.wipe()
+            throw OwnerPhoneError.anotherMerchantsKey
+        }
+        return key
     }
 }

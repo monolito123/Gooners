@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.ZoneId
 
 class MoneyTest {
     @Test
@@ -51,6 +52,10 @@ class MoneyTest {
         assertTrue(w.calm(422, "insufficient funds: available 0 plus the 5000 that can be advanced within the merchant's limit is less than 9000").contains("antecipado agora"))
         assertTrue(w.calm(422, "insufficient funds: the wallet holds less than 10").startsWith("Saldo insuficiente."))
         assertTrue(w.calm(0, null).contains("Nada foi enviado"))
+        assertEquals("Os saques voltam em 23/12 às 09:15. A chave da loja foi trocada, e o dinheiro espera um dia por segurança. As vendas continuam.",
+            w.calm(409, "payouts are frozen until 2026-12-23T12:15:00Z: the merchant's root key changed", ZoneId.of("America/Sao_Paulo")))
+        assertTrue(w.calm(409, "payouts are frozen while the merchant's root key is replaced").startsWith("Os saques estão parados"))
+        assertTrue(w.calm(409, "conflict: the merchant's root key is being replaced; phones enroll with the code operations give out").contains("o suporte entrega ao dono"))
     }
 }
 

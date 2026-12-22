@@ -54,6 +54,9 @@ type Config struct {
 	Limits      pricing.Limits
 	ReserveDays int
 	Programmes  []risk.Programme
+	// RebindHold is how long money may not leave a merchant after its root key was replaced
+	// (docs/03 §4.4). Default 24 hours.
+	RebindHold  time.Duration
 	RelayURL    string
 	NIP05Domain string
 	// TerminalURL is the terminal listener's address (https), sent with each certificate.
@@ -208,6 +211,9 @@ func New(cfg Config, d Deps) *Service {
 	if cfg.ReserveDays <= 0 {
 		cfg.ReserveDays = pricing.ReserveDays
 	}
+	if cfg.RebindHold <= 0 {
+		cfg.RebindHold = 24 * time.Hour
+	}
 	if cfg.Programmes == nil {
 		cfg.Programmes = risk.DefaultProgrammes
 	}
@@ -302,6 +308,8 @@ type Merchant struct {
 	RiskReasons []string `json:"risk_reasons,omitempty"`
 	Status      string   `json:"status"`
 	StatusNote  string   `json:"status_reason,omitempty"`
+	// PayoutsFrozen is why money may not leave the merchant's accounts now (rootkeys.go).
+	PayoutsFrozen *PayoutFreeze `json:"payouts_frozen,omitempty"`
 	// KYB is the onboarding check's outcome and what the partner may see of it.
 	KYB        *KYBResult `json:"kyb,omitempty"`
 	CreatedAt  string     `json:"created_at,omitempty"`
@@ -378,7 +386,10 @@ func (s *Service) merchant(ctx context.Context, q pgx.Row) (*Merchant, error) {
 	var plan []byte
 	var created time.Time
 	var kybResult []byte
-	err := q.Scan(&m.ID, &m.AccountID, &m.LegalName, &m.TradeName, &m.document, &m.MCC, &m.SchemeMID, &m.City, &m.rootPubHex, &m.pixKey, &m.pixKeyType, &plan, &m.Status, &m.StatusNote, &created, &kybResult, &m.RiskReasons)
+	var frozen *string
+	var frozenUntil *time.Time
+	err := q.Scan(&m.ID, &m.AccountID, &m.LegalName, &m.TradeName, &m.document, &m.MCC, &m.SchemeMID, &m.City, &m.rootPubHex, &m.pixKey, &m.pixKeyType, &plan, &m.Status, &m.StatusNote, &created, &kybResult,
+		&frozen, &frozenUntil, &m.RiskReasons)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -387,6 +398,7 @@ func (s *Service) merchant(ctx context.Context, q pgx.Row) (*Merchant, error) {
 	}
 	_ = json.Unmarshal(plan, &m.Plan)
 	m.RiskTier = pricing.Lower(m.Plan.Tier, len(m.RiskReasons))
+	m.PayoutsFrozen = freezeInForce(frozen, frozenUntil, s.cfg.Now())
 	m.KYB = kybSummary(kybResult)
 	m.CreatedAt = created.UTC().Format(time.RFC3339)
 	if m.rootPubHex != "" {
@@ -396,7 +408,7 @@ func (s *Service) merchant(ctx context.Context, q pgx.Row) (*Merchant, error) {
 }
 
 const merchantCols = `id, account_id, legal_name, trade_name, document, mcc, scheme_mid, city, COALESCE(root_pubkey, ''), COALESCE(pix_key, ''), COALESCE(pix_key_type, ''), plan, status, COALESCE(status_reason, ''), created_at, kyb_result,
-	ARRAY(SELECT d.reason FROM risk_downgrades d WHERE d.merchant_id = merchants.id AND d.cleared_at IS NULL ORDER BY d.created_at, d.reason)`
+	payouts_frozen_reason, payouts_frozen_until, ARRAY(SELECT d.reason FROM risk_downgrades d WHERE d.merchant_id = merchants.id AND d.cleared_at IS NULL ORDER BY d.created_at, d.reason)`
 
 // GetMerchant loads a merchant.
 func (s *Service) GetMerchant(ctx context.Context, tenantID, id string) (*Merchant, error) {

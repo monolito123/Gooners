@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -64,7 +65,7 @@ type journalEntry struct {
 
 // checkJournalEntry verifies one entry: the device's signature, the merchant, and the
 // fields every entry must carry (nostr/schemas/kind-7714).
-func checkJournalEntry(ev nostr.Event, devicePub, merchantRoot string, now time.Time) (*journalEntry, error) {
+func checkJournalEntry(ev nostr.Event, devicePub string, roots []string, now time.Time) (*journalEntry, error) {
 	if err := ev.Verify(); err != nil {
 		return nil, invalid("entry %s: %v", ev.ID, err)
 	}
@@ -74,8 +75,8 @@ func checkJournalEntry(ev nostr.Event, devicePub, merchantRoot string, now time.
 	if ev.PubKey != devicePub {
 		return nil, invalid("entry %s is not signed by this device's key", ev.ID)
 	}
-	if merchantRoot != "" {
-		if t := ev.Tag("merchant"); len(t) < 2 || t[1] != merchantRoot {
+	if len(roots) > 0 {
+		if t := ev.Tag("merchant"); len(t) < 2 || !slices.Contains(roots, t[1]) {
 			return nil, invalid("entry %s does not name the merchant's root key", ev.ID)
 		}
 	}
@@ -121,9 +122,18 @@ func (s *Service) IngestJournal(ctx context.Context, tenantID, merchantID, devic
 		}
 		return nil, err
 	}
+	// The device signs its journal; the root key only names the merchant. A phone that was
+	// offline while the key was replaced still names the one before.
+	roots, err := s.pastRoots(ctx, merchantID)
+	if err != nil {
+		return nil, err
+	}
+	if merchantRoot != "" {
+		roots = append(roots, merchantRoot)
+	}
 	entries := make([]*journalEntry, 0, len(events))
 	for _, ev := range events {
-		e, err := checkJournalEntry(ev, devicePub, merchantRoot, s.cfg.Now())
+		e, err := checkJournalEntry(ev, devicePub, roots, s.cfg.Now())
 		if err != nil {
 			return nil, err
 		}
@@ -133,7 +143,7 @@ func (s *Service) IngestJournal(ctx context.Context, tenantID, merchantID, devic
 
 	out := &JournalStatus{}
 	forked := false
-	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		fork := func(seq int64, reason string, kept, other []byte) error {
 			forked = true
 			_, err := tx.Exec(ctx, `INSERT INTO journal_forks (device_id, seq, reason, kept_event, other_event) VALUES ($1, $2, $3, $4, $5)`, deviceID, seq, reason, kept, other)

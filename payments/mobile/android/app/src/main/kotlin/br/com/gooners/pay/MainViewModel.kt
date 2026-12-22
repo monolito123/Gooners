@@ -13,12 +13,14 @@ import br.com.gooners.pay.core.api.Balance
 import br.com.gooners.pay.core.api.DaySummary
 import br.com.gooners.pay.core.api.PeriodSummary
 import br.com.gooners.pay.core.api.DeviceCreate
+import br.com.gooners.pay.core.api.Enrollment
 import br.com.gooners.pay.core.api.Entry
 import br.com.gooners.pay.core.api.GoonersPayApi
 import br.com.gooners.pay.core.api.PixDestination
 import br.com.gooners.pay.core.api.Quote
 import br.com.gooners.pay.core.auth.DeviceList
 import br.com.gooners.pay.core.auth.KeyAttestation
+import br.com.gooners.pay.core.auth.WrittenRootKey
 import br.com.gooners.pay.core.api.Conversion
 import br.com.gooners.pay.core.api.ConversionRequest
 import br.com.gooners.pay.core.api.Holding
@@ -51,8 +53,13 @@ sealed interface Screen {
     data object Setup : Screen
     /** The owner writes down the merchant root key before anything else (docs/03 §4.1). */
     data class Backup(val nsec: String) : Screen
-    /** A cashier phone waits for the owner's phone to add it to the device list. */
-    data class AwaitingApproval(val npub: String, val tradeName: String) : Screen
+    /**
+     * A cashier phone waits for the owner's phone to add it to the device list. While its
+     * pairing code is good, an owner who lost that phone can type the root key instead.
+     */
+    data class AwaitingApproval(val npub: String, val tradeName: String, val canTypeRoot: Boolean) : Screen
+    /** The owner's new phone, with the root key at hand: which of the merchant's phones stay (docs/03 §4.4). */
+    data class KeepDevices(val tradeName: String, val devices: List<DeviceList.Entry>) : Screen
     data object Home : Screen
 }
 
@@ -174,18 +181,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Where to start when the app opens. */
-    private fun resume() = run {
+    /** Where to start when the app opens, and again when that failed (no connection). */
+    fun resume() = run {
         _screen.value = when {
             !c.vault.has(KeyVault.DEVICE) -> Screen.Setup
             isOwner && !settings.rootBackedUp -> Screen.Backup(withKey(KeyVault.ROOT) { it.nsec() })
-            settings.deviceId.isEmpty() -> Screen.AwaitingApproval(ownNpub.orEmpty(), settings.tradeName)
-            else -> {
+            settings.deviceId.isEmpty() -> awaitingApproval()
+            else -> try {
                 login()
                 Screen.Home
+            } catch (e: ApiException) {
+                // Removed by the owner, or by operations when a stolen root key was replaced: the
+                // owner can add it back, and unpairing leads to a new code.
+                if (!e.deviceNotListed) throw e
+                _message.value = Wording.REMOVED
+                awaitingApproval()
             }
         }
     }
+
+    private fun awaitingApproval() = Screen.AwaitingApproval(ownNpub.orEmpty(), settings.tradeName, canTypeRoot = pairing?.enrollment?.rootNpub != null)
 
     /** Unwraps a key for one use and wipes it after. */
     private suspend fun <T> withKey(name: String, f: suspend (NostrKeys) -> T): T {
@@ -220,12 +235,29 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         keepTerminalCertificate(api, a)
         settings.deviceId = session.deviceId
         settings.merchantId = session.merchantId
-        if (settings.merchantRootPub.isEmpty()) {
-            // A cashier phone learns the root key from the merchant; its journal starts now.
-            a.merchant().rootNpub?.let { settings.merchantRootPub = Bech32.decode("npub", it).toHex() }
-            journal()?.append("session_start")
-        }
+        learnRoot(session.rootNpub)
         syncJournal()
+    }
+
+    /**
+     * The merchant's root key as the platform has it. A cashier phone learns it at its first
+     * login, and its journal starts then; a phone that outlived a replacement names the new key
+     * from here on, and forgets the old one if it was the owner's: it authorizes nothing now.
+     */
+    private fun learnRoot(npub: String?) {
+        val root = Bech32.decode("npub", npub ?: return).toHex()
+        if (root == settings.merchantRootPub) return
+        val first = settings.merchantRootPub.isEmpty()
+        settings.merchantRootPub = root
+        journal = null
+        val j = journal()
+        if (first) j?.append("session_start")
+        if (isOwner) {
+            c.vault.remove(KeyVault.ROOT)
+            settings.deviceList = emptyList()
+            _devices.value = emptyList()
+            _message.value = "A chave da loja foi trocada. Este aparelho continua vendendo; quem gerencia os aparelhos agora é o celular novo do dono."
+        }
     }
 
     private var certificateKeeper: Job? = null
@@ -254,9 +286,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** A pairing under way: its code, and the root key the owner typed, until the phone is enrolled. */
+    private class Pairing(val code: String, val enrollment: Enrollment, var root: NostrKeys? = null)
+
+    private var pairing: Pairing? = null
+
     /**
      * Pairs this phone with the merchant the enrollment code names. On the merchant's first
-     * phone it also creates the root key, which authorizes every later device.
+     * phone it also creates the root key, which authorizes every later device; so it does when
+     * operations replace a lost one, after the owner says which phones stay.
      */
     fun pair(apiUrl: String, code: String, sandboxCardKey: String) = run {
         check(!needsScreenLock) { "Configure um bloqueio de tela (PIN, padrão ou biometria) antes de parear." }
@@ -266,8 +304,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         val url = apiUrl.trim().trimEnd('/')
         check(BuildConfig.DEBUG || url.startsWith("https://", ignoreCase = true)) { "O endereço da plataforma precisa começar com https://." }
-        val api = c.api(url)
-        val enrollment = api.lookupEnrollment(code.trim())
+        val enrollment = c.api(url).lookupEnrollment(code.trim())
         forget()
         settings.apiUrl = url
         settings.sandboxCardKey = cardKey
@@ -278,31 +315,63 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             unlocker.withKeys { c.vault.store(KeyVault.DEVICE, device) }
             // The DPoP key is born attested to this device key (forget() removed any older one).
             c.vault.dpopSigner(KeyAttestation.challenge(device.publicKeyHex))
-            if (enrollment.rootNpub != null) {
-                _screen.value = Screen.AwaitingApproval(device.npub, enrollment.tradeName)
-                return@run
-            }
-            val root = NostrKeys.generate()
-            try {
-                unlocker.withKeys { c.vault.store(KeyVault.ROOT, root) }
-                val entries = listOf(DeviceList.Entry(device.publicKeyHex, "android", Build.MODEL))
-                val now = System.currentTimeMillis() / 1000
-                val list = DeviceList.event(root, enrollment.merchantId, entries, now)
-                val created = api.enroll(code.trim(), DeviceCreate(device.npub, "android", Build.MODEL, c.integrity.evidence(device.publicKeyHex), list))
-                settings.deviceId = created.id
-                settings.merchantRootPub = root.publicKeyHex
-                settings.deviceList = entries
-                settings.deviceListAt = now
-                _devices.value = entries
-                _screen.value = Screen.Backup(root.nsec())
-            } finally {
-                root.wipe()
+            pairing = Pairing(code.trim(), enrollment)
+            when {
+                enrollment.rootNpub != null -> _screen.value = awaitingApproval()
+                enrollment.devices.isNotEmpty() -> _screen.value = keepDevicesScreen(enrollment)
+                else -> enrollOwner(emptyList())
             }
         } catch (e: Exception) {
             forget()
             throw e
         } finally {
             device.wipe()
+        }
+    }
+
+    private fun keepDevicesScreen(e: Enrollment) = Screen.KeepDevices(e.tradeName, e.devices.map(DeviceList::entry))
+
+    /** The owner lost their phone and typed the root key they wrote down: this phone takes its place. */
+    fun typeRoot(nsec: String) = run {
+        val p = pairing ?: return@run
+        p.root?.wipe()
+        p.root = WrittenRootKey.read(nsec, p.enrollment.rootNpub ?: return@run)
+        if (p.enrollment.devices.isEmpty()) enrollOwner(emptyList()) else _screen.value = keepDevicesScreen(p.enrollment)
+    }
+
+    /** The owner said which phones stay; the others lose access as this one is enrolled. */
+    fun keepDevices(stay: List<DeviceList.Entry>) = run { enrollOwner(stay) }
+
+    /** Enrolls this phone as the owner's: the root key (typed, or born here) signs the list it heads. */
+    private suspend fun enrollOwner(stay: List<DeviceList.Entry>) {
+        val p = pairing ?: return
+        val own = checkNotNull(c.vault.publicKey(KeyVault.DEVICE))
+        val entries = DeviceList.first(DeviceList.Entry(own, "android", Build.MODEL), stay)
+        val written = p.root
+        val root = written ?: NostrKeys.generate()
+        val now = System.currentTimeMillis() / 1000
+        try {
+            unlocker.withKeys { c.vault.store(KeyVault.ROOT, root) }
+            val list = DeviceList.event(root, p.enrollment.merchantId, entries, now)
+            settings.deviceId = c.api().enroll(p.code, DeviceCreate(Bech32.npub(own), "android", Build.MODEL, c.integrity.evidence(own), list)).id
+        } catch (e: Exception) {
+            c.vault.remove(KeyVault.ROOT) // it authorized nothing; the code is good for another try
+            throw e
+        }
+        pairing = null
+        settings.merchantRootPub = root.publicKeyHex
+        settings.deviceList = entries
+        settings.deviceListAt = now
+        settings.rootBackedUp = written != null
+        _devices.value = entries
+        val nsec = root.nsec()
+        root.wipe()
+        if (written == null) {
+            _screen.value = Screen.Backup(nsec)
+        } else {
+            _screen.value = Screen.Loading // enrolled: a login that fails now is tried again from there
+            login()
+            _screen.value = Screen.Home
         }
     }
 
@@ -319,7 +388,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             login()
             _screen.value = Screen.Home
         } catch (e: ApiException) {
-            if (e.status != 401) throw e
+            if (!e.deviceNotListed) throw e
             _message.value = "Este aparelho ainda não foi autorizado. Peça ao dono para adicioná-lo em Aparelhos."
         }
     }
@@ -482,6 +551,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun forget() {
+        pairing?.root?.wipe()
+        pairing = null
         certificateKeeper?.cancel()
         c.terminalCertificates.forget()
         authed = null

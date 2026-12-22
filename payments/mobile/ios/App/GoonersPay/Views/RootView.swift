@@ -14,8 +14,10 @@ struct RootView: View {
                 NavigationStack { SetupView() }
             case let .backup(nsec):
                 NavigationStack { BackupView(nsec: nsec) }
-            case let .awaitingApproval(npub, tradeName):
-                NavigationStack { AwaitingApprovalView(npub: npub, tradeName: tradeName) }
+            case let .awaitingApproval(npub, tradeName, canTypeRoot):
+                NavigationStack { AwaitingApprovalView(npub: npub, tradeName: tradeName, canTypeRoot: canTypeRoot) }
+            case let .keepDevices(tradeName, devices):
+                NavigationStack { KeepDevicesView(tradeName: tradeName, devices: devices) }
             case .home:
                 HomeView()
             }

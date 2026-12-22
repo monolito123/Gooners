@@ -343,7 +343,9 @@ func (s *Service) statementDrafts(ctx context.Context, start, end time.Time, dat
 	out := make([]statementDraft, 0, len(order))
 	for _, merchant := range order {
 		d := byMerchant[merchant]
-		if err := s.pool.QueryRow(ctx, `SELECT COALESCE(root_pubkey, '') FROM merchants WHERE id = $1`, merchant).Scan(&d.rootPub); err != nil {
+		// Nothing private goes to a root key reported compromised (rootkeys.go).
+		if err := s.pool.QueryRow(ctx, `SELECT CASE WHEN payouts_frozen_reason = $2 THEN '' ELSE COALESCE(root_pubkey, '') END FROM merchants WHERE id = $1`,
+			merchant, FrozenRootCompromised).Scan(&d.rootPub); err != nil {
 			return nil, err
 		}
 		rows, err := s.pool.Query(ctx, `SELECT pubkey FROM devices WHERE merchant_id = $1 AND status = 'active'`, merchant)

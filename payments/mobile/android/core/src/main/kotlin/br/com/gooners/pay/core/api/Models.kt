@@ -15,9 +15,16 @@ data class Problem(val type: String = "", val title: String = "", val status: In
 data class Enrollment(
     @SerialName("merchant_id") val merchantId: String,
     @SerialName("trade_name") val tradeName: String,
+    /** Null when this phone creates the merchant's root key: the first one, or a lost one's replacement. */
     @SerialName("root_npub") val rootNpub: String? = null,
     @SerialName("expires_at") val expiresAt: String,
+    /** The merchant's phones now: an owner's new phone signs a list that keeps the ones they still have. */
+    val devices: List<EnrolledDevice> = emptyList(),
 )
+
+/** A phone as the merchant's device list names it. */
+@Serializable
+data class EnrolledDevice(@SerialName("device_npub") val deviceNpub: String, val platform: String, val label: String? = null)
 
 @Serializable
 data class DeviceCreate(
@@ -57,6 +64,8 @@ data class Session(
     @SerialName("device_id") val deviceId: String,
     @SerialName("terminal_id") val terminalId: String? = null,
     @SerialName("account_id") val accountId: String,
+    /** The merchant's root key now: it changes when operations replace a lost or stolen one. */
+    @SerialName("root_npub") val rootNpub: String? = null,
     val scopes: List<String> = emptyList(),
 )
 

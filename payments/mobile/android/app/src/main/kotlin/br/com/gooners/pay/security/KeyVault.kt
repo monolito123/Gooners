@@ -138,6 +138,9 @@ class KeyVault(private val context: Context) {
         }
     }
 
+    /** Forgets one key. */
+    fun remove(name: String) = prefs.edit { remove("$name.iv"); remove("$name.ct"); remove("$name.pub") }
+
     /** Forgets every key: unpairing this phone. */
     fun wipe() {
         prefs.edit { clear() }

@@ -26,7 +26,10 @@ import java.util.concurrent.TimeUnit
 
 /** An error answer from the platform (RFC 9457 Problem Details). */
 class ApiException(val status: Int, val problem: Problem?) :
-    Exception("HTTP $status ${problem?.code.orEmpty()}: ${problem?.detail ?: problem?.title.orEmpty()}")
+    Exception("HTTP $status ${problem?.code.orEmpty()}: ${problem?.detail ?: problem?.title.orEmpty()}") {
+    /** This phone is not on the merchant's device list: not added yet, or removed from it. */
+    val deviceNotListed: Boolean get() = status == 401 && "not an active device" in problem?.detail.orEmpty()
+}
 
 /** Seconds since the epoch; replaced in tests. */
 fun interface Clock {

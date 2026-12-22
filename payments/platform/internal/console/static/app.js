@@ -56,6 +56,10 @@ async function api(method, path, body) {
   return data;
 }
 
+// Why money may not leave a merchant whose root key was reported stolen or just replaced (docs/03 §4.4).
+const frozenUntil = (until) => (until ? `A chave raiz foi trocada; saques, transferências e envios voltam em ${new Date(until).toLocaleString('pt-BR')}. As vendas continuam.`
+  : 'A chave raiz está sendo trocada pela operação da goonersPAY. As vendas continuam.');
+
 /** What happened, what it means for the money, what to do next. */
 function explain(e) {
   const d = (e.body && e.body.detail) || e.message || '';
@@ -66,7 +70,9 @@ function explain(e) {
       if (e.body && e.body.code === 'address_refused') return ['Endereço recusado pela verificação de sanções.', 'Nada foi enviado. A tentativa fica registrada para a equipe de compliance.'];
       return ['Esta chave não tem permissão para isso.', `Peça uma chave com o escopo ${d}.`];
     case 404: return ['Não encontrado.', d || 'Confira o identificador.'];
-    case 409: return ['Não foi possível agora.', d];
+    case 409:
+      if (e.body && e.body.code === 'payouts_frozen') return ['As saídas de dinheiro deste lojista estão paradas.', 'Nada saiu. ' + frozenUntil((/until (\S+Z)/.exec(d) || [])[1])];
+      return ['Não foi possível agora.', d];
     case 410: return ['Expirou.', 'Peça uma nova cotação; o preço anterior não vale mais.'];
     case 422:
       if (e.body && e.body.code === 'travel_rule_rejected') return ['A instituição de destino recusou a transferência.', 'Nada foi enviado. Confira com o destinatário o nome e a conta informados. ' + d];
@@ -352,7 +358,7 @@ views.merchants = async () => {
   const status = { active: ['ativo', 'ok'], kyb_in_review: ['em análise', 'warn'], action_required: ['pendência', 'warn'], restricted: ['restrito', 'bad'], closed: ['encerrado', ''] };
   const list = card('Seus lojistas', known.length
     ? h('ul', { class: 'merchant-list' }, known.map((m) => h('li', {}, h('button', { type: 'button', onclick: () => choose(m) }, m.trade_name || m.id),
-      h('span', { class: 'muted small mono' }, ' ', m.id, ' '), m.status && status[m.status] ? badge(...status[m.status]) : null,
+      h('span', { class: 'muted small mono' }, ' ', m.id, ' '), m.status && status[m.status] ? badge(...status[m.status]) : null, m.payouts_frozen ? [' ', badge('saques parados', 'bad'), h('span', { class: 'muted small' }, ' ', frozenUntil(m.payouts_frozen.until))] : null,
       S.merchant?.id === m.id ? badge('em uso', 'info') : null)))
     : h('p', { class: 'muted' }, 'Nenhum ainda. Cadastre um abaixo ou abra pelo ID.'),
     h('div', { class: 'row' }, field('Abrir pelo ID', open), h('div', {}, h('button', { type: 'button', onclick: async (ev) => {

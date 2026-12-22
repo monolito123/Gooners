@@ -7,6 +7,7 @@ import br.com.gooners.pay.core.api.GoonersPayApi
 import br.com.gooners.pay.core.api.PixDestination
 import br.com.gooners.pay.core.api.TerminalLink
 import br.com.gooners.pay.core.auth.DeviceList
+import br.com.gooners.pay.core.auth.WrittenRootKey
 import br.com.gooners.pay.core.checkout.CheckoutController
 import br.com.gooners.pay.core.checkout.CheckoutState
 import br.com.gooners.pay.core.journal.Journal
@@ -48,6 +49,53 @@ import java.util.concurrent.atomic.AtomicInteger
  * GOONERSPAY_SANDBOX=FILE). Skipped when the variable is not set.
  */
 class SandboxIntegrationTest {
+    /**
+     * The owner's phone is lost and the root key is on paper (docs/03 §4.4): a new phone types
+     * it, keeps the cashier's phone and drops the lost one, which stops at once.
+     */
+    @Test fun aNewPhoneTakesTheLostOnesPlace() = runBlocking {
+        val file = System.getenv("GOONERSPAY_SANDBOX")
+        assumeTrue("GOONERSPAY_SANDBOX not set", file != null)
+        val info = Json.parseToJsonElement(File(file!!).readText()).jsonObject
+        val base = info["api_url"]!!.jsonPrimitive.content
+        val http = OkHttpClient()
+        fun partner(path: String, body: String) = http.newCall(Request.Builder().url(base + path).header("Authorization", "Bearer ${info["api_key"]!!.jsonPrimitive.content}")
+            .header("Idempotency-Key", UUID.randomUUID().toString()).post(body.toRequestBody("application/json".toMediaType())).build()).execute().use {
+            assertEquals(201, it.code)
+            Json.parseToJsonElement(it.body.string()).jsonObject
+        }
+        val merchant = partner("/v1/merchants", """{"legal":{"document":{"type":"cnpj","number":"12345678000195"},"legal_name":"Banca Kotlin Ltda",""" +
+            """"trade_name":"Banca Kotlin","mcc":"5994","city":"Natal"}}""")["id"]!!.jsonPrimitive.content
+        fun code() = partner("/v1/merchants/$merchant/enrollment-codes", "")["code"]!!.jsonPrimitive.content
+        val api = GoonersPayApi(base)
+        val now = System.currentTimeMillis() / 1000
+        val root = NostrKeys.generate()
+        val (lost, cashier, fresh) = List(3) { NostrKeys.generate() }
+        fun entry(k: NostrKeys, label: String) = DeviceList.Entry(k.publicKeyHex, "android", label)
+        fun create(k: NostrKeys, signer: NostrKeys, list: List<DeviceList.Entry>, at: Long) =
+            DeviceCreate(k.npub, "android", "JVM test", buildJsonObject { put("type", "none") }, DeviceList.event(signer, merchant, list, at))
+
+        api.enroll(code(), create(lost, root, listOf(entry(lost, "Dono")), now - 2))
+        val dpop = SoftwareSigner()
+        val owner = api.Authed({ NostrKeys(lost.exportSecret()) }, dpop, api.login(lost, dpop))
+        assertEquals(root.npub, owner.session.rootNpub)
+        owner.registerDevice(create(cashier, root, listOf(entry(lost, "Dono"), entry(cashier, "Caixa")), now - 1))
+
+        val again = code()
+        val e = api.lookupEnrollment(again)
+        assertEquals(root.npub, e.rootNpub)
+        assertEquals(setOf(lost.npub, cashier.npub), e.devices.map { it.deviceNpub }.toSet())
+        val typed = WrittenRootKey.read(root.nsec().chunked(4).joinToString(" "), e.rootNpub!!)
+        val stay = e.devices.filter { it.deviceNpub != lost.npub }.map(DeviceList::entry)
+        assertEquals(listOf(entry(cashier, "Caixa")), stay)
+        api.enroll(again, create(fresh, typed, DeviceList.first(entry(fresh, "Dono novo"), stay), now))
+
+        assertEquals(root.npub, api.login(fresh, SoftwareSigner()).rootNpub)
+        assertEquals(merchant, api.login(cashier, SoftwareSigner()).merchantId)
+        val gone = runCatching { api.login(lost, SoftwareSigner()) }.exceptionOrNull() as ApiException
+        assertTrue("$gone", gone.deviceNotListed)
+    }
+
     @Test fun enrollLoginSellAndPayOut() = runBlocking {
         val file = System.getenv("GOONERSPAY_SANDBOX")
         assumeTrue("GOONERSPAY_SANDBOX not set", file != null)

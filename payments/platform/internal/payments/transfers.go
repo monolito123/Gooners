@@ -66,10 +66,9 @@ func (s *Service) CreateTransfer(ctx context.Context, tenantID string, in Transf
 	if err != nil {
 		return nil, fmt.Errorf("%w: to_account %s", ErrNotFound, in.ToAccount)
 	}
-	// Money leaves only an active merchant (a restricted one's balance is held); it may arrive
-	// anywhere but a closed one.
-	if from.Status != MerchantActive {
-		return nil, fmt.Errorf("%w: merchant %s is %s", ErrMerchantInactive, from.ID, from.Status)
+	// It may arrive anywhere but at a closed merchant.
+	if err := requireMoneyOut(from); err != nil {
+		return nil, err
 	}
 	if to.Status == MerchantClosed {
 		return nil, fmt.Errorf("%w: merchant %s is closed", ErrMerchantInactive, to.ID)

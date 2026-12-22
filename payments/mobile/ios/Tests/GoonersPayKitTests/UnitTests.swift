@@ -118,6 +118,10 @@ final class UnitTests: XCTestCase {
             .contains("antecipado agora"))
         XCTAssertTrue(Wording.calm(status: 422, detail: "insufficient funds: the wallet holds less than 10").hasPrefix("Saldo insuficiente."))
         XCTAssertTrue(Wording.calm(status: 0, detail: nil).contains("Nada foi enviado"))
+        XCTAssertEqual(Wording.calm(status: 409, detail: "payouts are frozen until 2026-12-23T12:15:00Z: the merchant's root key changed", zone: TimeZone(identifier: "America/Sao_Paulo")!),
+                       "Os saques voltam em 23/12 às 09:15. A chave da loja foi trocada, e o dinheiro espera um dia por segurança. As vendas continuam.")
+        XCTAssertTrue(Wording.calm(status: 409, detail: "payouts are frozen while the merchant's root key is replaced").hasPrefix("Os saques estão parados"))
+        XCTAssertTrue(Wording.calm(status: 409, detail: "conflict: the merchant's root key is being replaced; phones enroll with the code operations give out").contains("o suporte entrega ao dono"))
     }
 
     /// The tones of docs/06 §7: two rising notes, one low note, a click; soft edges, no clipping.
@@ -184,5 +188,26 @@ extension TerminalResult {
     init(status: String, paymentIntentId: String, card: CardView? = nil, receipt: ReceiptView? = nil, settlement: SettlementView? = nil) {
         self.init(status: status, paymentIntentId: paymentIntentId, responseCode: nil, authorizationCode: nil, declineCode: nil,
                   customerMessage: nil, card: card, receipt: receipt, settlement: settlement)
+    }
+}
+
+/// The owner's new phone: the written root key, and the phones that stay (docs/03 §4.4).
+final class OwnerPhoneTests: XCTestCase {
+    func testAMistypedKeyIsRefusedBeforeItSignsAnything() throws {
+        let root = NostrKeys.generate()
+        let nsec = root.nsec()
+        XCTAssertEqual(try WrittenRootKey.read("  \(nsec.uppercased())\n", rootNpub: root.npub).publicKeyHex, root.publicKeyHex)
+        let last = nsec.last == "q" ? "p" : "q"
+        for bad in ["", "nsec1", String(nsec.dropLast()) + last, String(nsec.dropLast()), root.npub] {
+            XCTAssertThrowsError(try WrittenRootKey.read(bad, rootNpub: root.npub), bad) { XCTAssertEqual($0 as? OwnerPhoneError, .unreadableKey) }
+        }
+        XCTAssertThrowsError(try WrittenRootKey.read(NostrKeys.generate().nsec(), rootNpub: root.npub)) { XCTAssertEqual($0 as? OwnerPhoneError, .anotherMerchantsKey) }
+    }
+
+    func testTheFirstListIsThisPhoneAndTheOnesThatStay() throws {
+        func e(_ i: Int) -> DeviceList.Entry { DeviceList.Entry(pubkeyHex: String(repeating: "0", count: 62) + String(format: "%02x", i), platform: "ios", label: "\(i)") }
+        XCTAssertEqual(try DeviceList.first(own: e(1), stay: [e(2), e(1)]), [e(1), e(2)])
+        XCTAssertEqual(try DeviceList.first(own: e(0), stay: (1...19).map(e)).count, 20)
+        XCTAssertThrowsError(try DeviceList.first(own: e(0), stay: (1...20).map(e))) { XCTAssertEqual($0 as? OwnerPhoneError, .tooManyPhones) }
     }
 }

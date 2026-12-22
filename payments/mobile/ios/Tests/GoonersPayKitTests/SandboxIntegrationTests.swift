@@ -33,6 +33,62 @@ final class SandboxIntegrationTests: XCTestCase {
         var terminalUrl: String?
     }
 
+    /// The owner's phone is lost and the root key is on paper (docs/03 §4.4): a new phone types
+    /// it, keeps the cashier's phone and drops the lost one, which stops at once.
+    func testANewPhoneTakesTheLostOnesPlace() async throws {
+        guard let file = ProcessInfo.processInfo.environment["GOONERSPAY_SANDBOX"] else { throw XCTSkip("GOONERSPAY_SANDBOX not set") }
+        let info = try GoonersPayAPI.decoder.decode(Info.self, from: Data(contentsOf: URL(fileURLWithPath: file)))
+        func partner(_ path: String, _ body: String) async throws -> [String: Any] {
+            var req = URLRequest(url: URL(string: info.apiUrl + path)!)
+            req.httpMethod = "POST"
+            req.httpBody = Data(body.utf8)
+            for (k, v) in ["Authorization": "Bearer \(info.apiKey)", "Idempotency-Key": UUID().uuidString, "Content-Type": "application/json"] { req.setValue(v, forHTTPHeaderField: k) }
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            XCTAssertEqual((resp as! HTTPURLResponse).statusCode, 201, String(decoding: data, as: UTF8.self))
+            return try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        }
+        let merchant = try await partner("/v1/merchants", #"{"legal":{"document":{"type":"cnpj","number":"12345678000195"},"legal_name":"Banca Swift Ltda","trade_name":"Banca Swift","mcc":"5994","city":"Natal"}}"#)["id"] as! String
+        func code() async throws -> String { try await partner("/v1/merchants/\(merchant)/enrollment-codes", "")["code"] as! String }
+        let api = GoonersPayAPI(baseURL: info.apiUrl)
+        let now = Int64(Date().timeIntervalSince1970)
+        let root = NostrKeys.generate(), lost = NostrKeys.generate(), cashier = NostrKeys.generate(), fresh = NostrKeys.generate()
+        func entry(_ k: NostrKeys, _ label: String) -> DeviceList.Entry { DeviceList.Entry(pubkeyHex: k.publicKeyHex, platform: "ios", label: label) }
+        func create(_ k: NostrKeys, _ signer: NostrKeys, _ list: [DeviceList.Entry], _ at: Int64) throws -> DeviceCreate {
+            DeviceCreate(deviceNpub: k.npub, platform: "ios", model: "XCTest", attestation: ["type": "none"],
+                         authorizationEvent: try DeviceList.event(root: signer, merchantID: merchant, devices: list, createdAt: at))
+        }
+
+        _ = try await api.enroll(code: code(), create(lost, root, [entry(lost, "Dono")], now - 2))
+        let dpop = SoftwareP256Signer()
+        let secret = lost.exportSecret()
+        let session = try await api.login(device: lost, dpop: dpop)
+        XCTAssertEqual(session.rootNpub, root.npub)
+        let owner = api.authed(deviceKey: { try NostrKeys(secret: secret) }, dpop: dpop, session: session)
+        _ = try await owner.registerDevice(create(cashier, root, [entry(lost, "Dono"), entry(cashier, "Caixa")], now - 1))
+
+        let again = try await code()
+        let e = try await api.lookupEnrollment(code: again)
+        XCTAssertEqual(e.rootNpub, root.npub)
+        XCTAssertEqual(Set((e.devices ?? []).map(\.deviceNpub)), [lost.npub, cashier.npub])
+        let nsec = root.nsec()
+        let words = stride(from: 0, to: nsec.count, by: 4).map { String(nsec.dropFirst($0).prefix(4)) }.joined(separator: " ")
+        let typed = try WrittenRootKey.read(words, rootNpub: root.npub)
+        let stay = try (e.devices ?? []).filter { $0.deviceNpub != lost.npub }.map(DeviceList.entry)
+        XCTAssertEqual(stay, [entry(cashier, "Caixa")])
+        _ = try await api.enroll(code: again, create(fresh, typed, DeviceList.first(own: entry(fresh, "Dono novo"), stay: stay), now))
+
+        let there = try await api.login(device: fresh, dpop: SoftwareP256Signer())
+        XCTAssertEqual(there.rootNpub, root.npub)
+        let till = try await api.login(device: cashier, dpop: SoftwareP256Signer())
+        XCTAssertEqual(till.merchantId, merchant)
+        do {
+            _ = try await api.login(device: lost, dpop: SoftwareP256Signer())
+            XCTFail("the lost phone still logs in")
+        } catch let e as APIError {
+            XCTAssertTrue(e.deviceNotListed, "\(e)")
+        }
+    }
+
     @MainActor
     func testEnrollLoginSellAndPayOut() async throws {
         guard let file = ProcessInfo.processInfo.environment["GOONERSPAY_SANDBOX"] else { throw XCTSkip("GOONERSPAY_SANDBOX not set") }

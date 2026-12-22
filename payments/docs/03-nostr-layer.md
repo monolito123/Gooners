@@ -160,7 +160,7 @@ The receipt is a **payment voucher** (*comprovante de pagamento*), not a fiscal 
 ```mermaid
 flowchart TD
   KYB["KYB record (legal anchor)<br/>CNPJ, representatives, liveness"] -->|"binds"| RK
-  RK["Root key (secp256k1)<br/>backed up as a 24-word phrase or ncryptsec (NIP-49)<br/>kept offline, used rarely"] -->|"signs kind 17710"| DAL["Device authorization list"]
+  RK["Root key (secp256k1)<br/>written down by the owner (nsec, NIP-19)<br/>kept offline, used rarely"] -->|"signs kind 17710"| DAL["Device authorization list"]
   DAL --> D1["Device key: Android terminal<br/>random, wrapped by a StrongBox AES key<br/>unlocked by biometrics"]
   DAL --> D2["Device key: iPad<br/>random, wrapped by a Secure Enclave P-256 key (ECIES)<br/>unlocked by Face ID"]
   DAL --> D3["Web dashboard<br/>no key: NIP-46 remote signing via the phone"]
@@ -168,6 +168,8 @@ flowchart TD
   D2 -->|"signs"| E1
   RK -->|"signs"| PROF["17711 profile"]
 ```
+
+**The owner's copy.** The phone that creates the root key shows it once as an `nsec` for the owner to write down, and goes on only after that. Typed on a new phone, it brings the merchant's phones back under the owner's control (§4.4). An encrypted export (`ncryptsec`, NIP-49) for owners who prefer a password manager is not built yet.
 
 **Why device keys are wrapped rather than hardware-resident.** StrongBox and the Secure Enclave support NIST P-256, not secp256k1. A phone cannot hold a Nostr key in hardware directly. Each device therefore generates a random secp256k1 key, encrypts it under a hardware-resident key that requires user presence, and decrypts it into memory only for the moment of signing. An attacker with the app's storage gets ciphertext. An attacker with code execution on an unlocked phone can sign while the device is unlocked, which is the same limit as every software key and is why the platform also attests the device ([05 §2.4](05-mobile.md#24-attestation-and-device-integrity)).
 
@@ -212,9 +214,19 @@ Rules:
 | Event | Procedure | Who signs |
 |-------|-----------|-----------|
 | Device lost | Revoke from another device or with the root key. Server-side revocation is immediate | Another device + step-up, or the root key |
-| Root key lost (phrase lost) | Re-KYB: liveness of a legal representative + document check + OTP. The platform **rebinds** the merchant to a new root npub, moves the NIP-05 name, and ignores events from the old root dated after the rebind time | Platform (operational decision, four-eyes) |
+| Owner's phone lost, root key written down | A new enrollment code from the partner, then the owner types the key on the new phone. It signs a list that keeps the phones the owner still has; the lost one stops at once | The root key |
+| Root key lost (nobody has it) | Re-KYB: liveness of a legal representative + document check + OTP. The platform **rebinds** the merchant to a new root npub. The merchant's phones keep selling until the new key lists the ones it keeps | Platform (operational decision, four-eyes) |
 | Root key compromised | Freeze payouts at once (the platform can, by design). Re-KYB, rebind, re-enrol devices. Receipts are unaffected: the platform signs them | Platform + merchant |
 | Platform receipts key rotated | New key published at `/.well-known/nostr.json` and in 17711 profiles. The old key stays valid for verifying events dated before the rotation | Platform (HSM-sealed key ceremony) |
+
+**How a rebind works** ([runbook §4.15](../integration/operations-runbook.md#415-replacing-a-lost-or-compromised-root-key)). Whoever replaces the root key takes over the merchant's phones, and the balance is one payout away. So a caller who talks one operator into it must gain nothing:
+
+1. One operator identifies the legal representative again and records how. If the key is compromised, money stops leaving the merchant at that moment: payouts, payments abroad, crypto withdrawals and transfers.
+2. A **different** operator approves. The database refuses an approval by the person who asked. Approval voids every enrollment code issued before it; for a compromised key it also removes the key and revokes every phone, session and terminal.
+3. The representative types a code on their phone. The phone creates the new key, so no operator ever sees or chooses it. The key must be new to this merchant.
+4. Money waits 24 hours after the change (`ROOT_REBIND_HOLD`), and the partner is told at every step (`merchant.root_key_rebind`). If the real owner was impersonated, they have a day to say so. Sales go on throughout.
+
+The platform acts only on the root it holds, so it ignores the old root from the moment of the change, whatever date its events carry. One exception: a terminal's journal may still name the old root in entries written before the phone heard of the change. The device signs those, not the root.
 
 This is the honest limit of "sovereign identity" in a regulated business. The merchant controls its credentials and can carry its signed history anywhere. The legal relationship stays with a KYB'd entity, which the platform must be able to freeze, recover and rebind.
 

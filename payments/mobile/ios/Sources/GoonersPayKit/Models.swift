@@ -14,8 +14,18 @@ public struct Problem: Codable, Sendable, Equatable {
 public struct Enrollment: Codable, Sendable, Equatable {
     public var merchantId: String
     public var tradeName: String
+    /// Nil when this phone creates the merchant's root key: the first one, or a lost one's replacement.
     public var rootNpub: String?
     public var expiresAt: String
+    /// The merchant's phones now: an owner's new phone signs a list that keeps the ones they still have.
+    public var devices: [EnrolledDevice]?
+}
+
+/// A phone as the merchant's device list names it.
+public struct EnrolledDevice: Codable, Sendable, Equatable {
+    public var deviceNpub: String
+    public var platform: String
+    public var label: String?
 }
 
 public struct DeviceCreate: Codable, Sendable, Equatable {
@@ -60,6 +70,8 @@ public struct Session: Codable, Sendable, Equatable {
     public var deviceId: String
     public var terminalId: String?
     public var accountId: String
+    /// The merchant's root key now: it changes when operations replace a lost or stolen one.
+    public var rootNpub: String?
     public var scopes: [String]?
 }
 

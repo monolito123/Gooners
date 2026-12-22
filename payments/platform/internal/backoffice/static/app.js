@@ -207,6 +207,10 @@ const lowerDetail = (r) => {
     default: return '';
   }
 };
+// Replacing a root key (docs/03 §4.4, runbook §4.15): two operators, one enrollment code.
+const rebindCause = { lost: 'Perdida', compromised: 'Comprometida' };
+const rebindStatus = { requested: ['Aguardando outro operador', 'warn'], approved: ['Aprovada: falta o aparelho novo', 'info'], completed: ['Concluída', 'ok'], rejected: ['Recusada', ''] };
+const frozenWhy = { root_key_compromised: 'chave raiz comprometida', root_key_changed: 'chave raiz trocada' };
 const programme = { visa_vamp: 'Visa VAMP', mastercard_ecm: 'Mastercard ECM', elo: 'Elo' };
 const watchLevel = { ok: ['Dentro', 'ok'], watch: ['Perto do limite', 'warn'], over: ['Acima do limite', 'bad'] };
 const caseKind = { deposit_screening: 'Depósito retido', travel_rule: 'Regra de viagem', merchant_kyb: 'KYB de lojista' };
@@ -263,12 +267,12 @@ views.queue = async () => {
   return [
     card('Esperando uma decisão',
       h('div', { class: 'kpis' }, kpi('KYB em análise', total('kyb_in_review'), true), kpi('Casos de compliance', total('open_cases')),
-        kpi('Revisões de fraude', total('open_risk_reviews')), kpi('Níveis de risco reduzidos', total('open_downgrades')), kpi('Exceções de conciliação', total('open_recon_exceptions')))),
+        kpi('Revisões de fraude', total('open_risk_reviews')), kpi('Níveis de risco reduzidos', total('open_downgrades')), kpi('Exceções de conciliação', total('open_recon_exceptions')), kpi('Trocas de chave raiz', total('open_root_rebinds')))),
     card('Por parceiro', muted('Cada número leva à tela que resolve. A plataforma guarda os depósitos que nenhuma cobrança reconhece e a conciliação de custódia.'),
       h('div', { class: 'table-wrap' }, h('table', {},
-        h('thead', {}, h('tr', {}, h('th', {}, 'Parceiro'), h('th', { class: 'num' }, 'KYB'), h('th', { class: 'num' }, 'Compliance'), h('th', { class: 'num' }, 'Fraude'), h('th', { class: 'num' }, 'Nível reduzido'), h('th', { class: 'num' }, 'Conciliação'))),
+        h('thead', {}, h('tr', {}, h('th', {}, 'Parceiro'), h('th', { class: 'num' }, 'KYB'), h('th', { class: 'num' }, 'Compliance'), h('th', { class: 'num' }, 'Fraude'), h('th', { class: 'num' }, 'Nível reduzido'), h('th', { class: 'num' }, 'Conciliação'), h('th', { class: 'num' }, 'Chave raiz'))),
         h('tbody', {}, S.tenants.map((t) => h('tr', {}, h('td', {}, h('a', { href: `#/merchants?t=${t.tenant_id}` }, tenantName(t.tenant_id)), h('br'), mono(t.tenant_id)),
-          cell(t, 'kyb_in_review', 'merchants'), cell(t, 'open_cases', 'compliance'), cell(t, 'open_risk_reviews', 'risk'), cell(t, 'open_downgrades', 'risk'), cell(t, 'open_recon_exceptions', 'recon'))))))),
+          cell(t, 'kyb_in_review', 'merchants'), cell(t, 'open_cases', 'compliance'), cell(t, 'open_risk_reviews', 'risk'), cell(t, 'open_downgrades', 'risk'), cell(t, 'open_recon_exceptions', 'recon'), cell(t, 'open_root_rebinds', 'access'))))))),
   ];
 };
 
@@ -354,6 +358,8 @@ views.merchant = async (id) => {
       } }, 'Mudar o nível do plano'))) : null));
   }
 
+  if (d.root) out.push(rootCard(m, d.root));
+
   const next = d.next_statuses || [];
   if (next.length || m.status === 'kyb_in_review') {
     const why = reasonField();
@@ -378,6 +384,71 @@ views.merchant = async (id) => {
   }
   return out;
 };
+
+/** A merchant's root key: the phones it authorizes, and replacing it when it is lost or stolen. */
+function rootCard(m, root) {
+  const at = tenantPath(`merchants/${encodeURIComponent(m.id)}/root-rebinds`);
+  const open = root.rebinds.find((r) => r.status === 'requested' || r.status === 'approved');
+  const f = root.payouts_frozen;
+  const kids = [
+    f ? h('p', {}, badge('Saídas de dinheiro paradas', 'bad'), ' ', h('span', { class: 'muted' }, `${frozenWhy[f.reason] || f.reason}${f.until ? `, até ${when(f.until)}` : ', até a decisão'}`)) : null,
+    kv([['Chave raiz', root.npub ? mono(root.npub) : (open ? 'removida: a nova vem com o próximo aparelho' : 'nenhuma ainda: vem com o primeiro aparelho')]]),
+    root.devices.length ? h('div', { class: 'table-wrap' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Aparelho'), h('th', {}, 'Terminal'), h('th', {}, 'Cadastro'), h('th', {}, ''))),
+      h('tbody', {}, root.devices.map((x) => h('tr', {}, h('td', {}, x.label || x.model || x.platform, h('div', { class: 'mono small muted' }, x.device_npub)), h('td', { class: 'mono' }, x.terminal_id || ''),
+        h('td', {}, when(x.created_at)), h('td', {}, badge(x.status === 'active' ? 'Ativo' : 'Revogado', x.status === 'active' ? 'ok' : ''))))))) : muted('Nenhum aparelho cadastrado.'),
+  ];
+  if (open) {
+    kids.push(rebindCard(open));
+  } else if (root.npub && m.status !== 'closed') {
+    const cause = select([['lost', 'Perdida: ninguém mais a tem'], ['compromised', 'Comprometida: outra pessoa pode ter']]);
+    const how = reasonField('Como o representante legal foi identificado de novo', 'prova de vida 8812, RG conferido, código no celular do cadastro');
+    kids.push(h('div', { class: 'decision' }, h('h3', {}, 'Trocar a chave raiz'),
+      muted('Quem troca a chave raiz passa a mandar nos aparelhos do lojista. Identifique o representante legal como no KYB; outro operador precisa aprovar (runbook §4.15). Se a chave foi comprometida, as saídas de dinheiro param já.'),
+      field('O que aconteceu com a chave', cause), how.field, h('div', { class: 'actions' }, h('button', { type: 'button', class: 'danger', onclick: async (e) => {
+        if (!needReason(how)) return;
+        if (await act(e.target, () => api('POST', at, { cause: cause.value, verification: how.value() }))) {
+          rerender('Troca pedida.', cause.value === 'compromised' ? 'As saídas de dinheiro pararam. Chame outro operador para decidir agora.' : 'Chame outro operador para decidir.');
+        }
+      } }, 'Pedir a troca'))));
+  }
+  const past = root.rebinds.filter((r) => r !== open);
+  if (past.length) {
+    kids.push(h('h3', {}, 'Trocas anteriores'), past.map((r) => h('div', { class: 'list-item' }, h('div', { class: 'what' }, badge(...(rebindStatus[r.status] || [r.status, ''])), ' ', `${rebindCause[r.cause] || r.cause} · pedida por ${r.requested_by}, decidida por ${r.decided_by}`,
+      h('div', { class: 'muted small' }, r.decision_note)), h('div', { class: 'muted small' }, when(r.completed_at || r.decided_at)))));
+  }
+  return card('Chave raiz e aparelhos', kids);
+}
+
+/** A replacement in progress: the other operator's decision, then the code for the new phone. */
+function rebindCard(r) {
+  const path = tenantPath(`root-rebinds/${encodeURIComponent(r.id)}`);
+  const mine = r.requested_by.toLowerCase() === S.me.email.toLowerCase();
+  const facts = kv([['Troca', mono(r.id)], ['Motivo', rebindCause[r.cause] || r.cause], ['Identificação', r.verification], ['Pedida por', `${r.requested_by}, ${when(r.requested_at)}`],
+    ['Aprovada por', r.decided_by ? `${r.decided_by}, ${when(r.decided_at)}` : ''], ['Nota', r.decision_note]]);
+  const status = h('p', {}, badge(...(rebindStatus[r.status] || [r.status, ''])));
+  if (r.status === 'approved') {
+    const code = h('div', { 'aria-live': 'polite' });
+    return h('div', { class: 'decision' }, h('h3', {}, 'Troca da chave raiz'), status, facts,
+      muted('Entregue o código só ao representante que você identificou, nunca por e-mail ou por quem ligou. O app do aparelho novo cria a chave nova ao digitá-lo; um código novo cancela o anterior.'), code,
+      h('div', { class: 'actions' }, h('button', { type: 'button', class: 'primary', onclick: async (e) => {
+        const c = await act(e.target, () => api('POST', `${path}/code`, {}));
+        if (c) code.replaceChildren(h('p', { class: 'code' }, c.code), muted(`Vale uma vez, até ${when(c.expires_at)}. Ele não aparece de novo.`));
+      } }, 'Gerar o código do aparelho novo')));
+  }
+  const note = reasonField('Nota (obrigatória: o que você conferiu)', 'liguei para o número do KYB; o dono confirmou');
+  const decide = (decision, title, detail) => async (e) => {
+    if (!needReason(note)) return;
+    if (decision === 'approve' && r.cause === 'compromised' && !confirm('Aprovar revoga agora todos os aparelhos do lojista, até ele cadastrar o novo. Continuar?')) return;
+    if (await act(e.target, () => api('POST', `${path}/decision`, { decision, note: note.value() }))) rerender(title, detail);
+  };
+  return h('div', { class: 'decision' }, h('h3', {}, 'Troca da chave raiz'), status, facts,
+    muted(mine ? 'Você pediu esta troca: outro operador precisa aprovar. Você pode retirá-la.'
+      : r.cause === 'compromised' ? 'Aprovar remove a chave antiga e revoga todos os aparelhos. Recusar libera as saídas de dinheiro, salvo a espera de uma troca anterior.'
+        : 'Aprovar deixa os aparelhos atuais vendendo até o novo listar os que ficam. Fale com o representante por um contato do KYB, não pelo que ele deu agora.'),
+    note.field, h('div', { class: 'actions' },
+      mine ? null : h('button', { type: 'button', class: 'danger', onclick: decide('approve', 'Troca aprovada.', 'Gere o código quando o representante estiver com o aparelho novo na mão.') }, 'Aprovar a troca'),
+      h('button', { type: 'button', onclick: decide('reject', mine ? 'Pedido retirado.' : 'Troca recusada.', 'Nada mudou na chave do lojista.') }, mine ? 'Retirar o pedido' : 'Recusar')));
+}
 
 views.compliance = async () => {
   const status = select([['open', 'Abertos'], ['released', 'Liberados'], ['blocked', 'Bloqueados'], ['closed', 'Encerrados'], ['all', 'Todos']]);
@@ -473,7 +544,7 @@ views.recon = async () => {
 };
 
 views.access = async () => {
-  const l = await api('GET', tenantPath('api-keys'));
+  const [l, rebinds] = await Promise.all([api('GET', tenantPath('api-keys')), api('GET', tenantPath('root-rebinds'))]);
   const why = reasonField();
   const keys = l.data.length ? h('div', { class: 'table-wrap' }, h('table', {},
     h('thead', {}, h('tr', {}, h('th', {}, 'Nome'), h('th', {}, 'Chave'), h('th', {}, 'Escopos'), h('th', {}, 'Expira'), h('th', {}, ''))),
@@ -487,6 +558,9 @@ views.access = async () => {
   const term = input({ placeholder: 'T7Q2M9KX', autocomplete: 'off', maxlength: '8' });
   const twhy = reasonField();
   return [
+    rebinds.data.length ? card('Trocas de chave raiz em andamento', muted('Cada uma espera outro operador ou o aparelho novo do lojista (runbook §4.15).'),
+      rebinds.data.map((r) => h('div', { class: 'list-item' }, h('div', { class: 'what' }, h('a', { href: `#/merchant/${encodeURIComponent(r.merchant_id)}` }, r.trade_name), h('div', { class: 'small' }, `${rebindCause[r.cause] || r.cause} · pedida por ${r.requested_by}`)),
+        h('div', {}, badge(...(rebindStatus[r.status] || [r.status, '']))), h('div', { class: 'muted small' }, when(r.requested_at))))) : null,
     card('Chaves de API', muted('Uma chave vazada é revogada aqui; emitir a nova continua no comando apikey, que mostra a chave uma única vez (runbook §4.5).'), why.field, keys),
     card('Revogar um terminal', muted('Aparelho perdido, roubado ou desativado: o certificado deixa de autenticar e o terminal não autoriza mais (runbook §4.4).'),
       h('div', { class: 'row' }, field('Terminal', term), twhy.field),

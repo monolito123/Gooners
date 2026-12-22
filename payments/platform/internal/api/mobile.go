@@ -116,7 +116,7 @@ func enrollmentCode(r *http.Request) string {
 
 // getEnrollment serves GET /v1/enrollment: what the phone needs to build its device list.
 func (s *Server) getEnrollment(w http.ResponseWriter, r *http.Request) {
-	_, e, err := s.svc.LookupEnrollment(r.Context(), enrollmentCode(r))
+	e, err := s.svc.LookupEnrollment(r.Context(), enrollmentCode(r))
 	if err != nil {
 		if errors.Is(err, mobileauth.ErrUnauthorized) && s.countFailure(w, r) {
 			return
@@ -129,7 +129,7 @@ func (s *Server) getEnrollment(w http.ResponseWriter, r *http.Request) {
 
 // enroll serves POST /v1/enrollment: the phone registers itself with a single-use code.
 func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
-	if _, _, err := s.svc.LookupEnrollment(r.Context(), enrollmentCode(r)); err != nil {
+	if _, err := s.svc.LookupEnrollment(r.Context(), enrollmentCode(r)); err != nil {
 		if errors.Is(err, mobileauth.ErrUnauthorized) && s.countFailure(w, r) {
 			return
 		}
@@ -160,7 +160,7 @@ func (s *Server) registerDevice(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	d, err := s.svc.RegisterDevice(r.Context(), p.tenantID, r.PathValue("id"), in, p.actor(), false)
+	d, err := s.svc.RegisterDevice(r.Context(), p.tenantID, r.PathValue("id"), in, p.actor())
 	if err != nil {
 		s.fail(w, r, err)
 		return

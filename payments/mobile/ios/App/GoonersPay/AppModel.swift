@@ -8,8 +8,11 @@ enum Screen: Equatable {
     case setup
     /// The owner writes down the merchant root key before anything else (docs/03 §4.1).
     case backup(nsec: String)
-    /// A cashier phone waits for the owner's phone to add it to the device list.
-    case awaitingApproval(npub: String, tradeName: String)
+    /// A cashier phone waits for the owner's phone to add it to the device list. While its
+    /// pairing code is good, an owner who lost that phone can type the root key instead.
+    case awaitingApproval(npub: String, tradeName: String, canTypeRoot: Bool)
+    /// The owner's new phone, with the root key at hand: which of the merchant's phones stay (docs/03 §4.4).
+    case keepDevices(tradeName: String, devices: [DeviceList.Entry])
     case home
 }
 
@@ -214,12 +217,23 @@ final class AppModel {
             } else if isOwner && !settings.rootBackedUp {
                 screen = .backup(nsec: try await withKey(.root) { $0.nsec() })
             } else if settings.deviceID.isEmpty {
-                screen = .awaitingApproval(npub: ownNpub ?? "", tradeName: settings.tradeName)
+                screen = awaitingApproval()
             } else {
-                try await login()
-                screen = .home
+                do {
+                    try await login()
+                    screen = .home
+                } catch let e as APIError where e.deviceNotListed {
+                    // Removed by the owner, or by operations when a stolen root key was replaced:
+                    // the owner can add it back, and unpairing leads to a new code.
+                    message = Wording.removed
+                    screen = awaitingApproval()
+                }
             }
         }
+    }
+
+    private func awaitingApproval() -> Screen {
+        .awaitingApproval(npub: ownNpub ?? "", tradeName: settings.tradeName, canTypeRoot: pairing?.enrollment.rootNpub != nil)
     }
 
     private func login() async throws {
@@ -249,12 +263,28 @@ final class AppModel {
         keepTerminalCertificate(api, a)
         settings.deviceID = session.deviceId
         settings.merchantID = session.merchantId
-        if settings.merchantRootPub.isEmpty, let npub = try await a.merchant().rootNpub {
-            // A cashier phone learns the root key from the merchant; its journal starts now.
-            settings.merchantRootPub = try Bech32.decode(hrp: "npub", npub).hex
-            journal()?.append("session_start")
-        }
+        try learnRoot(session.rootNpub)
         syncJournal()
+    }
+
+    /// The merchant's root key as the platform has it. A cashier phone learns it at its first
+    /// login, and its journal starts then; a phone that outlived a replacement names the new key
+    /// from here on, and forgets the old one if it was the owner's: it authorizes nothing now.
+    private func learnRoot(_ npub: String?) throws {
+        guard let npub else { return }
+        let root = try Bech32.decode(hrp: "npub", npub).hex
+        if root == settings.merchantRootPub { return }
+        let first = settings.merchantRootPub.isEmpty
+        settings.merchantRootPub = root
+        box.journal.journal = nil
+        let j = journal()
+        if first { j?.append("session_start") }
+        if isOwner {
+            vault.remove(.root)
+            settings.deviceList = []
+            devices = []
+            message = "A chave da loja foi trocada. Este aparelho continua vendendo; quem gerencia os aparelhos agora é o celular novo do dono."
+        }
     }
 
     /// The terminal's certificate (docs/05 §2.4): its first one now, then a renewal over mutual
@@ -271,8 +301,23 @@ final class AppModel {
         }
     }
 
+    /// A pairing under way: its code, and the root key the owner typed, until the phone is enrolled.
+    private final class Pairing {
+        let code: String
+        let enrollment: Enrollment
+        var root: NostrKeys?
+
+        init(code: String, enrollment: Enrollment) {
+            self.code = code
+            self.enrollment = enrollment
+        }
+    }
+
+    @ObservationIgnored private var pairing: Pairing?
+
     /// Pairs this phone with the merchant the enrollment code names. On the merchant's first
-    /// phone it also creates the root key, which authorizes every later device.
+    /// phone it also creates the root key, which authorizes every later device; so it does when
+    /// operations replace a lost one, after the owner says which phones stay.
     func pair(apiURL: String, code rawCode: String, sandboxCardKey: String) {
         run { [self] in
             guard vault.deviceIsSecure else { throw AppError.noScreenLock }
@@ -282,8 +327,7 @@ final class AppModel {
             guard url.lowercased().hasPrefix("https://") else { throw AppError.notHTTPS } // only the sandbox on a Mac is plain HTTP
             #endif
             let code = rawCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-            let api = Self.api(url)
-            let enrollment = try await api.lookupEnrollment(code: code)
+            let enrollment = try await Self.api(url).lookupEnrollment(code: code)
             forget()
             settings.apiURL = url
             settings.sandboxCardKey = sandboxCardKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -294,29 +338,75 @@ final class AppModel {
             do {
                 try vault.store(.device, device)
                 settings.devicePubkey = device.publicKeyHex
+                pairing = Pairing(code: code, enrollment: enrollment)
                 if enrollment.rootNpub != nil {
-                    screen = .awaitingApproval(npub: device.npub, tradeName: enrollment.tradeName)
-                    return
+                    screen = awaitingApproval()
+                } else if enrollment.devices?.isEmpty == false {
+                    screen = try keepDevicesScreen(enrollment)
+                } else {
+                    try await enrollOwner(stay: [])
                 }
-                let root = NostrKeys.generate()
-                defer { root.wipe() }
-                try vault.store(.root, root)
-                let entries = [DeviceList.Entry(pubkeyHex: device.publicKeyHex, platform: "ios", label: Self.model)]
-                let now = Int64(Date().timeIntervalSince1970)
-                let list = try DeviceList.event(root: root, merchantID: enrollment.merchantId, devices: entries, createdAt: now)
-                let evidence = await integrity.evidence(devicePubkeyHex: device.publicKeyHex)
-                let created = try await api.enroll(code: code, DeviceCreate(deviceNpub: device.npub, platform: "ios", model: Self.model,
-                                                                            attestation: evidence, authorizationEvent: list))
-                settings.deviceID = created.id
-                settings.merchantRootPub = root.publicKeyHex
-                settings.deviceList = entries
-                settings.deviceListAt = now
-                devices = entries
-                screen = .backup(nsec: root.nsec())
             } catch {
                 forget()
                 throw error
             }
+        }
+    }
+
+    private func keepDevicesScreen(_ e: Enrollment) throws -> Screen {
+        .keepDevices(tradeName: e.tradeName, devices: try (e.devices ?? []).map(DeviceList.entry))
+    }
+
+    /// The owner lost their phone and typed the root key they wrote down: this phone takes its place.
+    func typeRoot(_ nsec: String) {
+        run { [self] in
+            guard let p = pairing, let npub = p.enrollment.rootNpub else { return }
+            p.root?.wipe()
+            p.root = try WrittenRootKey.read(nsec, rootNpub: npub)
+            if p.enrollment.devices?.isEmpty == false {
+                screen = try keepDevicesScreen(p.enrollment)
+            } else {
+                try await enrollOwner(stay: [])
+            }
+        }
+    }
+
+    /// The owner said which phones stay; the others lose access as this one is enrolled.
+    func keepDevices(_ stay: [DeviceList.Entry]) {
+        run { [self] in try await enrollOwner(stay: stay) }
+    }
+
+    /// Enrolls this phone as the owner's: the root key (typed, or born here) signs the list it heads.
+    private func enrollOwner(stay: [DeviceList.Entry]) async throws {
+        guard let p = pairing else { return }
+        let own = settings.devicePubkey
+        let entries = try DeviceList.first(own: DeviceList.Entry(pubkeyHex: own, platform: "ios", label: Self.model), stay: stay)
+        let root = p.root ?? NostrKeys.generate()
+        let now = Int64(Date().timeIntervalSince1970)
+        do {
+            try vault.store(.root, root)
+            let list = try DeviceList.event(root: root, merchantID: p.enrollment.merchantId, devices: entries, createdAt: now)
+            let evidence = await integrity.evidence(devicePubkeyHex: own)
+            settings.deviceID = try await Self.api(settings.apiURL).enroll(code: p.code, DeviceCreate(
+                deviceNpub: Bech32.npub(own), platform: "ios", model: Self.model, attestation: evidence, authorizationEvent: list)).id
+        } catch {
+            vault.remove(.root) // it authorized nothing; the code is good for another try
+            throw error
+        }
+        pairing = nil
+        settings.merchantRootPub = root.publicKeyHex
+        settings.deviceList = entries
+        settings.deviceListAt = now
+        settings.rootBackedUp = p.root != nil
+        devices = entries
+        let nsec = root.nsec()
+        root.wipe()
+        if p.root == nil {
+            screen = .backup(nsec: nsec)
+        } else {
+            screen = .loading // enrolled: a login that fails now is tried again from there
+            try await login()
+            screen = .home
         }
     }
 
@@ -335,7 +425,7 @@ final class AppModel {
             do {
                 try await login()
                 screen = .home
-            } catch let e as APIError where e.status == 401 {
+            } catch let e as APIError where e.deviceNotListed {
                 message = "Este aparelho ainda não foi autorizado. Peça ao dono para adicioná-lo em Aparelhos."
             }
         }
@@ -525,6 +615,8 @@ final class AppModel {
     }
 
     private func forget() {
+        pairing?.root?.wipe()
+        pairing = nil
         certificateKeeper?.cancel()
         certificateKeeper = nil
         terminalCertificates.forget()

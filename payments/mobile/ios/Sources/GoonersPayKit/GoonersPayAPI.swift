@@ -18,6 +18,9 @@ public struct APIError: Error, Sendable, CustomStringConvertible {
 
     /// The platform wants this device's attestation with the login (an owner-added phone).
     public var attestationRequired: Bool { status == 401 && (problem?.detail ?? "").contains("attestation_required") }
+
+    /// This phone is not on the merchant's device list: not added yet, or removed from it.
+    public var deviceNotListed: Bool { status == 401 && (problem?.detail ?? "").contains("not an active device") }
 }
 
 /// Refuses redirects (a session token must never follow a 3xx to another host) and, with

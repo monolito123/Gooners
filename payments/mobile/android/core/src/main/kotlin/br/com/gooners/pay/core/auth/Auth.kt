@@ -1,7 +1,9 @@
 package br.com.gooners.pay.core.auth
 
+import br.com.gooners.pay.core.api.EnrolledDevice
 import br.com.gooners.pay.core.base64
 import br.com.gooners.pay.core.base64Url
+import br.com.gooners.pay.core.nostr.Bech32
 import br.com.gooners.pay.core.nostr.Event
 import br.com.gooners.pay.core.nostr.NostrKeys
 import br.com.gooners.pay.core.randomBytes
@@ -101,13 +103,35 @@ object KeyAttestation {
 /** The merchant root key's device authorization list (kind 17710, docs/03 §4.2). */
 object DeviceList {
     const val KIND = 17710
+    const val MAX = 20
 
     data class Entry(val pubkeyHex: String, val platform: String, val label: String)
 
+    /** A phone the platform lists, as an entry of the next list. */
+    fun entry(d: EnrolledDevice) = Entry(Bech32.decode("npub", d.deviceNpub).toHex(), d.platform, d.label.orEmpty())
+
+    /** The first list a phone signs as the owner's: itself, then the phones the owner still has (docs/03 §4.4). */
+    fun first(own: Entry, stay: List<Entry>): List<Entry> = (listOf(own) + stay.filter { it.pubkeyHex != own.pubkeyHex })
+        .also { require(it.size <= MAX) { "Uma loja tem até $MAX aparelhos. Desmarque pelo menos um." } }
+
     fun event(root: NostrKeys, merchantId: String, devices: List<Entry>, createdAt: Long, aux: ByteArray? = null): Event {
-        require(devices.size in 1..20) { "a device list holds 1 to 20 devices" }
+        require(devices.size in 1..MAX) { "a device list holds 1 to $MAX devices" }
         val tags = mutableListOf(listOf("v", "1"), listOf("merchant", merchantId))
         devices.forEach { tags += listOf("device", it.pubkeyHex, it.platform, it.label.take(40), createdAt.toString()) }
         return Event(createdAt = createdAt, kind = KIND, tags = tags, content = "").signedBy(root, aux)
+    }
+}
+
+/** The merchant's root key, typed on a new phone from the paper the owner wrote it on (docs/03 §4.4). */
+object WrittenRootKey {
+    /** The key, once its checksum and the merchant's npub match. The caller wipes it. */
+    fun read(typed: String, rootNpub: String): NostrKeys {
+        val key = runCatching { NostrKeys.fromNsec(typed.filterNot(Char::isWhitespace)) }.getOrNull()
+        requireNotNull(key) { "A chave digitada não confere. Ela começa com nsec1: compare letra por letra com o papel." }
+        if (key.npub != rootNpub) {
+            key.wipe()
+            throw IllegalArgumentException("Esta não é a chave desta loja. Confira se é o papel certo.")
+        }
+        return key
     }
 }

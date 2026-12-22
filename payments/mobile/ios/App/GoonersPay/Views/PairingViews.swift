@@ -80,6 +80,7 @@ struct AwaitingApprovalView: View {
     @Environment(AppModel.self) private var model
     let npub: String
     let tradeName: String
+    let canTypeRoot: Bool
 
     var body: some View {
         ScrollView {
@@ -92,10 +93,77 @@ struct AwaitingApprovalView: View {
                 Button("Continuar") { model.checkApproval() }
                     .buttonStyle(.primary)
                     .disabled(model.busy)
+                if canTypeRoot {
+                    NavigationLink("Sou o dono e perdi o outro celular") { TypeRootKeyView(tradeName: tradeName) }
+                }
                 Button("Cancelar pareamento", role: .destructive) { model.unpair() }
             }
             .padding()
         }
         .navigationTitle("Autorize este aparelho")
+    }
+}
+
+/// The root key the owner wrote down, on the phone that replaces the one they lost.
+struct TypeRootKeyView: View {
+    @Environment(AppModel.self) private var model
+    let tradeName: String
+    @State private var key = ""
+
+    var body: some View {
+        Form {
+            Section {
+                Text("É a chave que você anotou no papel quando pareou o primeiro celular da \(tradeName). Ela começa com nsec1. Este aparelho passa a ser o do dono.")
+                    .foregroundStyle(Theme.textSecondary)
+                TextField("Chave da loja", text: $key, axis: .vertical)
+                    .font(.system(.body, design: .monospaced))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .privacySensitive()
+            }
+            Section {
+                Button("Usar esta chave") { model.typeRoot(key) }
+                    .buttonStyle(.primary)
+                    .disabled(model.busy || key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .listRowInsets(EdgeInsets())
+            }
+        }
+        .navigationTitle("Digite a chave da loja")
+    }
+}
+
+/// The owner's new phone: which of the merchant's phones stay on its list (docs/03 §4.4).
+struct KeepDevicesView: View {
+    @Environment(AppModel.self) private var model
+    let tradeName: String
+    let devices: [DeviceList.Entry]
+    @State private var out: Set<String> = []
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(devices, id: \.self) { d in
+                    Toggle(isOn: Binding(get: { !out.contains(d.pubkeyHex) }, set: { stays in
+                        if stays { out.remove(d.pubkeyHex) } else { out.insert(d.pubkeyHex) }
+                    })) {
+                        VStack(alignment: .leading) {
+                            Text(d.label.isEmpty ? (d.platform == "ios" ? "iPhone" : "Android") : d.label)
+                            Text("\(((try? Bech32.npub(d.pubkeyHex)) ?? "").prefix(16))…")
+                                .font(.system(.footnote, design: .monospaced)).foregroundStyle(Theme.textSecondary)
+                        }
+                    }
+                }
+            } footer: {
+                Text("Estes celulares vendem hoje pela \(tradeName). Desligue o que você perdeu ou não reconhece: ele para na hora.")
+            }
+            Section {
+                Button("Continuar") { model.keepDevices(devices.filter { !out.contains($0.pubkeyHex) }) }
+                    .buttonStyle(.primary)
+                    .disabled(model.busy)
+                    .listRowInsets(EdgeInsets())
+                Button("Cancelar pareamento", role: .destructive) { model.unpair() }
+            }
+        }
+        .navigationTitle("Quais aparelhos continuam?")
     }
 }

@@ -1,7 +1,9 @@
 package br.com.gooners.pay.core.wording
 
 import br.com.gooners.pay.core.Money
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 /**
@@ -52,10 +54,23 @@ object Wording {
     /** What the rolling reserve is for, beside its amount. */
     const val RESERVE = "Parte de cada antecipação fica guardada para cobrir contestações e volta para o saldo nestas datas:"
 
+    /** What a phone that lost its place on the merchant's list says at login. */
+    const val REMOVED = "Este aparelho não está na lista da loja. Peça ao dono para adicioná-lo, ou cancele o pareamento e use um código novo."
+
+    /** Money waits after the merchant's root key changed, or while it is replaced (docs/03 §4.4). */
+    private fun frozen(detail: String, zone: ZoneId): String {
+        val until = Regex("until (\\S+Z)").find(detail)?.let { runCatching { Instant.parse(it.groupValues[1]) }.getOrNull() }
+            ?: return "Os saques estão parados enquanto a chave da loja é trocada. As vendas continuam. Fale com o suporte."
+        val day = DateTimeFormatter.ofPattern("dd/MM 'às' HH:mm").withZone(zone).format(until)
+        return "Os saques voltam em $day. A chave da loja foi trocada, e o dinheiro espera um dia por segurança. As vendas continuam."
+    }
+
     /** An API failure as a calm sentence. */
-    fun calm(status: Int, detail: String?): String {
+    fun calm(status: Int, detail: String?, zone: ZoneId = ZoneId.systemDefault()): String {
         val d = detail.orEmpty()
         return when {
+            "payouts are frozen" in d -> frozen(d, zone)
+            status == 409 && "root key" in d -> "A chave da loja está sendo trocada. Até lá, só entram aparelhos com o código que o suporte entrega ao dono."
             status == 0 -> "Sem conexão com a goonersPAY. Nada foi enviado. Confira a internet e tente de novo."
             status == 401 -> "A sessão deste aparelho terminou. Nada mudou. Abra o app de novo."
             status == 403 -> "Este aparelho não pode fazer isso. Peça ao dono da loja."

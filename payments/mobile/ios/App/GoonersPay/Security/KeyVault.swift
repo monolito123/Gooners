@@ -177,6 +177,11 @@ final class KeyVault: @unchecked Sendable {
         }
     }
 
+    /// Forgets one key.
+    func remove(_ name: KeyName) {
+        SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: "nostr." + name.rawValue] as CFDictionary)
+    }
+
     /// Forgets every key: unpairing this phone.
     func wipe() {
         SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service] as CFDictionary)

@@ -49,6 +49,10 @@ func (s *Server) routes(mux *http.ServeMux) {
 	api("POST /ops/api/tenants/{tenant}/merchants/{id}/tier", s.merchantTier)
 	api("POST /ops/api/tenants/{tenant}/merchants/{id}/downgrades/{reason}/clear", s.clearDowngrade)
 	api("GET /ops/api/tenants/{tenant}/downgrades", s.downgrades)
+	api("GET /ops/api/tenants/{tenant}/root-rebinds", s.rootRebinds)
+	api("POST /ops/api/tenants/{tenant}/merchants/{id}/root-rebinds", s.requestRootRebind)
+	api("POST /ops/api/tenants/{tenant}/root-rebinds/{id}/decision", s.decideRootRebind)
+	api("POST /ops/api/tenants/{tenant}/root-rebinds/{id}/code", s.rootRebindCode)
 	api("GET /ops/api/tenants/{tenant}/cases", s.cases)
 	api("POST /ops/api/tenants/{tenant}/cases/{id}/decision", s.decideCase)
 	api("GET /ops/api/tenants/{tenant}/risk-reviews", s.riskReviews)
@@ -145,8 +149,8 @@ func (s *Server) merchants(w http.ResponseWriter, r *http.Request, _ *operator) 
 }
 
 // merchant is a merchant with its full KYB result (the registry's data, every finding and the
-// screening: for operators only), what is advanced to it and why, and the statuses it may
-// move to.
+// screening: for operators only), what is advanced to it and why, its root key and phones, and
+// the statuses it may move to.
 func (s *Server) merchant(w http.ResponseWriter, r *http.Request, _ *operator) {
 	ctx, tenant, id := r.Context(), r.PathValue("tenant"), r.PathValue("id")
 	m, err := s.svc.GetMerchant(ctx, tenant, id)
@@ -166,6 +170,10 @@ func (s *Server) merchant(w http.ResponseWriter, r *http.Request, _ *operator) {
 		s.fail(w, r, err)
 		return
 	}
+	if out["root"], err = s.svc.MerchantRootKey(ctx, tenant, id); err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -176,6 +184,68 @@ func (s *Server) downgrades(w http.ResponseWriter, r *http.Request, _ *operator)
 		return
 	}
 	writeJSON(w, http.StatusOK, page[payments.Downgrade]{l, false})
+}
+
+// rootRebinds are the root key replacements waiting for someone (runbook §4.15).
+func (s *Server) rootRebinds(w http.ResponseWriter, r *http.Request, _ *operator) {
+	l, err := s.svc.RootRebinds(r.Context(), r.PathValue("tenant"), "")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, page[payments.RootRebind]{l, false})
+}
+
+func (s *Server) requestRootRebind(w http.ResponseWriter, r *http.Request, op *operator) {
+	var in struct{ Cause, Verification string }
+	if !decode(w, r, &in) {
+		return
+	}
+	how, ok := reason(w, r, "verification", in.Verification)
+	if !ok {
+		return
+	}
+	rb, err := s.svc.RequestRootRebind(r.Context(), r.PathValue("tenant"), r.PathValue("id"), in.Cause, how, op.Email)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, rb)
+}
+
+// decideRootRebind approves or rejects: the service refuses an approval by the operator who
+// asked.
+func (s *Server) decideRootRebind(w http.ResponseWriter, r *http.Request, op *operator) {
+	var in struct{ Decision, Note string }
+	if !decode(w, r, &in) {
+		return
+	}
+	if in.Decision != "approve" && in.Decision != "reject" {
+		problem(w, r, http.StatusUnprocessableEntity, "invalid-request", "Invalid request", "decision is approve or reject")
+		return
+	}
+	note, ok := reason(w, r, "note", in.Note)
+	if !ok {
+		return
+	}
+	rb, err := s.svc.DecideRootRebind(r.Context(), r.PathValue("tenant"), r.PathValue("id"), in.Decision == "approve", note, op.Email)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, rb)
+}
+
+func (s *Server) rootRebindCode(w http.ResponseWriter, r *http.Request, op *operator) {
+	if !decode(w, r, &struct{}{}) {
+		return
+	}
+	c, err := s.svc.RootRebindCode(r.Context(), r.PathValue("tenant"), r.PathValue("id"), op.Email)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, c)
 }
 
 func (s *Server) merchantTier(w http.ResponseWriter, r *http.Request, op *operator) {

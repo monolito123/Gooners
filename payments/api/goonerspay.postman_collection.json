@@ -109,7 +109,7 @@
                 "enrollment"
               ]
             },
-            "description": "Resolve an enrollment code before building the device list\n\nA phone presents a single-use enrollment code (Authorization: Enrollment <code>) and learns\nwhich merchant it is enrolling for, and whether the merchant already has a root key.\nWithout one, this phone creates it.\n"
+            "description": "Resolve an enrollment code before building the device list\n\nA phone presents a single-use enrollment code (Authorization: Enrollment <code>) and learns\nwhich merchant it is enrolling for, and whether the merchant already has a root key.\nWithout root_npub, this phone creates the root key: it is the merchant's first, or it\nbrings the one that replaces a lost or compromised key (docs/03 §4.4). devices are the\nphones the merchant has now, so an owner's new phone can keep some of them in the list it\nsigns; the others lose access when it enrolls.\n"
           }
         },
         {
@@ -136,7 +136,7 @@
                 "enrollment"
               ]
             },
-            "description": "Enroll this phone with a single-use code\n\nSame body as POST /v1/merchants/{id}/devices. The code is spent. On the merchant's first\nenrollment the device list's signer becomes the merchant's root key.\n",
+            "description": "Enroll this phone with a single-use code\n\nSame body as POST /v1/merchants/{id}/devices. The code is spent. On the merchant's first\nenrollment, and with the code of an approved root key replacement, the device list's\nsigner becomes the merchant's root key; a replacement refuses any key the merchant used\nbefore, and money then waits 24 hours before it can leave (payouts_frozen).\n",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"device_npub\": \"npub1dg3wg0xfhkl044l50narr545m2j2za3ygkmygvzm3kdfp7m7ml3q22cfxr\",\n  \"platform\": \"android\",\n  \"model\": \"Pixel 9\",\n  \"attestation\": {\n    \"type\": \"android_key_attestation\",\n    \"certificate_chain\": [\n      \"MIICyjCCAm+gAwIBAgIBATAKBggqhkjOPQQDAjA5MQwwCgYDVQQMDANURUUxKTAnBgNVBAUTIGQ0Y2Q2…\"\n    ],\n    \"play_integrity_token\": \"eyJhbGciOiJBMjU2S1ciLCJlbmMiOiJBMjU2R0NNIn0…\"\n  },\n  \"authorization_event\": {\n    \"id\": \"eeb8fda719fa5813d637989236a770842af723e978911f8c8506f14f4923e8bf\",\n    \"pubkey\": \"f8a0ec16b67563d55336c381b5703960ef8b379c1e1a6ad2824efd26f1cfbfb0\",\n    \"created_at\": 1793275930,\n    \"kind\": 17710,\n    \"tags\": [\n      [\n        \"v\",\n        \"1\"\n      ],\n      [\n        \"merchant\",\n        \"mer_01JB8Z2K5D6F7G8H9J0K1M2N3P\"\n      ],\n      [\n        \"device\",\n        \"6a22e43cc9bdbefad7f47cfa31d2b4daa4a1762445b644305b8d9a90fb7edfe2\",\n        \"android\",\n        \"Caixa 1\",\n        \"1793275930\"\n      ],\n      [\n        \"device\",\n        \"68c56c9650ef52109ce0b18e95f24b0082da5fcb8bb7aed70728b086960a0510\",\n        \"ios\",\n        \"iPad balcão\",\n        \"1793275930\"\n      ]\n    ],\n    \"content\": \"\",\n    \"sig\": \"b19a1314953b8b64b8bc51bdac2ef1d9350d64e6b8818d28bd23d394a51c35239dadfdcc491ac62379d86587af0123317ce08f81ad6fb8dd244911abbef222ad\"\n  }\n}",
@@ -423,7 +423,7 @@
                 }
               ]
             },
-            "description": "Bind a device key authorized by the merchant root key",
+            "description": "Bind a device key authorized by the merchant root key\n\nWhile the merchant's root key is being replaced (docs/03 §4.4) this answers 409: once the\nreplacement is approved, or as soon as the key is reported compromised, phones enroll only\nwith the code operations hand to the legal representative.\n",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"device_npub\": \"npub1dg3wg0xfhkl044l50narr545m2j2za3ygkmygvzm3kdfp7m7ml3q22cfxr\",\n  \"platform\": \"android\",\n  \"model\": \"Pixel 9\",\n  \"attestation\": {\n    \"type\": \"android_key_attestation\",\n    \"certificate_chain\": [\n      \"MIICyjCCAm+gAwIBAgIBATAKBggqhkjOPQQDAjA5MQwwCgYDVQQMDANURUUxKTAnBgNVBAUTIGQ0Y2Q2…\"\n    ],\n    \"play_integrity_token\": \"eyJhbGciOiJBMjU2S1ciLCJlbmMiOiJBMjU2R0NNIn0…\"\n  },\n  \"authorization_event\": {\n    \"id\": \"eeb8fda719fa5813d637989236a770842af723e978911f8c8506f14f4923e8bf\",\n    \"pubkey\": \"f8a0ec16b67563d55336c381b5703960ef8b379c1e1a6ad2824efd26f1cfbfb0\",\n    \"created_at\": 1793275930,\n    \"kind\": 17710,\n    \"tags\": [\n      [\n        \"v\",\n        \"1\"\n      ],\n      [\n        \"merchant\",\n        \"mer_01JB8Z2K5D6F7G8H9J0K1M2N3P\"\n      ],\n      [\n        \"device\",\n        \"6a22e43cc9bdbefad7f47cfa31d2b4daa4a1762445b644305b8d9a90fb7edfe2\",\n        \"android\",\n        \"Caixa 1\",\n        \"1793275930\"\n      ],\n      [\n        \"device\",\n        \"68c56c9650ef52109ce0b18e95f24b0082da5fcb8bb7aed70728b086960a0510\",\n        \"ios\",\n        \"iPad balcão\",\n        \"1793275930\"\n      ]\n    ],\n    \"content\": \"\",\n    \"sig\": \"b19a1314953b8b64b8bc51bdac2ef1d9350d64e6b8818d28bd23d394a51c35239dadfdcc491ac62379d86587af0123317ce08f81ad6fb8dd244911abbef222ad\"\n  }\n}",

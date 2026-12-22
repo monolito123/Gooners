@@ -103,6 +103,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -113,6 +114,7 @@ import br.com.gooners.pay.MainViewModel
 import br.com.gooners.pay.Screen
 import br.com.gooners.pay.Tab as AppTab
 import br.com.gooners.pay.core.Money
+import br.com.gooners.pay.core.auth.DeviceList
 import br.com.gooners.pay.core.checkout.CheckoutState
 import br.com.gooners.pay.core.nostr.Bech32
 import br.com.gooners.pay.core.sandbox.EmvApplication
@@ -146,10 +148,13 @@ fun AppRoot(vm: MainViewModel, bright: Boolean = false) {
                 SunlightOffer(accept = { vm.setSunlightAuto(true) }, dismiss = { offerDismissed = true })
             }
             when (val s = screen) {
-                Screen.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                Screen.Loading -> Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
+                    if (busy) CircularProgressIndicator() else PrimaryButton("Tentar de novo") { vm.resume() }
+                }
                 Screen.Setup -> SetupScreen(vm, busy)
                 is Screen.Backup -> BackupScreen(s.nsec, busy, vm::backedUp)
-                is Screen.AwaitingApproval -> AwaitingApprovalScreen(s, busy, vm::checkApproval, vm::unpair)
+                is Screen.AwaitingApproval -> AwaitingApprovalScreen(s, busy, vm::checkApproval, vm::typeRoot, vm::unpair)
+                is Screen.KeepDevices -> KeepDevicesScreen(s, busy, vm::keepDevices, vm::unpair)
                 Screen.Home -> HomeScreen(vm)
             }
         }
@@ -241,12 +246,52 @@ private fun BackupScreen(nsec: String, busy: Boolean, done: () -> Unit) = Page {
 }
 
 @Composable
-private fun AwaitingApprovalScreen(s: Screen.AwaitingApproval, busy: Boolean, check: () -> Unit, cancel: () -> Unit) = Page {
+private fun AwaitingApprovalScreen(s: Screen.AwaitingApproval, busy: Boolean, check: () -> Unit, typeRoot: (String) -> Unit, cancel: () -> Unit) = Page {
+    var typing by rememberSaveable { mutableStateOf(false) }
+    if (typing) TypeRootKey(s.tradeName, busy, typeRoot) { typing = false } else AwaitOwner(s, busy, check, { typing = true }, cancel)
+}
+
+/** The root key the owner wrote down, on the phone that replaces the one they lost. */
+@Composable
+private fun TypeRootKey(tradeName: String, busy: Boolean, use: (String) -> Unit, back: () -> Unit) {
+    var key by remember { mutableStateOf("") } // never saved: it lives only while this screen is open
+    Title("Digite a chave da loja")
+    Hint("É a chave que você anotou no papel quando pareou o primeiro celular da $tradeName. Ela começa com nsec1. Este aparelho passa a ser o do dono.")
+    OutlinedTextField(key, { key = it }, label = { Text("Chave da loja") }, textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace),
+        keyboardOptions = KeyboardOptions(KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Password), modifier = Modifier.fillMaxWidth())
+    PrimaryButton("Usar esta chave", enabled = !busy && key.isNotBlank()) { use(key) }
+    TextButton(back, Modifier.fillMaxWidth(), border = controlBorder) { Text("Voltar") }
+}
+
+@Composable
+private fun AwaitOwner(s: Screen.AwaitingApproval, busy: Boolean, check: () -> Unit, typeRoot: () -> Unit, cancel: () -> Unit) {
     Title("Autorize este aparelho")
     Hint("No celular do dono da ${s.tradeName}, abra Aparelhos › Adicionar e leia este código. Depois toque em Continuar.")
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { QrCode(s.npub, "Código deste aparelho") }
     Text(s.npub, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
     PrimaryButton("Continuar", enabled = !busy, onClick = check)
+    if (s.canTypeRoot) TextButton(typeRoot, Modifier.fillMaxWidth(), border = controlBorder) { Text("Sou o dono e perdi o outro celular") }
+    TextButton(cancel, Modifier.fillMaxWidth(), border = controlBorder) { Text("Cancelar pareamento") }
+}
+
+/** The owner's new phone: which of the merchant's phones stay on its list (docs/03 §4.4). */
+@Composable
+private fun KeepDevicesScreen(s: Screen.KeepDevices, busy: Boolean, keep: (List<DeviceList.Entry>) -> Unit, cancel: () -> Unit) = Page {
+    var out by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    Title("Quais aparelhos continuam?")
+    Hint("Estes celulares vendem hoje pela ${s.tradeName}. Desmarque o que você perdeu ou não reconhece: ele para na hora.")
+    s.devices.forEach { d ->
+        val stays = d.pubkeyHex !in out
+        Row(Modifier.fillMaxWidth().heightIn(min = Tokens.TouchMin).toggleable(stays, role = Role.Checkbox) { out = if (it) out - d.pubkeyHex else out + d.pubkeyHex },
+            verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(stays, onCheckedChange = null)
+            Column(Modifier.padding(start = 12.dp)) {
+                Text(d.label.ifEmpty { if (d.platform == "ios") "iPhone" else "Android" })
+                Text(Bech32.npub(d.pubkeyHex).take(16) + "…", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+    PrimaryButton("Continuar", enabled = !busy) { keep(s.devices.filter { it.pubkeyHex !in out }) }
     TextButton(cancel, Modifier.fillMaxWidth(), border = controlBorder) { Text("Cancelar pareamento") }
 }
 

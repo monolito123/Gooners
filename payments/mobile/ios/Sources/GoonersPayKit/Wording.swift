@@ -58,9 +58,29 @@ public enum Wording {
     /// What the rolling reserve is for, beside its amount.
     public static let reserve = "Parte de cada antecipação fica guardada para cobrir contestações e volta para o saldo nestas datas:"
 
+    /// What a phone that lost its place on the merchant's list says at login.
+    public static let removed = "Este aparelho não está na lista da loja. Peça ao dono para adicioná-lo, ou cancele o pareamento e use um código novo."
+
+    /// Money waits after the merchant's root key changed, or while it is replaced (docs/03 §4.4).
+    private static func frozen(_ detail: String, _ zone: TimeZone) -> String {
+        guard let r = detail.range(of: "until "), let word = detail[r.upperBound...].split(separator: " ").first,
+              let until = ISO8601DateFormatter().date(from: word.trimmingCharacters(in: CharacterSet(charactersIn: ":,."))) else {
+            return "Os saques estão parados enquanto a chave da loja é trocada. As vendas continuam. Fale com o suporte."
+        }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "pt_BR")
+        f.timeZone = zone
+        f.dateFormat = "dd/MM 'às' HH:mm"
+        return "Os saques voltam em \(f.string(from: until)). A chave da loja foi trocada, e o dinheiro espera um dia por segurança. As vendas continuam."
+    }
+
     /// An API failure as a calm sentence.
-    public static func calm(status: Int, detail: String?) -> String {
+    public static func calm(status: Int, detail: String?, zone: TimeZone = .current) -> String {
         let d = detail ?? ""
+        if d.contains("payouts are frozen") { return frozen(d, zone) }
+        if status == 409, d.contains("root key") {
+            return "A chave da loja está sendo trocada. Até lá, só entram aparelhos com o código que o suporte entrega ao dono."
+        }
         switch status {
         case 0: return "Sem conexão com a goonersPAY. Nada foi enviado. Confira a internet e tente de novo."
         case 401: return "A sessão deste aparelho terminou. Nada mudou. Abra o app de novo."

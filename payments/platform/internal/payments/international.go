@@ -304,6 +304,13 @@ func (s *Service) PayAbroad(ctx context.Context, tenantID, merchantID, currency,
 	if len(reference) > 35 {
 		return nil, invalid("reference is limited to 35 characters")
 	}
+	m, err := s.GetMerchant(ctx, tenantID, merchantID)
+	if err != nil {
+		return nil, err
+	}
+	if err := requireMoneyOut(m); err != nil {
+		return nil, err
+	}
 	fee := fxPayoutFees[a.Code]
 	holding := ledger.MerchantHolding(merchantID, a.Code)
 	if bal, err := s.ledger.Balance(ctx, tenantID, holding); err != nil || bal < units+fee {

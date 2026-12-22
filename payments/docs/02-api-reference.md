@@ -857,7 +857,15 @@ A phone never holds an API key. The partner (or the owner's app, through its ses
 { "code": "K7QM-4XDA-P2ZR", "merchant_id": "mer_01JB8Z2K5D6F7G8H9J0K1M2N3P", "expires_at": "2026-10-29T12:35:00Z" }
 ```
 
-The owner types it into the app. `GET /v1/enrollment` with `Authorization: Enrollment K7QM-4XDA-P2ZR` says which merchant it is for and whether the merchant has a root key yet. On the first phone, the app creates the root key (the owner backs it up), signs a kind 17710 listing the phone, and sends the body below to `POST /v1/enrollment` with the same header. The code is spent, the signer becomes the merchant's root key, and the phone gets a terminal ID. Later phones are added by the root key: the owner's app signs a new list and posts it to `POST /v1/merchants/{id}/devices`, and the new phone logs in with its own key.
+The owner types it into the app. `GET /v1/enrollment` with `Authorization: Enrollment K7QM-4XDA-P2ZR` says which merchant it is for, whether the merchant has a root key yet (`root_npub`), and which phones it has now (`devices`). On the first phone, the app creates the root key (the owner backs it up), signs a kind 17710 listing the phone, and sends the body below to `POST /v1/enrollment` with the same header. The code is spent, the signer becomes the merchant's root key, and the phone gets a terminal ID. Later phones are added by the root key: the owner's app signs a new list and posts it to `POST /v1/merchants/{id}/devices`, and the new phone logs in with its own key.
+
+An owner who lost their phone types the root key they wrote down on a new one. It enrolls with a code as above, with a list that keeps the phones in `devices` the owner still has; the others are revoked at once. When the key itself is lost or compromised, operations replace it ([03 §4.4](03-nostr-layer.md#44-recovery-compromise-and-rebinding)). While that is under way `enrollment-codes` and `devices` answer `409`, and the merchant shows `payouts_frozen`:
+
+```json
+{ "payouts_frozen": { "reason": "root_key_changed", "until": "2026-10-30T12:35:00Z" } }
+```
+
+Payouts, payments abroad, crypto withdrawals and transfers out of the merchant answer `409 payouts_frozen` until then. Sales are not affected.
 
 ### 8.3 `POST /v1/merchants/{id}/devices`
 
@@ -1154,7 +1162,8 @@ Receivers must reject timestamps more than 5 minutes old, compare signatures in 
 | `terminal.frozen` | The fraud shield froze a terminal pending a review (§5.1) |
 | `risk.review_opened` / `.review_resolved` | A sale was held or a terminal frozen; a review released it or confirmed fraud (§5.1) |
 | `payment_intent.med_returned` | A Pix was returned to the payer under the MED; the merchant was debited |
-| `device.revoked` | A device key was removed from the authorization list |
+| `device.revoked` | A device key was removed from the authorization list, or operations revoked it with a compromised root key |
+| `merchant.root_key_rebind` | The merchant's root key is being replaced: `cause` (`lost`, `compromised`) and `status` (`requested`, `approved`, `rejected`, `completed`; then `root_npub` and `payouts_frozen`). If your merchant did not ask for it, call operations at once ([03 §4.4](03-nostr-layer.md#44-recovery-compromise-and-rebinding)) |
 | `account.reserve.changed` | The merchant's risk tier changed, and with it its advance limit and reserve: `risk_tier`, `previous_risk_tier`, `reserve_bps` and the open `reasons` ([07 §1.4](07-enhancements.md#14-eligibility-limits-and-reserves)) |
 | `payment_intent.processing` | A crypto payment arrived and is held while compliance checks who sent it (`reason: "under_review"`); it ends `captured` or `canceled` (§11.6) |
 | `compliance.address_refused` | Sanctions screening refused a withdrawal address |

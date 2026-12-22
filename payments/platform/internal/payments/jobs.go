@@ -314,6 +314,7 @@ func (s *Service) RegisterMetrics(r *metrics.Registry) {
 			(SELECT tenant_id, substr(account_id, 28) AS merchant, SUM(balance) AS n FROM balances WHERE account_id LIKE 'liability.merchant\_reserve.%' GROUP BY 1, 2) b
 			FULL JOIN (SELECT tenant_id, merchant_id AS merchant, SUM(remaining) AS n FROM reserve_lots WHERE remaining > 0 GROUP BY 1, 2) l
 			ON l.tenant_id = b.tenant_id AND l.merchant = b.merchant GROUP BY 1`)
+	count("goonerspay_root_rebinds_waiting", "Root key replacements that wait for a second operator's decision.", `SELECT count(*) FROM root_rebinds WHERE status = 'requested'`)
 	count("goonerspay_risk_downgrades_open", "Reasons lowering a merchant's risk tier that no operator has cleared.", `SELECT count(*) FROM risk_downgrades WHERE cleared_at IS NULL`)
 	grouped("goonerspay_merchants_over_dispute_threshold", "Merchants the card schemes' monitoring programmes would identify, by programme, at the last daily run.", "programme",
 		`SELECT programme, count(*) FROM merchant_monitoring WHERE level = 'over' AND day = (SELECT MAX(day) FROM merchant_monitoring) GROUP BY programme`)

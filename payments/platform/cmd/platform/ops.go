@@ -28,6 +28,10 @@ var opsCommands = map[string]func(context.Context, []string) error{
 	"merchant-tier":       merchantTier,
 	"downgrades":          downgrades,
 	"downgrade-clear":     downgradeClear,
+	"root-rebinds":        rootRebinds,
+	"root-rebind":         rootRebind,
+	"root-rebind-decide":  rootRebindDecide,
+	"root-rebind-code":    rootRebindCode,
 	"terminal-revoke":     terminalRevoke,
 	"apikey-list":         apikeyList,
 	"apikey-revoke":       apikeyRevoke,
@@ -215,6 +219,88 @@ func downgradeClear(ctx context.Context, args []string) error {
 			return err
 		}
 		return printJSON(r)
+	})
+}
+
+// rootRebinds lists the root key replacements waiting for someone, or one merchant's
+// (runbook §4.15).
+func rootRebinds(ctx context.Context, args []string) error {
+	var merchant string
+	o, err := newOps("root-rebinds", args, func(fs *flag.FlagSet) { fs.StringVar(&merchant, "merchant", "", "merchant ID (optional: its history)") })
+	if err != nil {
+		return err
+	}
+	return withService(ctx, func(svc *payments.Service) error {
+		l, err := svc.RootRebinds(ctx, *o.tenant, merchant)
+		if err != nil {
+			return err
+		}
+		return printJSON(l)
+	})
+}
+
+// rootRebind asks for a merchant's root key to be replaced; -reason says how the legal
+// representative was identified again.
+func rootRebind(ctx context.Context, args []string) error {
+	var merchant, cause string
+	o, err := newOps("root-rebind", args, func(fs *flag.FlagSet) {
+		fs.StringVar(&merchant, "merchant", "", "merchant ID")
+		fs.StringVar(&cause, "cause", "", "lost, or compromised (freezes the merchant's payouts now)")
+	})
+	if err != nil {
+		return err
+	}
+	if err := o.requireActor(ctx); err != nil {
+		return err
+	}
+	return withService(ctx, func(svc *payments.Service) error {
+		r, err := svc.RequestRootRebind(ctx, *o.tenant, merchant, cause, *o.reason, *o.actor)
+		if err != nil {
+			return err
+		}
+		return printJSON(r)
+	})
+}
+
+func rootRebindDecide(ctx context.Context, args []string) error {
+	var rebind, decision string
+	o, err := newOps("root-rebind-decide", args, func(fs *flag.FlagSet) {
+		fs.StringVar(&rebind, "rebind", "", "replacement ID (rkr_…)")
+		fs.StringVar(&decision, "decision", "", "approve (another operator than the one who asked) or reject")
+	})
+	if err != nil {
+		return err
+	}
+	if decision != "approve" && decision != "reject" {
+		return errors.New("-decision is approve or reject")
+	}
+	if err := o.requireActor(ctx); err != nil {
+		return err
+	}
+	return withService(ctx, func(svc *payments.Service) error {
+		r, err := svc.DecideRootRebind(ctx, *o.tenant, rebind, decision == "approve", *o.reason, *o.actor)
+		if err != nil {
+			return err
+		}
+		return printJSON(r)
+	})
+}
+
+func rootRebindCode(ctx context.Context, args []string) error {
+	var rebind string
+	o, err := newOps("root-rebind-code", args, func(fs *flag.FlagSet) { fs.StringVar(&rebind, "rebind", "", "approved replacement ID (rkr_…)") })
+	if err != nil {
+		return err
+	}
+	if err := o.resolveActor(ctx); err != nil {
+		return err
+	}
+	return withService(ctx, func(svc *payments.Service) error {
+		c, err := svc.RootRebindCode(ctx, *o.tenant, rebind, *o.actor)
+		if err != nil {
+			return err
+		}
+		return printJSON(c)
 	})
 }
 
