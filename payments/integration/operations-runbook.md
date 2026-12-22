@@ -16,7 +16,7 @@ Who ran it comes from the company's identity provider. Run `platform login` once
 
 | When | What | How |
 |------|------|-----|
-| Every minute | Payments, cancellations and refunds a stopped server left halfway (§4.17), Pix whose notification never came (§4.8), Pix charges nobody paid in time and Pix that arrived too late (§4.18), crypto deposits and the sale of crypto payments, trades and transfers whose outcome the venue did not say (§4.19), scheduled receivable releases, unknown payout outcomes, receipts the signer owes, dispute deadlines and 48-hour warnings, recovery of what merchants owe (from their wallets, then their reserves), reserves past their 90 days | `platform serve`. One replica runs them at a time (lease in `job_leases`) |
+| Every minute | Payments, cancellations and refunds a stopped server left halfway (§4.17), Pix whose notification never came (§4.8), Pix charges nobody paid in time and Pix that arrived too late (§4.18), crypto deposits and the sale of crypto payments, payouts, trades and transfers whose outcome nobody told (§4.19), scheduled receivable releases, receipts the signer owes, dispute deadlines and 48-hour warnings, recovery of what merchants owe (from their wallets, then their reserves), reserves past their 90 days | `platform serve`. One replica runs them at a time (lease in `job_leases`) |
 | 06:00 | Pix reconciliation of the previous day against `GET /pix`, and a look at every Pix of the last 100 days with a return, for returns nobody told the platform about | Automatic. Re-run the first with `platform recon-pix -tenant … -date YYYY-MM-DD` |
 | When the sponsor's settlement report arrives | Card settlement reconciliation | `platform recon-card -tenant … -report <report id> -date … -file report.csv` |
 | When the sponsor's chargeback file arrives | Chargeback intake and outcomes | `platform disputes-import -tenant … -file chargebacks.csv` |
@@ -78,7 +78,6 @@ The platform serves Prometheus metrics on `METRICS_ADDR` (internal network only)
 | `goonerspay_reversal_queue_depth` | Above 0 for 10 minutes | Card host unreachable or refusing reversals. Check route health in the logs and call the sponsor's NOC. Reversals keep retrying by themselves |
 | `goonerspay_card_authorizations_total{outcome="timeout"}` | More than 1% of authorizations over 5 minutes | Same as above. The router moves traffic to a healthy route if there is one |
 | `goonerspay_http_requests_total` with `code` 5xx | More than 1% of requests over 5 minutes | Incident. Check the database (`/readyz`) and the logs by `request_id` |
-| `goonerspay_payouts_processing` | Above 0 for 30 minutes | The bank's transfer API is down or slow. Outcomes are re-read every minute; open a ticket with the bank |
 | `goonerspay_refunds_unanswered` by `method` | Above 0 for 10 minutes | §4.17: refunds without an answer for over half an hour. The merchants' money is set aside meanwhile |
 | `goonerspay_pix_list_age_seconds` | Above 600 | §4.8: the PSP's list of received Pix cannot be read. A Pix whose notification is lost stays unseen meanwhile |
 | `goonerspay_pix_found_total` | More than a few an hour | §4.8: notifications are being lost |
@@ -99,7 +98,7 @@ The platform serves Prometheus metrics on `METRICS_ADDR` (internal network only)
 | `goonerspay_address_screenings_total{result="error"}`, `goonerspay_address_screening_hits_24h` | Any error for 5 minutes (withdrawals are refused and deposits held meanwhile); any hit | A stale list or a provider down: check the lists' refresh in the logs (§4.11). A hit on a withdrawal: §4.11; on a deposit sender (`purpose="deposit_sender"`): §4.12 |
 | `goonerspay_compliance_held_deposits`, `goonerspay_compliance_cases_open` | Any held deposit for 4 hours; any open case at the end of the day | §4.12 |
 | `goonerspay_deposit_screenings_total{verdict="screening_failed"}`, `goonerspay_deposits_unscreened` | Any for 15 minutes | A sender lookup is down (the node, Esplora, the provider): the logs name it. Deposits wait meanwhile and are re-screened once it is back. The second counts those not finished after 15 minutes |
-| `goonerspay_outcomes_unknown` by `kind` | Above 0 for 10 minutes | §4.19: a trade, a withdrawal, a payment abroad or an order at B3 has had no outcome for over half an hour (a day, for a transfer the venue has accepted). The merchant's money is set aside meanwhile |
+| `goonerspay_outcomes_unknown` by `kind` | Above 0 for 10 minutes | §4.19: a payout, a trade, a withdrawal, a payment abroad or an order at B3 has had no outcome for over half an hour (a day, for a transfer the venue has accepted). The merchant's money is set aside meanwhile |
 | `goonerspay_travel_rule_refusals_24h{status="unreachable"}` | Above 3 in an hour | The travel-rule network or its adapter is down: withdrawals to other providers are refused meanwhile (§4.13) |
 | `goonerspay_name_screenings_total{result="error"}` | Any for 15 minutes | The SDN list is stale or unreadable: withdrawals with travel-rule data are refused and deposits with an originator held meanwhile (§4.11) |
 | `goonerspay_root_rebinds_waiting` | Above 0 for 30 minutes | §4.15: a second operator has to decide; if the key is compromised the merchant's payouts wait on it |
@@ -350,9 +349,9 @@ A customer can pay a Pix charge in the same second the merchant cancels it, or p
   - Otherwise pay the customer back another way, to an account in the same name and tax ID as the payer's, and allocate the amount to `asset.settlement_bank`.
 - **`goonerspay_pix_charges_overdue`.** The PSP did not say whether a charge whose time is over was paid. Until it does, the payment stays `requires_action`. Read the reason in the logs (`end unpaid Pix charges`); it is usually the PSP's API, or a missing `cob.write` scope.
 
-### 4.19 A trade or transfer without an outcome
+### 4.19 Something without an outcome
 
-An exchange, the currency provider or the broker was asked for something, and its answer never came. The merchant sees *Em processamento*, and what it gave is set aside. The platform asks the venue again every minute and books the answer by itself ([09 §2.1](../docs/09-digital-assets-international-b3.md#21-when-a-venue-does-not-answer)). What it cannot find out comes here.
+The payout bank, an exchange, the currency provider or the broker was asked for something, and its answer never came. The merchant sees *Em processamento*, and what it gave is set aside. The platform asks again every minute and books the answer by itself ([09 §2.1](../docs/09-digital-assets-international-b3.md#21-when-a-venue-does-not-answer); for payouts, [02 §7.2](../docs/02-api-reference.md#72-post-v1payouts)). What it cannot find out comes here.
 
 **Do not do it again at the venue, and do not give the merchant the money back with a journal.** If the first one turns out to have been done, either of these pays twice.
 
@@ -366,6 +365,8 @@ An exchange, the currency provider or the broker was asked for something, and it
 platform outcome-decide -id cv_… -as done -ref 881276 -executed 0.00099303 -reais 35000 -fee 0.35 -reason "in the order history" -actor ana@goonerspay.example
 # The coins, or the money, left
 platform outcome-decide -id cw_… -as done -ref 5521 -txid 91078c1e… -reason "in the withdrawal history" -actor ana@goonerspay.example
+# A payout was paid: the Pix's end-to-end ID, from the bank's statement
+platform outcome-decide -id po_… -as done -ref E12345678202610291742k3Q9xZ2mT8a -reason "in the bank's statement, ticket 4471" -actor ana@goonerspay.example
 # Nothing was done, and the venue says that nothing will be
 platform outcome-decide -id ip_… -as failed -reason "canceled at the provider, ticket 4471" -actor ana@goonerspay.example
 ```

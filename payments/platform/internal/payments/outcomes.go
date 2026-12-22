@@ -39,13 +39,13 @@ const (
 	sayWithin = 10 * time.Second
 )
 
-// Why a conversion, a transfer or an order failed, as the API says it.
+// Why a payout, a conversion, a transfer or an order failed, as the API says it.
 const (
 	FailedRefused     = "refused"      // the venue did not take it
 	FailedNotReceived = "not_received" // it never reached the venue
 	FailedNetworkFee  = "network_fee"  // the network charges too much for it now
 	FailedReturned    = "returned"     // the bank abroad sent the money back
-	FailedByOperator  = "canceled"     // an operator ended it, knowing that nothing was done
+	FailedByOperator  = "canceled"     // the platform ended it, knowing that nothing was done
 )
 
 // asking bounds a call to a venue by when its row was written, and by the end of the request.
@@ -153,7 +153,9 @@ func prorate(n, part, whole int64) int64 {
 // openOutcomes is what has had no outcome for so long that a person must ask the venue: half an
 // hour, or a day for a transfer the venue has accepted.
 const openOutcomes = `
-	SELECT 'conversion' AS kind, id, tenant_id::text AS tenant, merchant_id AS merchant, venue, asset, COALESCE(ordered_units, asset_units) AS units, side, asked_at AS since, COALESCE(venue_ref, '') AS ref
+	SELECT 'payout' AS kind, id, tenant_id::text AS tenant, merchant_id AS merchant, 'bank' AS venue, 'BRL' AS asset, amount AS units, '' AS side, created_at AS since, '' AS ref
+		FROM payouts WHERE status = 'processing' AND created_at < now() - interval '30 minutes'
+	UNION ALL SELECT 'conversion', id, tenant_id::text, merchant_id, venue, asset, COALESCE(ordered_units, asset_units), side, asked_at, COALESCE(venue_ref, '')
 		FROM conversions WHERE status = 'processing' AND asked_at < now() - interval '30 minutes'
 	UNION ALL SELECT CASE kind WHEN 'crypto' THEN 'crypto_withdrawal' ELSE 'international_payout' END, id, tenant_id::text, merchant_id, venue, asset, units, '', created_at, COALESCE(venue_ref, '')
 		FROM asset_transfers WHERE status = 'processing' AND created_at < now() - CASE WHEN venue_ref IS NULL THEN interval '30 minutes' ELSE interval '24 hours' END
@@ -228,12 +230,12 @@ func (s *Service) OpenOutcomes(ctx context.Context) ([]OpenOutcome, error) {
 
 // Verdict is what an operator found out at a venue about something it never answered for.
 type Verdict struct {
-	ID   string // of the conversion, the withdrawal, the payment abroad, the order, or the payment made in crypto
+	ID   string // of the payout, the conversion, the withdrawal, the payment abroad, the order, or the payment made in crypto
 	Part int    // of an order at B3: 1 is its first. Not needed when only one has no outcome
 	Done bool   // it was carried out; otherwise the venue did nothing about it and will not
 
 	// What the venue did.
-	Ref      string // its own number for it
+	Ref      string // its own number for it; of a payout, the Pix's end-to-end ID
 	TxID     string // of a withdrawal
 	Executed string // the asset it traded, or the shares
 	Reais    int64  // what they cost or raised, in centavos, before fees
@@ -258,10 +260,10 @@ func (s *Service) SettleOutcome(ctx context.Context, v Verdict) (string, error) 
 	x, ok := map[string]struct {
 		table  string
 		settle func(context.Context, string, Verdict) (time.Time, func() (string, error), error)
-	}{"cv": {"conversions", s.settleConversion}, "cw": {"asset_transfers", s.settleOutgoing}, "ip": {"asset_transfers", s.settleOutgoing},
+	}{"po": {"payouts", s.settlePayout}, "cv": {"conversions", s.settleConversion}, "cw": {"asset_transfers", s.settleOutgoing}, "ip": {"asset_transfers", s.settleOutgoing},
 		"inv": {"investment_orders", s.settleOrder}, "pi": {"crypto_charges", s.settleSale}}[prefix]
 	if !ok {
-		return "", invalid("%q is not a conversion, a withdrawal, a payment abroad, an order at B3 or a payment", v.ID)
+		return "", invalid("%q is not a payout, a conversion, a withdrawal, a payment abroad, an order at B3 or a payment", v.ID)
 	}
 	key := "id"
 	if prefix == "pi" {

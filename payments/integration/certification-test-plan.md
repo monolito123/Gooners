@@ -38,7 +38,7 @@ These are the scenarios card hosts and PSPs ask an acquirer or receiving user to
 | P5 | Webhook without a valid client certificate | Refused | `TestWebhookRequiresMutualTLS` | 401 |
 | P6 | Devolução | `PUT /pix/{e2eid}/devolucao/{id}` idempotent on `id`; over-refund refused; settles on the DEVOLVIDO webhook | `TestChargePayWebhookRefund`, `TestEndToEnd` | devolução JSON, journals |
 | P7 | Error responses | Problem details with `violacoes` surfaced to the caller | `TestProblemDetails` | error log |
-| P8 | Payout | Idempotent transfer; failed destination returns the money to the wallet | `TestTransfers`, `TestEndToEnd` | payout record, journals |
+| P8 | Payout | Idempotent transfer; failed destination returns the money to the wallet; a lost answer is found out, and nothing is paid twice | `TestTransfers`, `TestPayoutWithoutAnAnswer`, `TestEndToEnd` | payout record, journals |
 | P9 | Daily reconciliation | `GET /pix` for the day, paged; a Pix whose webhook was lost is credited once | `TestOperations` (Pix) | recon run |
 | P10 | MED return | A devolução with `natureza` `MED_FRAUDE` debits the merchant once and marks the payment refunded | `TestOperations` (MED) | journal, webhook |
 

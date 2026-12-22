@@ -204,7 +204,7 @@ Operators run the platform with subcommands of the same binary, in the same envi
 | `disputes-import`, `disputes-list`, `write-off` | Chargeback notices from the sponsor; what a closed merchant could not repay |
 | `recon-card`, `recon-pix`, `recon-exceptions`, `recon-allocate`, `recon-resolve` | Settlement-report and daily Pix reconciliation, and the exception queue |
 | `recon-custody` | The balances at each exchange and at the currency provider against the ledger's custody, now (the job runs it every night) |
-| `outcomes`, `outcome-decide` | Conversions, withdrawals, payments abroad, sales of crypto payments and orders at B3 whose outcome nobody knows; settle one from the venue's own records ([runbook §4.19](../integration/operations-runbook.md#419-a-trade-or-transfer-without-an-outcome)) |
+| `outcomes`, `outcome-decide` | Payouts, conversions, withdrawals, payments abroad, sales of crypto payments and orders at B3 whose outcome nobody knows; settle one from the records of the bank or the venue ([runbook §4.19](../integration/operations-runbook.md#419-something-without-an-outcome)) |
 | `deposit-decide`, `credit-decide` | Coins no charge matches, and money from abroad without a merchant's reference: returned to the sender, or credited to the merchant it was meant for |
 | `decripto`, `decripto-filed` | Write a month's DeCripto for filing; record the Coleta Nacional's receipt |
 | `audit-verify` | Walk the audit trail's hash chain and compare it with the heads published in the transparency roots; exit 1 when it was altered |

@@ -337,7 +337,9 @@ class SandboxIntegrationTest {
         val balance = authed.balance()
         assertTrue(balance.available > 0)
         val quote = authed.quote(minOf(balance.available, 5_000), PixDestination(keyType = "cnpj", key = "12345678000195"))
-        assertEquals("paid", authed.payout(quote.id).status)
+        val payout = authed.payout(quote.id)
+        assertEquals("paid", payout.status)
+        assertEquals(payout, authed.payoutNow(payout.id))
         assertTrue(authed.entries(5).data.isNotEmpty())
         // Statements: the session sees only its own merchant's (today's closes after 01:00 tomorrow).
         assertTrue(authed.settlements().data.all { it.merchantId == authed.session.merchantId })

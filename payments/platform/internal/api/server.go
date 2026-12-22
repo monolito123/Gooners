@@ -194,6 +194,7 @@ func (s *Server) Handler() http.Handler {
 	route("GET /v1/transfers/{id}", "accounts:read", false, s.getTransfer)
 	route("POST /v1/payouts/quotes", "payouts:write", true, s.quote)
 	route("POST /v1/payouts", "payouts:write", true, s.payout)
+	route("GET /v1/payouts/{id}", "accounts:read", false, s.getPayout)
 	route("GET /v1/disputes", "disputes:write", false, s.listDisputes)
 	route("GET /v1/dispute-alerts", "disputes:write", false, s.listDisputeAlerts)
 	route("GET /v1/disputes/{id}", "disputes:write", false, s.getDispute)
@@ -327,6 +328,7 @@ var sessionRoutes = map[string]bool{
 	"GET /v1/accounts/{id}/entries":                      true,
 	"POST /v1/payouts/quotes":                            true,
 	"POST /v1/payouts":                                   true,
+	"GET /v1/payouts/{id}":                               true,
 	"GET /v1/settlements":                                true,
 	"GET /v1/settlements/{id}":                           true,
 	"GET /v1/settlements/{id}/statement":                 true,

@@ -78,7 +78,7 @@ final class AppModel {
     var entries: [GoonersPayKit.Entry] = []
     var quote: Quote?
     var destination: PixDestination?
-    var lastPayout: String?
+    var lastPayout: Payout?
     var settlements: [Settlement] = []
     /// The day at a glance; nil until loaded, or from a platform without the summary.
     var today: DaySummary?
@@ -545,9 +545,24 @@ final class AppModel {
             try await vault.confirm("Confirmar o saque de \(Money(q.amount).format())")
             let p = try await a.payout(quoteID: q.id)
             quote = nil
-            lastPayout = "Saque \(Money(p.amount).format()): \(Wording.payout(p.status))"
+            lastPayout = p
+            if p.status == "processing" { follow(p, a) }
             balance = try await a.balance()
             entries = try await a.entries(limit: 20).data
+        }
+    }
+
+    /// Asks about a payout the bank has not answered for, until it has.
+    private func follow(_ p: Payout, _ a: GoonersPayAPI.Authed) {
+        Task { [weak self] in
+            var p = p
+            while p.status == "processing" {
+                try await Task.sleep(for: .seconds(5))
+                guard let self, self.lastPayout?.id == p.id else { return }
+                if await a.live, let now = try? await a.payoutNow(p.id) { p = now }
+            }
+            self?.lastPayout = p
+            self?.refreshMoney()
         }
     }
 
@@ -697,6 +712,7 @@ final class AppModel {
         entries = []
         settlements = []
         quote = nil
+        lastPayout = nil
         holdings = []
         accounts = []
         portfolio = Portfolio()

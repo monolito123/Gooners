@@ -143,6 +143,8 @@ POST {PAYOUT_BASE_URL}/pagamentos/pix   {"idempotencia","valor":"123.45","tipoCh
 GET  {PAYOUT_BASE_URL}/pagamentos/pix/{id}
 ```
 
+The same `idempotencia` never pays twice, and `id` in the `GET` is that key. A 4xx to the `POST` refuses the transfer, except 401, 403, 408, 409, 425 and 429; 404 to the `GET` says that the bank never received it ([pix.md](pix.md#payouts-sending-pix)).
+
 It reuses the API Pix connection's OAuth token and mutual TLS (`pixClients` in `cmd/platform/main.go`). So it is never built without `PIX_BASE_URL`, and it assumes the PSP and the payout bank are the same institution.
 
 What remains is to write a `pixout.Sender` for the bank's transfer API, which is one file. With a different bank, give it its own credentials.

@@ -375,6 +375,8 @@ final class SandboxIntegrationTests: XCTestCase {
         let quote = try await authed.quote(amount: min(balance.available, 5_000), destination: PixDestination(keyType: "cnpj", key: "12345678000195"))
         let payout = try await authed.payout(quoteID: quote.id)
         XCTAssertEqual(payout.status, "paid")
+        let again = try await authed.payoutNow(payout.id)
+        XCTAssertEqual(again, payout)
         let entries = try await authed.entries(limit: 5)
         XCTAssertFalse(entries.data.isEmpty)
         // Statements: the session sees only its own merchant's (today's closes after 01:00 tomorrow).

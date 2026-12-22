@@ -3,6 +3,7 @@ package br.com.gooners.pay.core.wording
 import br.com.gooners.pay.core.Money
 import br.com.gooners.pay.core.api.Conversion
 import br.com.gooners.pay.core.api.InvestmentOrder
+import br.com.gooners.pay.core.api.Payout
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -139,11 +140,14 @@ object Wording {
         else -> "liquida ${day(o.settlesOn, today)}"
     }
 
-    /** What became of a payout. */
-    fun payout(status: String): String = when (status) {
-        "paid" -> "enviado"
-        "processing" -> "em andamento"
-        else -> "não foi feito; o valor voltou para o saldo"
+    /** What became of a payout (docs/02 §7.2). */
+    fun payout(p: Payout): String {
+        val amount = Money(p.amount).format()
+        return when (p.status) {
+            "paid" -> "Saque de $amount enviado."
+            "processing" -> "Saque de $amount em andamento: a resposta do banco ainda não chegou. O valor fica reservado, e o app avisa aqui. Não peça de novo."
+            else -> "O saque de $amount não foi feito. O valor voltou para o saldo." + p.failureDetail?.let { " O banco disse: $it." }.orEmpty()
+        }
     }
 
     /** Money waits after the merchant's root key changed, or while it is replaced (docs/03 §4.4). */

@@ -19,7 +19,7 @@ A row is a feature, not an amount of work: "Built" counts the ledger and a sound
 
 Two other measures:
 
-- **The API.** The contract has 81 operations. 78 are built and exercised by tests; 3 are marked planned (two for stored cards, one for sub-ledger accounts).
+- **The API.** The contract has 82 operations. 79 are built and exercised by tests; 3 are marked planned (two for stored cards, one for sub-ledger accounts).
 - **Connections to the outside world.** Of the 35 [integration points](../integration/integration-points.md#1-at-a-glance), 21 are fully built, 7 partly, 4 speak a contract that needs a translator to the chosen provider, 2 are files people move, and 1 (online card payments) is missing.
 
 **Nothing here has touched real money.** No sponsor, bank, card network or store has been connected yet. Before a first real sale come the contracts and credentials in the last column, the deployment, the certification tests and an independent penetration test ([08 §2](08-roadmap-risks.md#2-certification-and-licensing), [security assessment §4](../integration/security-assessment.md#4-residual-risks-and-next-steps)).

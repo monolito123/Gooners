@@ -165,12 +165,13 @@ public enum Wording {
         (iso ?? "") >= String(format: "%04d-%02d-%02d", today.year ?? 0, today.month ?? 0, today.day ?? 0)
     }
 
-    /// What became of a payout.
-    public static func payout(_ status: String) -> String {
-        switch status {
-        case "paid": "enviado"
-        case "processing": "em andamento"
-        default: "não foi feito; o valor voltou para o saldo"
+    /// What became of a payout (docs/02 §7.2).
+    public static func payout(_ p: Payout) -> String {
+        let amount = Money(p.amount).format()
+        switch p.status {
+        case "paid": return "Saque de \(amount) enviado."
+        case "processing": return "Saque de \(amount) em andamento: a resposta do banco ainda não chegou. O valor fica reservado, e o app avisa aqui. Não peça de novo."
+        default: return "O saque de \(amount) não foi feito. O valor voltou para o saldo." + (p.failureDetail.map { " O banco disse: \($0)." } ?? "")
         }
     }
 

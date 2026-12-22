@@ -16,6 +16,7 @@ import br.com.gooners.pay.core.api.DeviceCreate
 import br.com.gooners.pay.core.api.Enrollment
 import br.com.gooners.pay.core.api.Entry
 import br.com.gooners.pay.core.api.GoonersPayApi
+import br.com.gooners.pay.core.api.Payout
 import br.com.gooners.pay.core.api.PixDestination
 import br.com.gooners.pay.core.api.Quote
 import br.com.gooners.pay.core.auth.DeviceList
@@ -73,7 +74,7 @@ data class MoneyState(
     val entries: List<Entry> = emptyList(),
     val quote: Quote? = null,
     val destination: PixDestination? = null,
-    val lastPayout: String? = null,
+    val lastPayout: Payout? = null,
     val settlements: List<Settlement> = emptyList(),
     /** The statement open on screen, checked on the phone. */
     val statement: Statement? = null,
@@ -460,9 +461,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val a = authed ?: return@run
         val q = _money.value.quote ?: return@run
         unlocker.confirm(UnlockReason.PAYOUT)
-        val p = a.payout(q.id)
-        _money.update { it.copy(quote = null, lastPayout = "Saque ${Money(p.amount).format()}: ${Wording.payout(p.status)}") }
+        var p = a.payout(q.id)
+        _money.update { it.copy(quote = null, lastPayout = p) }
         refreshMoney()
+        if (p.status == "processing") viewModelScope.launch { // the bank has not answered: asked about until it has
+            while (p.status == "processing") {
+                delay(5_000)
+                if (a.live) p = runCatching { a.payoutNow(p.id) }.getOrDefault(p)
+            }
+            _money.update { if (it.lastPayout?.id == p.id) it.copy(lastPayout = p) else it }
+            refreshMoney()
+        }
     }
 
     // ---- crypto, foreign currency and B3 ----

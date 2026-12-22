@@ -343,7 +343,16 @@ public struct Payout: Codable, Sendable, Equatable {
     public var status: String
     public var amount: Int64
     public var endToEndId: String?
-    public var reason: String?
+    /// What the bank said about one it refused, in its own words.
+    public var failureDetail: String?
+
+    public init(id: String, status: String, amount: Int64, endToEndId: String? = nil, failureDetail: String? = nil) {
+        self.id = id
+        self.status = status
+        self.amount = amount
+        self.endToEndId = endToEndId
+        self.failureDetail = failureDetail
+    }
 }
 
 public struct EnrollmentCode: Codable, Sendable, Equatable {

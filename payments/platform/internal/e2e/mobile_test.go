@@ -197,8 +197,12 @@ func TestMerchantAppProtocol(t *testing.T) {
 	if c != 201 {
 		t.Fatalf("quote: %d %v", c, q)
 	}
-	if c, po := owner.do("POST", "/v1/payouts", map[string]any{"quote_id": q["id"]}); c != 201 || po["status"] != "paid" {
+	c, po := owner.do("POST", "/v1/payouts", map[string]any{"quote_id": q["id"]})
+	if c != 201 || po["status"] != "paid" {
 		t.Fatalf("payout: %d %v", c, po)
+	}
+	if c, again := owner.do("GET", "/v1/payouts/"+po["id"].(string), nil); c != 200 || again["end_to_end_id"] != po["end_to_end_id"] {
+		t.Fatalf("the payout read again: %d %v", c, again)
 	}
 
 	// ---- attacks ----

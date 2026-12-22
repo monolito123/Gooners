@@ -144,7 +144,7 @@ struct MoneyView: View {
                     .disabled(model.busy || parsed == nil || parsed?.isZero == true || key.trimmingCharacters(in: .whitespaces).isEmpty)
                 Button("Fechar", role: .cancel) { payingOut = false }
             }
-            if let last = model.lastPayout { Text(last).foregroundStyle(Theme.positive) }
+            if let p = model.lastPayout { Text(Wording.payout(p)).foregroundStyle(p.status == "paid" ? Theme.positive : Theme.textPrimary) }
         }
     }
 }

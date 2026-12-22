@@ -301,7 +301,8 @@ data class Payout(
     val status: String,
     val amount: Long,
     @SerialName("end_to_end_id") val endToEndId: String? = null,
-    val reason: String? = null,
+    /** What the bank said about one it refused, in its own words. */
+    @SerialName("failure_detail") val failureDetail: String? = null,
 )
 
 @Serializable

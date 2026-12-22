@@ -180,7 +180,7 @@ func newStack(t *testing.T, opts ...any) *stack {
 	pspCaller, _ := ca.Client("psp-webhooks")
 	platServer, _ := ca.Server("platform", "127.0.0.1")
 	platClient, _ := ca.Client("platform")
-	sim := pixsim.New(pixsim.Config{ClientID: "platform", ClientSecret: "s3cret", Keys: []string{platformPixKey}, Logger: log,
+	sim := pixsim.New(pixsim.Config{ClientID: "platform", ClientSecret: "s3cret", Keys: []string{platformPixKey}, FailKey: "fail@example.com", Logger: log,
 		WebhookTLS: &tls.Config{Certificates: []tls.Certificate{pspCaller.TLS}, RootCAs: ca.Pool()}})
 	psp := httptest.NewUnstartedServer(sim.Handler())
 	psp.TLS = &tls.Config{Certificates: []tls.Certificate{pspServer.TLS}, ClientCAs: ca.Pool(), ClientAuth: tls.RequireAndVerifyClientCert}

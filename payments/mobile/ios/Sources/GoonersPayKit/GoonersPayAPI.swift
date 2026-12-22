@@ -376,6 +376,9 @@ public final class GoonersPayAPI: Sendable {
             try await once("/v1/payouts", body: encode(PayoutRequest(quoteId: quoteID)))
         }
 
+        /// What became of a payout.
+        public func payoutNow(_ id: String) async throws -> Payout { try await call("GET", "/v1/payouts/\(id)") }
+
         public func uploadJournal(_ entries: [NostrEvent]) async throws -> JournalStatus {
             try await call("POST", "/v1/terminal/journal", body: encode(JournalUpload(entries: entries)))
         }

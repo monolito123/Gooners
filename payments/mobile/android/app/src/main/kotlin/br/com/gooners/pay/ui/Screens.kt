@@ -855,7 +855,9 @@ private fun PayoutCard(vm: MainViewModel, m: MoneyState, busy: Boolean, close: (
                 PrimaryButton("Confirmar saque", enabled = !busy, onClick = vm::confirmPayout)
                 TextButton(vm::cancelQuote, Modifier.fillMaxWidth(), border = controlBorder) { Text("Desistir") }
             }
-            m.lastPayout?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
+            m.lastPayout?.let {
+                Text(Wording.payout(it), color = if (it.status == "paid") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+            }
         }
     }
 }

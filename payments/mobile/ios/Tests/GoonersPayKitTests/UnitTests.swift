@@ -135,7 +135,15 @@ final class UnitTests: XCTestCase {
         o.status = "failed"
         XCTAssertEqual(Wording.order(o, today: today), "Venda de 130 PETR4: não executada")
         XCTAssertTrue(Wording.upcoming("2026-10-31", today: today) && !Wording.upcoming("2026-10-30", today: today) && !Wording.upcoming(nil, today: today))
-        XCTAssertEqual(["paid", "processing", "failed"].map(Wording.payout), ["enviado", "em andamento", "não foi feito; o valor voltou para o saldo"])
+        var p = Payout(id: "po_1", status: "paid", amount: 150_00)
+        func said() -> String { Wording.payout(p).replacingOccurrences(of: "\u{a0}", with: " ") }
+        XCTAssertEqual(said(), "Saque de R$ 150,00 enviado.")
+        p.status = "processing"
+        XCTAssertTrue(said().hasPrefix("Saque de R$ 150,00 em andamento") && said().hasSuffix("Não peça de novo."))
+        p.status = "failed"
+        XCTAssertEqual(said(), "O saque de R$ 150,00 não foi feito. O valor voltou para o saldo.")
+        p.failureDetail = "Conta de destino encerrada"
+        XCTAssertEqual(said(), "O saque de R$ 150,00 não foi feito. O valor voltou para o saldo. O banco disse: Conta de destino encerrada.")
         XCTAssertEqual(Wording.calm(status: 0, detail: nil), "Sem resposta da goonersPAY. Confira a internet e tente de novo: o mesmo pedido não é feito duas vezes.")
         XCTAssertTrue(Wording.calm(status: 503, detail: "x").contains("não é feito duas vezes"))
         XCTAssertTrue(Wording.calm(status: 409, detail: "conflict: quote not found or already used").hasPrefix("Este pedido já foi feito."))

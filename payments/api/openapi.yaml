@@ -1248,6 +1248,26 @@ paths:
         default:
           $ref: "#/components/responses/Problem"
 
+  /v1/payouts/{id}:
+    get:
+      tags: [payouts]
+      operationId: getPayout
+      summary: A payout, and what became of it
+      parameters:
+        - $ref: "#/components/parameters/ApiVersion"
+        - $ref: "#/components/parameters/PathId"
+      responses:
+        "200":
+          description: The payout
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Payout"
+        "4XX":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+
   /v1/merchants:
     post:
       tags: [merchants]
@@ -4149,15 +4169,18 @@ components:
 
     Payout:
       type: object
-      required: [id, object, status, amount, currency, rail]
+      required: [id, object, merchant_id, status, amount, currency, rail, quote_id, created_at]
       properties:
         id:
           $ref: "#/components/schemas/Id"
         object:
           const: payout
+        merchant_id:
+          $ref: "#/components/schemas/Id"
         status:
           type: string
-          enum: [processing, paid, failed, returned]
+          enum: [processing, paid, failed]
+          description: "processing: the bank has not said what became of it. failed: the amount is in the balance again."
         amount:
           $ref: "#/components/schemas/MinorUnits"
         currency:
@@ -4168,11 +4191,15 @@ components:
         end_to_end_id:
           type: string
           pattern: "^E[0-9]{8}[0-9]{12}[A-Za-z0-9]{11}$"
-        destination:
-          type: object
-          additionalProperties: true
         quote_id:
           $ref: "#/components/schemas/Id"
+        failure_reason:
+          $ref: "#/components/schemas/VenueFailure"
+        failure_detail:
+          type: string
+          description: What the bank said, in its own words.
+        created_at:
+          $ref: "#/components/schemas/Timestamp"
         paid_at:
           $ref: "#/components/schemas/Timestamp"
 
@@ -4860,10 +4887,11 @@ components:
       type: string
       enum: [refused, not_received, network_fee, returned, canceled]
       description: >
-        Why something asked of an exchange, a provider abroad or the broker failed; the merchant has
-        the money back. refused: they did not take it. not_received: it never reached them.
-        network_fee: the blockchain asks more than twice what the withdrawal pays for. returned: the
-        bank abroad sent the money back. canceled: operations ended it, knowing that nothing was done.
+        Why something asked of a bank, an exchange, a provider abroad or the broker failed; the
+        merchant has the money back. refused: they did not take it. not_received: it never reached
+        them. network_fee: the blockchain asks more than twice what the withdrawal pays for.
+        returned: the bank abroad sent the money back. canceled: the platform ended it, knowing that
+        nothing was done.
     CryptoWithdrawalCreate:
       type: object
       required: [asset, network, address, amount]

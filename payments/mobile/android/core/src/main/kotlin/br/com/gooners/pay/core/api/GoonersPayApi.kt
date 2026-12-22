@@ -280,6 +280,9 @@ class GoonersPayApi(
 
         suspend fun payout(quoteId: String): Payout = once("/v1/payouts", json.encodeToString(PayoutRequest.serializer(), PayoutRequest(quoteId)), Payout.serializer())
 
+        /** What became of a payout. */
+        suspend fun payoutNow(id: String): Payout = call("GET", "/v1/payouts/$id", null, Payout.serializer())
+
         suspend fun uploadJournal(entries: List<Event>): JournalStatus =
             call("POST", "/v1/terminal/journal", json.encodeToString(JournalUpload.serializer(), JournalUpload(entries)), JournalStatus.serializer())
 

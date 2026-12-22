@@ -706,7 +706,7 @@ func withPlatform(ctx context.Context, f func(*payments.Service) error) error {
 	})
 }
 
-// outcomes lists the conversions, transfers, sales and orders whose venue has not told their outcome.
+// outcomes lists the payouts, conversions, transfers, sales and orders whose outcome nobody has told.
 func outcomes(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("outcomes", flag.ExitOnError)
 	if err := fs.Parse(args); err != nil {
@@ -726,10 +726,10 @@ func outcomeDecide(ctx context.Context, args []string) error {
 	var v payments.Verdict
 	var as string
 	o, err := newPlatformOps("outcome-decide", args, func(fs *flag.FlagSet) {
-		fs.StringVar(&v.ID, "id", "", "cv_…, cw_…, ip_…, inv_… or the payment's pi_… (from outcomes)")
+		fs.StringVar(&v.ID, "id", "", "po_…, cv_…, cw_…, ip_…, inv_… or the payment's pi_… (from outcomes)")
 		fs.IntVar(&v.Part, "part", 0, "an order at B3 with two parts: which one, 1 or 2")
 		fs.StringVar(&as, "as", "", "done (the venue carried it out) or failed (it did nothing and will not)")
-		fs.StringVar(&v.Ref, "ref", "", "done: the venue's own number for it")
+		fs.StringVar(&v.Ref, "ref", "", "done: the venue's own number for it (a payout: the Pix's end-to-end ID)")
 		fs.StringVar(&v.TxID, "txid", "", "done, a withdrawal: the transaction")
 		fs.StringVar(&v.Executed, "executed", "", "done, a trade: how much of the asset, or how many shares")
 		fs.Int64Var(&v.Reais, "reais", 0, "done, a trade: what that cost or raised in centavos, before fees")

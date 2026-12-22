@@ -94,7 +94,7 @@ How each venue is asked again:
 | Wise | The same quote under the same `X-idempotence-uuid` is the same conversion | Among the transfers created in the ten minutes around it, by `customerTransactionId`. One still waiting for its money is funded; a second funding answers `409` and changes nothing |
 | The broker | `GET /orders/{client_id}` (§5.2) | |
 
-Some outcomes no program can find out: a venue that closed the account, two withdrawals that look alike, a transfer the provider calls `unknown`. An operator settles those from the venue's own records, with a reason and their name: `platform outcomes` lists what is open, and `platform outcome-decide` says how it ended ([runbook §4.19](../integration/operations-runbook.md#419-a-trade-or-transfer-without-an-outcome)). The gauge `goonerspay_outcomes_unknown` counts what has had no outcome for 30 minutes, or for a day when the venue has accepted the transfer and is carrying it out.
+Some outcomes no program can find out: a venue that closed the account, two withdrawals that look alike, a transfer the provider calls `unknown`. An operator settles those from the venue's own records, with a reason and their name: `platform outcomes` lists what is open, and `platform outcome-decide` says how it ended ([runbook §4.19](../integration/operations-runbook.md#419-something-without-an-outcome)). The gauge `goonerspay_outcomes_unknown` counts what has had no outcome for 30 minutes, or for a day when the venue has accepted the transfer and is carrying it out.
 
 ---
 

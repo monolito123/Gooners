@@ -19,8 +19,8 @@ const PixReconHour = 6
 // continues.
 const upstreamPatience = 30 * time.Second
 
-// RunPeriodic runs the periodic jobs once, if holder has the jobs lease: customers' money that
-// was left halfway, scheduled releases, payout and dispute sweeps, shortfall recovery and, after
+// RunPeriodic runs the periodic jobs once, if holder has the jobs lease: money that was left
+// halfway, scheduled releases, the dispute sweep, shortfall recovery and, after
 // 06:00 BRT, the previous day's Pix reconciliation for every tenant not yet reconciled. Call it
 // every minute from each replica.
 func (s *Service) RunPeriodic(ctx context.Context, holder string) {
@@ -47,6 +47,7 @@ func (s *Service) RunPeriodic(ctx context.Context, holder string) {
 		{"end unpaid Pix charges", func(ctx context.Context) (int, error) { return s.CloseCharges(ctx, now) }},
 		{"send Pix back", s.ResumePixReturns},
 		{"resume refunds", s.ResumeRefunds},
+		{"finish payouts", s.FinishPayouts},
 		// Digital assets, accounts abroad and B3 (docs/09).
 		{"settle crypto payments", s.PollCryptoDeposits},
 		{"finish crypto deposits", s.ResumeDeposits},
@@ -82,14 +83,6 @@ func (s *Service) RunPeriodic(ctx context.Context, holder string) {
 		s.log.Error("release due", "err", err)
 	} else if n > 0 {
 		s.log.Info("released receivables", "count", n)
-	}
-	if !renew() {
-		return
-	}
-	if s.payout != nil {
-		if err := s.ReconcilePayouts(ctx); err != nil {
-			s.log.Error("reconcile payouts", "err", err)
-		}
 	}
 	if !renew() {
 		return
@@ -346,7 +339,6 @@ func (s *Service) RegisterMetrics(r *metrics.Registry) {
 	count("goonerspay_webhook_abandoned", "Webhook deliveries abandoned after 72 hours.", `SELECT count(*) FROM webhook_deliveries WHERE abandoned_at IS NOT NULL`)
 	count("goonerspay_risk_reviews_open", "Fraud shield reviews waiting for an analyst.", `SELECT count(*) FROM risk_assessments WHERE review_status = 'open'`)
 	count("goonerspay_terminals_frozen", "Terminals the fraud shield froze, pending review.", `SELECT count(*) FROM terminals WHERE status = 'frozen'`)
-	count("goonerspay_payouts_processing", "Payouts whose outcome is not known yet.", `SELECT count(*) FROM payouts WHERE status = 'processing'`)
 	grouped("goonerspay_refunds_unanswered", "Refunds the network or the PSP has not answered for over 30 minutes, by method. The merchant's money is set aside meanwhile.", "method",
 		`SELECT method, count(*) FROM refunds WHERE status = 'pending' AND created_at < now() - interval '30 minutes' GROUP BY method`)
 	count("goonerspay_pix_returns_unanswered", "Late Pix whose return the PSP has not ended for over 30 minutes.",
@@ -376,7 +368,7 @@ func (s *Service) RegisterMetrics(r *metrics.Registry) {
 		`SELECT count(*) FROM compliance_cases WHERE status = 'open' AND holds_funds`)
 	count("goonerspay_deposits_unscreened", "Crypto deposits whose screening has not finished for over 15 minutes.",
 		`SELECT count(*) FROM crypto_deposits WHERE decided_at IS NULL AND created_at < now() - interval '15 minutes'`)
-	grouped("goonerspay_outcomes_unknown", "Conversions, withdrawals, payments abroad, sales of crypto payments and orders at B3 whose outcome the venue has not told for over 30 minutes (24 hours for a transfer it has accepted), by kind.", "kind",
+	grouped("goonerspay_outcomes_unknown", "Payouts, conversions, withdrawals, payments abroad, sales of crypto payments and orders at B3 whose outcome the institution has not told for over 30 minutes (24 hours for a transfer it has accepted), by kind.", "kind",
 		`SELECT kind, count(*) FROM (`+openOutcomes+`) x GROUP BY kind`)
 	grouped("goonerspay_travel_rule_refusals_24h", "Withdrawals refused on travel-rule grounds in the last 24 hours, by status (rejected, unreachable).", "status",
 		`SELECT status, count(*) FROM travel_rule_messages WHERE direction = 'outbound' AND status IN ('rejected', 'unreachable') AND created_at > now() - interval '24 hours' GROUP BY status`)

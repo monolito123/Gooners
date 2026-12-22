@@ -50,11 +50,18 @@ API Pix covers receiving only. Each bank exposes its own API for sending transfe
 ```go
 type Sender interface {
 	Send(ctx context.Context, t Transfer) (Result, error) // idempotent on t.IdempotencyKey (the payout ID)
-	Get(ctx context.Context, id string) (Result, error)
+	Get(ctx context.Context, id string) (Result, error)   // id is that key
 }
 ```
 
-`pixout.HTTPSender` implements a small generic contract (`POST /pagamentos/pix`, `GET /pagamentos/pix/{id}`), which is what `pixsim` serves. For a real bank, write an adapter that maps `Transfer` to the bank's request (amount as `"123.45"`, key type and key, idempotency header or field), maps its statuses to `EM_PROCESSAMENTO`, `REALIZADO` and `NAO_REALIZADO`, and returns `pixout.ErrRejected` for definitive refusals. Network errors leave the payout `processing`, and `ReconcilePayouts` resolves it with `Get`. The ledger never pays twice: the wallet is debited once, by the payout's own idempotency key.
+`pixout.HTTPSender` implements a small generic contract (`POST /pagamentos/pix`, `GET /pagamentos/pix/{id}`), which is what `pixsim` serves. For a real bank, write an adapter that maps `Transfer` to the bank's request (amount as `"123.45"`, key type and key, idempotency header or field), and maps its statuses to `EM_PROCESSAMENTO`, `REALIZADO` and `NAO_REALIZADO`.
+
+Two answers move money, so an adapter gives them only when it is sure:
+
+- **`*pixout.Rejection`** from `Send`: the bank refused the transfer, and nothing was sent. The merchant gets the money back at once, with the bank's explanation. An expired credential, a rate limit or "this key is already being processed" (401, 403, 408, 409, 425, 429) is not a refusal.
+- **`pixout.ErrNotFound`** from `Get`: the bank has never received a transfer with this key. The platform then sends it again with the same key.
+
+Any other error leaves the payout `processing`. The wallet was debited in the same transaction that wrote the payout down, so a server that stops at any point leaves either both or neither. `FinishPayouts` asks `Get` about each open payout every minute. One the bank does not know is sent again until 25 minutes after the merchant asked, unless the merchant may no longer move money out; after that the money goes back. What the bank's API cannot tell reaches operations after 30 minutes ([runbook §4.19](operations-runbook.md#419-something-without-an-outcome)).
 
 ### How a charge ends
 

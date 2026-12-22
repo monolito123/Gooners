@@ -854,16 +854,19 @@ Requires an HTTP Message Signature (§1.2).
 {
   "id": "po_01JBK7H8J9K0M1M2N3P4Q5R6S7",
   "object": "payout",
+  "merchant_id": "mer_01JB8Z2K5D6F7G8H9J0K1M2N3P",
   "status": "paid",
   "amount": 397813,
   "currency": "BRL",
   "rail": "pix",
   "end_to_end_id": "E12345678202610291742k3Q9xZ2mT8a",
-  "destination": { "type": "pix", "key_type": "cnpj", "key_masked": "12.***.***/0001-95", "bank_ispb": "00000000" },
   "quote_id": "pq_01JBK7F6G7H8J9K0M1M2N3P4Q5",
+  "created_at": "2026-10-29T17:46:08Z",
   "paid_at": "2026-10-29T17:46:09Z"
 }
 ```
+
+The answer is `paid`, or `failed` with the amount back in the balance, a `failure_reason` and, when the bank gives one, its own explanation in `failure_detail`: usually the destination key. When the bank does not answer in time it is `processing`. **Do not pay again**: the platform asks the bank every minute, and `GET /v1/payouts/{id}` or the webhook `payout.paid` or `payout.failed` says how it ended. A payout the bank never received is sent again for 25 minutes, with its ID as the idempotency key, so it is paid once. After that, or when the merchant may no longer move money out, the amount goes back to the balance (`not_received`, `canceled`).
 
 ---
 
@@ -1232,7 +1235,7 @@ Receivers must reject timestamps more than 5 minutes old, compare signatures in 
 | `payment_intent.late_payment` | A Pix arrived after its payment had ended, and goes back to the payer: `amount`, `end_to_end_id` and `cause` (`canceled`, `paid_twice`) (§4.4) |
 | `refund.succeeded` / `.failed` | Refund outcome |
 | `dispute.opened` / `.evidence_due_soon` / `.won` / `.lost` | Dispute lifecycle ([01 §7](01-acquiring-engine.md#7-disputes-and-chargebacks)) |
-| `payout.paid` / `.failed` / `.returned` | Payout outcome |
+| `payout.paid` / `.failed` | What became of a payout (§7.2): `end_to_end_id`; or `reason`, with the amount in the balance again |
 | `settlement.published` | Daily statement signed and published to Nostr |
 | `payment_method.updated` | Network token lifecycle update (new expiry, reissued card) |
 | `merchant.kyb.approved` / `.rejected` / `.action_required` | Onboarding: the merchant cleared KYB, was refused, or is in review with findings the partner can fix (`findings` as in the merchant's `kyb`) |
@@ -1684,6 +1687,7 @@ An invalid payload or an address that is not the platform's answers `{"status": 
 | GET | `/v1/transfers/{id}` | api | `accounts:read` | Yes | |
 | POST | `/v1/payouts/quotes` | api | `payouts:write` | Key | |
 | POST | `/v1/payouts` | api | `payouts:write` | Key | RFC 9421 signature |
+| GET | `/v1/payouts/{id}` | api | `accounts:read` | Yes | What became of it |
 | POST · GET | `/v1/merchants` | api | `merchants:write` | Key · Yes | Create; list, newest first |
 | GET | `/v1/merchants/{id}` | api | `merchants:write` or the merchant's session | Yes | |
 | POST | `/v1/merchants/{id}/devices` | api | `merchants:write` or the owner's session | Key | Root-signed kind 17710 |

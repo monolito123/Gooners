@@ -646,7 +646,10 @@ views.payouts = async () => {
         ...(q.funding?.reserved ? [['Fica na reserva de garantia', brl(q.funding.reserved)]] : []), ['Chega na conta', brl(q.net_to_destination)]]), h('p', {}, timer),
         h('div', { class: 'actions' }, h('button', { class: 'primary', type: 'button', onclick: async (ev2) => {
           const p = await act(ev2.target, () => api('POST', '/v1/payouts', { quote_id: q.id }));
-          if (p) out.replaceChildren(card('Saque enviado', kv([['Valor', brl(p.amount)], ['Situação', p.status], ['E2E', p.end_to_end_id]])));
+          if (p) {
+            follow(out, p, `/v1/payouts/${p.id}`, { done: 'Saque pago', back: 'O valor voltou para o saldo.',
+              rows: (x) => [['Valor', brl(x.amount)], ['O banco disse', x.failure_detail], ['Identificador do Pix', x.end_to_end_id]] });
+          }
         } }, 'Confirmar saque'), h('button', { type: 'button', onclick: () => out.replaceChildren() }, 'Desistir'))));
       if (q.expires_at) countdown(q.expires_at, timer);
     } }, 'Simular saque'))), out];
@@ -740,7 +743,7 @@ views.risk = async () => {
   return card('Análise de risco', h('p', { class: 'muted' }, 'Vendas que o escudo antifraude aprovou mas reteve, e terminais que ele congelou.'), field('Mostrar', status), out);
 };
 
-// ---- what became of something asked of an exchange, of the bank abroad or of the broker (docs/09 §2.1)
+// ---- what became of something asked of a bank, of an exchange or of the broker (docs/09 §2.1)
 
 const FAILED = {
   refused: 'A instituição não aceitou o pedido.', not_received: 'O pedido não chegou à instituição.', network_fee: 'A taxa da rede está alta demais agora; tente mais tarde.',

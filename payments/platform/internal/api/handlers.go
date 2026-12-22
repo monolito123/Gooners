@@ -726,6 +726,20 @@ func (s *Server) payout(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, po)
 }
 
+func (s *Server) getPayout(w http.ResponseWriter, r *http.Request) {
+	p := from(r.Context())
+	po, err := s.svc.GetPayout(r.Context(), p.tenantID, r.PathValue("id"))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if !owns(p, po.MerchantID) {
+		notYours(w, r)
+		return
+	}
+	writeJSON(w, http.StatusOK, po)
+}
+
 func (s *Server) replayWebhooks(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Since time.Time `json:"since"`
