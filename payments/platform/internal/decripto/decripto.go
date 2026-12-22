@@ -1,18 +1,23 @@
 // Package decripto writes the DeCripto, the monthly report of crypto-asset operations a
 // provider domiciled in Brazil files with the Receita Federal (IN RFB 2.291/2025), in the
-// "Exchange" layout, version 1.0 (ADE COPES 2/2025; Manual de Orientação do Leiaute,
-// version 1.01). The file is UTF-8 text, one record per line ending in CR LF, fields joined
-// by "|", numbers with a decimal comma and no thousands separator, dates as DDMMAAAA.
+// "Exchange" layout, version 2.0 (ADE COPES 1/2026, Manual de Orientação do Leiaute of
+// December 2026), which counts from December 2026's operations. The records this platform
+// writes for the months before are the same in version 1.0; the one that changed, 2000, is only
+// in a December's file. The file is UTF-8 text, one record per line ending in CR LF, fields
+// joined by "|", numbers with a decimal comma and no thousands separator, dates as DDMMAAAA.
 package decripto
 
 import (
 	"bytes"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/monolito123/Gooners/payments/platform/internal/taxid"
 )
 
 // OperacaoCodigo values (art. 6 of IN RFB 2.291/2025; manual §2.5.1).
@@ -34,12 +39,19 @@ const (
 	SaidaOutras              = 5 // CARF605
 )
 
+// Record 2000 (manual §2.5.6 and §2.5.10): the platform reports from Brazil, where it is resident
+// for tax, and has no data for the CARF because it serves nobody who is reportable.
+const (
+	nexoResidente       = "CARF901"
+	semPessoaReportavel = "3"
+)
+
 // Brasília has kept UTC−3 all year since 2019; dates in the file are Brasília dates.
 var brt = time.FixedZone("BRT", -3*3600)
 
 // Person is a party to an operation: a client of the platform or a counterparty.
 type Person struct {
-	Document string // CPF (11 digits) or CNPJ (14) when Brazilian
+	Document string // CPF (11 digits) or CNPJ (14 characters) when Brazilian
 	NI       string // tax ID when foreign
 	Country  string // ISO 3166 alpha-2, "BR" for Brazil
 	Name     string
@@ -96,7 +108,7 @@ type Holding struct {
 }
 
 // YearEnd is a client's balances on 31 December (records 1000 and 1010), reported in the
-// file delivered in January.
+// file delivered in January. BRL may be zero.
 type YearEnd struct {
 	Client   Person
 	BRL      int64
@@ -127,9 +139,18 @@ var nineNineNineNine = []string{"0110", "0210", "0350", "0450", "0550", "0650", 
 // warnings for operations to review before filing.
 func (r Report) Encode() ([]byte, Totals, []string, error) {
 	var warnings []string
-	if len(r.CNPJ) != 14 || !digits(r.CNPJ) {
-		return nil, nil, nil, fmt.Errorf("decripto: the declarant's CNPJ must be 14 digits, got %q", r.CNPJ)
+	if !taxid.CNPJ(r.CNPJ) {
+		return nil, nil, nil, fmt.Errorf("decripto: the declarant's CNPJ is not valid: %q", r.CNPJ)
 	}
+	// The manual still types a CNPJ as digits only, although companies have letters in theirs.
+	var lettered []string
+	party := func(p Person) []string {
+		if p.Country == "BR" && !digits(p.Document) && !slices.Contains(lettered, p.Document) {
+			lettered = append(lettered, p.Document)
+		}
+		return p.fields()
+	}
+	party(Person{Country: "BR", Document: r.CNPJ})
 	var b bytes.Buffer
 	line := func(fields ...string) { b.WriteString(strings.Join(fields, "|")); b.WriteString("\r\n") }
 	line("0000", r.CNPJ, text(r.Name, 80), text(r.URL, 80))
@@ -161,8 +182,8 @@ func (r Report) Encode() ([]byte, Totals, []string, error) {
 		switch o.Record {
 		case "0110":
 			f := append(head, CompraVenda, money(o.Value), fees, symbol(o.Asset), qty)
-			f = append(f, o.Buyer.fields()...)
-			f = append(f, o.Seller.fields()...)
+			f = append(f, party(o.Buyer)...)
+			f = append(f, party(o.Seller)...)
 			line(f...)
 		case "0350", "0450":
 			code := TransferEntrada
@@ -170,11 +191,11 @@ func (r Report) Encode() ([]byte, Totals, []string, error) {
 				code = TransferSaida
 			}
 			f := append(head, code, strconv.Itoa(o.TransferType), money(o.Value), fees, symbol(o.Asset), qty, "")
-			f = append(f, o.Client.fields()...)
+			f = append(f, party(o.Client)...)
 			line(f...)
 		case "0650":
 			f := append(head, CarteiraExterna, money(o.Value), fees, symbol(o.Asset), qty, "")
-			f = append(f, o.Client.fields()...)
+			f = append(f, party(o.Client)...)
 			line(f...)
 		default:
 			return nil, nil, nil, fmt.Errorf("decripto: record %s is not written by this platform", o.Record)
@@ -190,10 +211,7 @@ func (r Report) Encode() ([]byte, Totals, []string, error) {
 		ye := append([]YearEnd(nil), r.YearEnd...)
 		sort.Slice(ye, func(i, j int) bool { return ye[i].Client.Document < ye[j].Client.Document })
 		for _, y := range ye {
-			if y.BRL == 0 {
-				warnings = append(warnings, fmt.Sprintf("record 1000 for %s: the balance in reais is zero, which the layout does not accept; check before filing", y.Client.Document))
-			}
-			c := y.Client.fields()
+			c := party(y.Client)
 			// 1000: Data, ClienteTipoNI, ClientePais, ClienteCPFCNPJ, ClienteNI, ClienteNome, ClienteEndereco, MoedaSaldoValor.
 			line(append(append([]string{"1000", date(r.YearEndDate)}, c...), money(y.BRL))...)
 			n1000++
@@ -207,9 +225,9 @@ func (r Report) Encode() ([]byte, Totals, []string, error) {
 		}
 	}
 	if r.CARF {
-		// The platform's nexus for the CARF: constituted under Brazilian law. Its clients are
-		// Brazilian businesses, not reportable persons, so no 2110–2650 records follow.
-		line("2000", "CARF902", "BR")
+		// The platform's nexus for the CARF. Its clients are businesses that sell to the public in
+		// Brazil, not reportable persons, so no 2110–2650 records follow.
+		line("2000", nexoResidente, semPessoaReportavel, "", "")
 		f := []string{"2999"}
 		for range 8 {
 			f = append(f, "0", money(0))
@@ -222,6 +240,10 @@ func (r Report) Encode() ([]byte, Totals, []string, error) {
 	}
 	f = append(f, strconv.Itoa(n1000))
 	line(f...)
+	if len(lettered) > 0 {
+		slices.Sort(lettered)
+		warnings = append(warnings, "the manual types CNPJ as digits only: check that the validator takes those with letters before filing ("+strings.Join(lettered, ", ")+")")
+	}
 	return b.Bytes(), totals, warnings, nil
 }
 
@@ -257,13 +279,14 @@ func quantity(q string) (string, error) {
 
 func date(t time.Time) string { return t.In(brt).Format("02012006") }
 
-func symbol(a string) string { return text(strings.ToUpper(a), 10) }
+func symbol(a string) string { return text(strings.ToUpper(a), 50) }
 
-// text keeps what a C field may hold: no "|", no control characters, at most n characters.
+// text keeps what a C field may hold: no "|", no apostrophe (SANT'ANA is SANT ANA, as in the
+// Receita Federal's registers), no control characters, at most n characters.
 func text(s string, n int) string {
 	var b strings.Builder
 	for _, r := range strings.TrimSpace(s) {
-		if r == '|' || r < 32 || r == 127 {
+		if r == '|' || r == '\'' || r < 32 || r == 127 {
 			r = ' '
 		}
 		b.WriteRune(r)

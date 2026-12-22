@@ -62,7 +62,7 @@ const money = (a) =>
   new Intl.NumberFormat('pt-BR', { style: 'currency', currency: a.currency || 'BRL' }).format(Number(a.value) / 10 ** (a.exponent ?? 2));
 const when = (iso) =>
   new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short', timeZone: 'America/Sao_Paulo' }).format(new Date(iso));
-const cnpj = (d) => (/^\d{14}$/.test(d) ? d.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, '$1.$2.$3/$4-$5') : d);
+const cnpj = (d) => d.replace(/^(\w{2})(\w{3})(\w{3})(\w{4})(\d{2})$/, '$1.$2.$3/$4-$5');
 const brands = { visa: 'Visa', mastercard: 'Mastercard', elo: 'Elo', amex: 'American Express', hipercard: 'Hipercard' };
 
 // What each adjustment is to the customer.

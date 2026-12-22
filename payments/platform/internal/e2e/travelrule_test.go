@@ -215,7 +215,7 @@ func TestTravelRule(t *testing.T) {
 	venue := exchange.NewMemory("simex")
 	st := newStack(t, func(c *payments.Config) {
 		c.RiskMode = payments.RiskShadow
-		c.PlatformDocument, c.ReportingName = "22.222.222/0001-91", "goonersPAY Teste"
+		c.PlatformDocument, c.ReportingName = "22222222000191", "goonersPAY Teste"
 	}, func(d *payments.Deps) { d.Exchanges = &exchange.Router{Venues: []exchange.Exchange{venue}} })
 	ctx := t.Context()
 	merchant := cryptoMerchant(t, st, "667788990001", "Mercado Bom Preço Ltda")
@@ -403,7 +403,7 @@ func TestNameScreening(t *testing.T) {
 	venue := exchange.NewMemory("simex")
 	st := newStack(t, func(c *payments.Config) {
 		c.RiskMode = payments.RiskShadow
-		c.PlatformDocument, c.ReportingName = "22.222.222/0001-91", "goonersPAY Teste"
+		c.PlatformDocument, c.ReportingName = "22222222000191", "goonersPAY Teste"
 	}, func(d *payments.Deps) { d.Exchanges = &exchange.Router{Venues: []exchange.Exchange{venue}} })
 	ctx := t.Context()
 	merchant := cryptoMerchant(t, st, "778899000001", "Empório Central Ltda")

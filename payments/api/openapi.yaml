@@ -3349,7 +3349,7 @@ components:
                   enum: [cpf, cnpj]
                 number:
                   type: string
-                  pattern: "^[0-9]{11}([0-9]{3})?$"
+                  pattern: "^([0-9]{11}|[0-9A-Z]{12}[0-9]{2})$"
         splits:
           type: array
           description: |
@@ -4473,9 +4473,10 @@ components:
           type: string
           maxLength: 77
           description: >-
-            Checked and stored as DICT holds it: CPF and CNPJ as digits with valid check digits (punctuation is removed),
-            e-mail in lowercase, phone in E.164 (+5511987654321), EVP as a lowercase UUID. A key that cannot exist is
-            refused with 422 before anything reaches the PSP.
+            Checked and stored as DICT holds it: CPF and CNPJ with valid check digits and without
+            punctuation, a CNPJ's letters in capitals; e-mail in lowercase; phone in E.164
+            (+5511987654321); EVP as a lowercase UUID. A key that cannot exist is refused with 422
+            before anything reaches the PSP.
 
     PayoutQuote:
       type: object
@@ -4583,7 +4584,7 @@ components:
                   enum: [cnpj, cpf]
                 number:
                   type: string
-                  pattern: "^[0-9]{11}([0-9]{3})?$"
+                  pattern: "^([0-9]{11}|[0-9A-Z]{12}[0-9]{2})$"
             legal_name:
               type: string
             trade_name:
@@ -5449,8 +5450,8 @@ components:
       type: object
       required: [type, name]
       description: >
-        A person as the API takes it; the platform writes the IVMS101.2023 form. A CPF (11
-        digits) or CNPJ (14) needs no document_type; any other document needs one of
+        A person as the API takes it; the platform writes the IVMS101.2023 form. A valid CPF (a
+        person's) or CNPJ (a company's) needs no document_type; any other document needs one of
         IVMS101's national identifier types, and a company's a registration_authority (GLEIF
         code) unless it is an LEI.
       properties:

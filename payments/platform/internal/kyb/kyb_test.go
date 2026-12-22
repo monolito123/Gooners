@@ -111,6 +111,10 @@ func TestAssess(t *testing.T) {
 	if r := Assess(Declared{Document: "12345678909", LegalName: "Ana", MCC: "5812"}, nil, now, Policy{}); r.Outcome != Review || codes(r) != "identity_check_required" {
 		t.Errorf("an individual: %s %s", r.Outcome, codes(r))
 	}
+	// A company the registry does not have yet, or a wrong number.
+	if r := Assess(Declared{Document: "12ABC34501DE35", LegalName: "Alfa", MCC: "5812"}, nil, now, Policy{}); r.Outcome != Review || codes(r) != "not_registered" {
+		t.Errorf("an unknown company: %s %s", r.Outcome, codes(r))
+	}
 	// A finding only compliance sees.
 	r := Assess(declared, cafe, now, Policy{})
 	r.Add(Review, "sanctions_screening", "possible match", false)

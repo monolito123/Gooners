@@ -14,6 +14,7 @@ import (
 	"github.com/monolito123/Gooners/payments/platform/internal/exchange"
 	"github.com/monolito123/Gooners/payments/platform/internal/ids"
 	"github.com/monolito123/Gooners/payments/platform/internal/metrics"
+	"github.com/monolito123/Gooners/payments/platform/internal/taxid"
 	"github.com/monolito123/Gooners/payments/platform/internal/travelrule"
 	"github.com/monolito123/Gooners/payments/platform/internal/vault"
 )
@@ -162,10 +163,10 @@ func (s *Service) platformVASP() travelrule.Person {
 	}
 	l := &travelrule.LegalPerson{Name: travelrule.LegalPersonName{NameIdentifier: []travelrule.LegalPersonNameID{{LegalPersonName: name, LegalPersonNameIdentifierType: "LEGL"}}},
 		CountryOfRegistration: "BR"}
-	switch doc := strings.Map(keepDigits, s.cfg.PlatformDocument); {
+	switch doc := s.cfg.PlatformDocument; {
 	case travelrule.ValidLEI(s.cfg.PlatformLEI):
 		l.NationalIdentification = &travelrule.NationalIdentification{NationalIdentifier: s.cfg.PlatformLEI, NationalIdentifierType: "LEIX"}
-	case len(doc) == 14:
+	case taxid.CNPJ(doc):
 		l.NationalIdentification = &travelrule.NationalIdentification{NationalIdentifier: doc, NationalIdentifierType: "RAID", RegistrationAuthority: travelrule.CNPJRegistrationAuthority}
 	}
 	return travelrule.Person{LegalPerson: l}
@@ -175,7 +176,7 @@ func (s *Service) platformVASP() travelrule.Person {
 // individual (an MEI, a sole trader) by the CPF, identified at the platform by its id.
 func merchantParty(m *Merchant) travelrule.Party {
 	p := travelrule.Party{Type: "legal", Name: m.LegalName, Document: m.document, Country: "BR", CustomerID: m.ID}
-	if len(strings.Map(keepDigits, m.document)) == 11 {
+	if taxid.CPF(m.document) {
 		p.Type = "natural"
 	}
 	return p
@@ -509,11 +510,10 @@ func (s *Service) linkInbound(ctx context.Context, msgID, venue, depID, tenantID
 	if err != nil {
 		return err
 	}
-	ours := strings.Map(keepDigits, m.document)
 	var named []string
 	for _, p := range msg.Beneficiary.BeneficiaryPerson {
 		if doc := p.Document(); doc != "" {
-			if doc == ours {
+			if doc == m.document {
 				return nil
 			}
 			named = append(named, doc)

@@ -4,7 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"unicode"
+
+	"github.com/monolito123/Gooners/payments/platform/internal/taxid"
 )
 
 // CNPJRegistrationAuthority is the code of Brazil's Cadastro Nacional da Pessoa Jurídica
@@ -13,7 +14,7 @@ import (
 const CNPJRegistrationAuthority = "RA000681"
 
 // Party is a person as the API takes it, simpler than IVMS101: Person builds the standard's
-// form from it. A Brazilian document (CPF, 11 digits; CNPJ, 14) needs no type; any other
+// form from it. A Brazilian document (a CPF or a CNPJ) needs no type; any other
 // needs DocumentType, one of IVMS101's national identifier types, and for a legal person a
 // RegistrationAuthority unless it is an LEI.
 type Party struct {
@@ -45,15 +46,6 @@ type VASP struct {
 	ID string `json:"id,omitempty"`
 }
 
-func digits(s string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.IsDigit(r) {
-			return r
-		}
-		return -1
-	}, s)
-}
-
 // Person is the party in IVMS101 form, holding account (a wallet address) when given.
 func (p Party) Person(account string) (Person, error) {
 	name := strings.TrimSpace(p.Name)
@@ -65,13 +57,13 @@ func (p Party) Person(account string) (Person, error) {
 	if doc := strings.TrimSpace(p.Document); doc != "" {
 		ni = &NationalIdentification{NationalIdentifier: doc, NationalIdentifierType: strings.ToUpper(p.DocumentType), RegistrationAuthority: p.RegistrationAuthority}
 		if ni.NationalIdentifierType == "" {
-			switch d := digits(doc); {
-			case p.Type == "natural" && len(d) == 11:
-				ni.NationalIdentifier, ni.NationalIdentifierType, ni.CountryOfIssue = d, "TXID", "BR" // CPF
-			case p.Type == "legal" && len(d) == 14:
-				ni.NationalIdentifier, ni.NationalIdentifierType, ni.RegistrationAuthority = d, "RAID", CNPJRegistrationAuthority // CNPJ
+			switch d := taxid.Clean(doc); {
+			case p.Type == "natural" && taxid.CPF(d):
+				ni.NationalIdentifier, ni.NationalIdentifierType, ni.CountryOfIssue = d, "TXID", "BR"
+			case p.Type == "legal" && taxid.CNPJ(d):
+				ni.NationalIdentifier, ni.NationalIdentifierType, ni.RegistrationAuthority = d, "RAID", CNPJRegistrationAuthority
 			default:
-				return Person{}, errors.New("document_type is required for a document that is not a CPF or CNPJ")
+				return Person{}, errors.New("document is not a valid CPF (a person's) or CNPJ (a company's); document_type is required for any other document")
 			}
 		} else if p.Type == "natural" && ni.CountryOfIssue == "" {
 			ni.CountryOfIssue = country
@@ -142,7 +134,7 @@ func (p Person) Names() []string {
 	return out
 }
 
-// Document is the person's national identifier, digits only for a Brazilian CPF or CNPJ.
+// Document is the person's national identifier, a CPF or CNPJ without punctuation.
 func (p Person) Document() string {
 	var ni *NationalIdentification
 	switch {
@@ -154,7 +146,7 @@ func (p Person) Document() string {
 	if ni == nil {
 		return ""
 	}
-	if d := digits(ni.NationalIdentifier); (len(d) == 11 || len(d) == 14) && (ni.CountryOfIssue == "BR" || ni.RegistrationAuthority == CNPJRegistrationAuthority) {
+	if d := taxid.Clean(ni.NationalIdentifier); (len(d) == 11 || len(d) == 14) && (ni.CountryOfIssue == "BR" || ni.RegistrationAuthority == CNPJRegistrationAuthority) {
 		return d
 	}
 	return ni.NationalIdentifier

@@ -17,7 +17,7 @@ var (
 )
 
 // The records reproduce, byte for byte, the examples of the Manual de Orientação do Leiaute
-// da DeCripto (version 1.01, §4.2.1, §4.2.3, §4.2.4 and §4.2.6).
+// da DeCripto (version 2.0, §4.2.1, §4.2.3, §4.2.4 and §4.2.6).
 func TestManualExamples(t *testing.T) {
 	r := header
 	r.Ops = []Op{
@@ -47,6 +47,8 @@ func TestManualExamples(t *testing.T) {
 	}
 }
 
+// The file delivered in January: a balance in reais may be zero, and record 2000 says why no data for
+// the CARF follow (version 2.0, §4.2.10 to §4.2.12, and the last example of §4.3).
 func TestYearEndAndCARF(t *testing.T) {
 	r := header
 	r.YearEndDate = day(31, 12, 2026)
@@ -63,15 +65,15 @@ func TestYearEndAndCARF(t *testing.T) {
 		"1010|BTC|0,00099303|",
 		"1010|USDT|10,500000|",
 		"1000|31122026|2|BR|11111111000100||Café Marie Curie Radius Ltda|Avenida do Cupuaçu Café, 56897, Belém, PA|0,00",
-		"2000|CARF902|BR",
+		"2000|CARF901|3||",
 		"2999|0|0,00|0|0,00|0|0,00|0|0,00|0|0,00|0|0,00|0|0,00|0|0,00",
 		"9999|0|0,00|0|0,00|0|0,00|0|0,00|0|0,00|0|0,00|0|0,00|0|0,00|0|0,00|2",
 	}
 	if strings.Join(lines, "\n") != strings.Join(want, "\n") {
 		t.Errorf("file:\n%s", strings.Join(lines, "\n"))
 	}
-	if len(warnings) != 1 || !strings.Contains(warnings[0], "zero") {
-		t.Errorf("a zero balance in reais is flagged: %v", warnings)
+	if len(warnings) != 0 {
+		t.Errorf("warnings: %v", warnings)
 	}
 	if len(strings.Split(lines[6], "|")) != 17 || len(strings.Split(lines[7], "|")) != 20 {
 		t.Error("2999 has 17 fields and 9999 has 20")
@@ -98,6 +100,13 @@ func TestRefusesWhatTheLayoutForbids(t *testing.T) {
 	first := strings.SplitN(string(out), "\r\n", 2)[0]
 	if f := strings.Split(first, "|"); len(f) != 4 || len([]rune(f[2])) != 80 || !strings.HasPrefix(f[2], "A B C") {
 		t.Errorf("header %q", first)
+	}
+	// An apostrophe is not allowed, and a CNPJ with letters is written but flagged.
+	r = header
+	r.Ops = []Op{{Record: "0650", Date: day(9, 7, 2026), ID: "x", Value: 1, Asset: "BTC", Quantity: "1", Client: Person{Document: "12ABC34501DE35", Country: "BR", Name: "Padaria Sant'Ana"}}}
+	out, _, warnings, err := r.Encode()
+	if err != nil || !strings.Contains(string(out), "|2|BR|12ABC34501DE35||Padaria Sant Ana|\r\n") || len(warnings) != 1 || !strings.Contains(warnings[0], "(12ABC34501DE35)") {
+		t.Errorf("a CNPJ with letters: %v %v\n%s", err, warnings, out)
 	}
 	// Dates are Brasília dates: 02:00 UTC on 1 August is still 31 July in Brasília.
 	if d := date(time.Date(2026, 8, 1, 2, 0, 0, 0, time.UTC)); d != "31072026" {

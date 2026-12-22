@@ -12,6 +12,7 @@ import (
 
 	"github.com/monolito123/Gooners/payments/platform/internal/kyb"
 	"github.com/monolito123/Gooners/payments/platform/internal/metrics"
+	"github.com/monolito123/Gooners/payments/platform/internal/taxid"
 )
 
 // KYB (docs/04 §2.5). A merchant created where KYB is required starts kyb_in_review; the
@@ -176,7 +177,7 @@ func (s *Service) checkKYB(ctx context.Context, m kybMerchant, actor string) err
 		}
 	}
 	var company *kyb.Company
-	if ValidCNPJ(m.document) {
+	if taxid.CNPJ(m.document) {
 		c, err := s.kyb.Company(ctx, m.document)
 		switch {
 		case errors.Is(err, kyb.ErrNotRegistered):
@@ -188,9 +189,6 @@ func (s *Service) checkKYB(ctx context.Context, m kybMerchant, actor string) err
 	}
 	r := kyb.Assess(d, company, s.cfg.Now(), s.cfg.KYBPolicy)
 	r.Registry = s.kyb.Name()
-	if company == nil && ValidCNPJ(m.document) {
-		r.Add(kyb.Rejected, "not_registered", "no company is registered with this CNPJ at the Receita Federal", true)
-	}
 	// Sanctions screening of every name the onboarding involves. A hit is compliance's to
 	// decide; the partner only learns that people are reviewing the merchant.
 	names := []string{m.legalName, m.tradeName}

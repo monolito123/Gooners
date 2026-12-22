@@ -1118,7 +1118,7 @@ func TestInvestmentOutcomes(t *testing.T) {
 
 // What no job can find out, a person does: the platform lists it, counts it, and books what they say.
 func TestOperatorsSettleOutcomes(t *testing.T) {
-	v := newVenues(t, func(c *payments.Config) { c.PlatformDocument = "22.222.222/0001-91" }) // for the tax report
+	v := newVenues(t, func(c *payments.Config) { c.PlatformDocument = "22222222000191" }) // for the tax report
 	ctx := t.Context()
 	v.execute(v.quoteFor("buy", "BTC", "", 1000_00))
 	v.call("POST", "/v1/sandbox/international/credits", map[string]any{"merchant_id": v.merchant, "currency": "USD", "amount": "500.00", "payer": "Client LLC"}, 200)

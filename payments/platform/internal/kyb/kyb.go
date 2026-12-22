@@ -20,6 +20,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/monolito123/Gooners/payments/platform/internal/taxid"
 )
 
 // Company is a company's registration at the Receita Federal.
@@ -221,8 +223,9 @@ var DefaultHighRiskMCCs = map[string]string{
 	"5993": "cigar stores", "6051": "quasi-cash and crypto-assets", "6211": "securities brokers", "7273": "dating services", "7995": "betting and gambling",
 }
 
-// Assess compares the declared data with the registration c (nil for an individual, who
-// has no public registry) and applies the policy.
+// Assess compares the declared data with the registration c and applies the policy. c is nil for
+// an individual, who has no public registry, and for a CNPJ the registry does not have: the open
+// one is loaded once a month, so the company may just be new.
 func Assess(d Declared, c *Company, now time.Time, p Policy) Result {
 	if p.MinAge == 0 {
 		p.MinAge = 180 * 24 * time.Hour
@@ -233,6 +236,10 @@ func Assess(d Declared, c *Company, now time.Time, p Policy) Result {
 	r := Result{Outcome: Approved, Findings: []Finding{}, Company: c, CheckedAt: now.UTC()}
 	if what, ok := p.HighRiskMCCs[d.MCC]; ok {
 		r.Add(Review, "high_risk_mcc", fmt.Sprintf("MCC %s (%s) is reviewed by people before the merchant sells", d.MCC, what), true)
+	}
+	if c == nil && taxid.CNPJ(d.Document) {
+		r.Add(Review, "not_registered", "the registry does not have this CNPJ: the number is wrong, or the company opened after the registry's last monthly load", true)
+		return r
 	}
 	if c == nil {
 		r.Add(Review, "identity_check_required", "an individual (CPF) has no public registry: identity and liveness are checked by people or an identity provider", true)
@@ -332,7 +339,8 @@ var folded = map[rune]rune{
 // Sandbox is the sandbox's registry (KYB_REGISTRY=sandbox): a company of each kind, so
 // integrators can see every outcome. 12345678000195 is the documentation's Café Aurora (its
 // partner Ana Souza, CPF 123.456.789-09); 11222333000181 closed; 22333444000181 opened last
-// month; 33444555000181 suspended. Any other CNPJ is not registered.
+// month; 33444555000181 suspended; 12ABC34501DE35 a company of the new format, with letters. Any
+// other CNPJ is not registered.
 var Sandbox = Memory{
 	"12345678000195": {CNPJ: "12345678000195", LegalName: "CAFE AURORA LTDA", TradeName: "CAFE AURORA", Status: "active", StatusSince: "2019-03-01",
 		Opened: "2019-03-01", CNAE: "5611201", CNAEDescription: "Restaurantes e similares", LegalNature: "Sociedade Empresária Limitada",
@@ -343,4 +351,6 @@ var Sandbox = Memory{
 		CNAE: "4781400", CNAEDescription: "Comércio varejista de artigos do vestuário e acessórios", City: "CURITIBA", State: "PR", Partners: []Partner{}},
 	"33444555000181": {CNPJ: "33444555000181", LegalName: "MERCADO SUSPENSO LTDA", Status: "suspended", StatusSince: "2026-02-10", Opened: "2015-09-01",
 		CNAE: "4711302", CNAEDescription: "Comércio varejista de mercadorias em geral", City: "BELO HORIZONTE", State: "MG", Partners: []Partner{}},
+	"12ABC34501DE35": {CNPJ: "12ABC34501DE35", LegalName: "SORVETERIA ALFA LTDA", TradeName: "SORVETERIA ALFA", Status: "active", Opened: "2026-08-03",
+		CNAE: "5611203", CNAEDescription: "Lanchonetes, casas de chá, de sucos e similares", City: "FORTALEZA", State: "CE", Partners: []Partner{}},
 }

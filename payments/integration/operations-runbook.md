@@ -136,8 +136,8 @@ platform kyb -tenant T -merchant mer_…            # registry data, every findi
 ```
 
 - **approved**: with `KYB_AUTO_APPROVE=on` the merchant is already active. Otherwise activate it (below).
-- **review**: people decide. A high-risk MCC, a company opened less than 180 days ago, a suspended CNPJ, a name or a representative the registry does not show, or an individual (CPF), whose identity is checked with documents and liveness. A name on a sanctions list also opens a compliance case (`kind: merchant_kyb`, §4.11). Compliance closes it, and only then is the merchant decided.
-- **rejected**: the CNPJ is closed, unfit, null or unknown. Close the merchant after reading the result.
+- **review**: people decide. A high-risk MCC, a company opened less than 180 days ago, a suspended CNPJ, a name or a representative the registry does not show, a CNPJ the registry does not have, or an individual (CPF), whose identity is checked with documents and liveness. The open registry is loaded once a month, so look up a CNPJ it does not have at the Receita Federal itself (*Comprovante de Inscrição e de Situação Cadastral*): a new company is there, a wrong number is not. Once approved, the monthly re-read (§1) compares the company with what was declared as soon as the registry has it. A name on a sanctions list also opens a compliance case (`kind: merchant_kyb`, §4.11). Compliance closes it, and only then is the merchant decided.
+- **rejected**: the CNPJ is closed, unfit or null. Close the merchant after reading the result.
 
 A registry that does not answer is retried every ten minutes; nothing is decided without it. Once the partner corrects the data, or the registry is updated, ask for a fresh check (*Verificar de novo* on the merchant's page):
 
@@ -232,7 +232,7 @@ Both are audited. A step-up (the card asked for its PIN) and a plain decline nee
 
 The DeCripto ([09 §6.3](../docs/09-digital-assets-international-b3.md#63-reporting-crypto-to-the-receita-federal)) of each month is due by the last business day of the next, 23:59:59 Brasília. The platform writes it on the first days of the month.
 
-1. `platform decripto -month 2026-10 -out decripto-2026-10.txt` writes the file and prints the count and total of each record type, the SHA-256 and any warnings. Resolve every warning first: a trade or withdrawal without an outcome (settle it, §4.19, and write the file again), a withdrawal without a value in reais (value it at the market of that day and add it), a December balance of zero reais beside crypto.
+1. `platform decripto -month 2026-10 -out decripto-2026-10.txt` writes the file and prints the count and total of each record type, the SHA-256 and any warnings. Resolve every warning first: a trade or withdrawal without an outcome (settle it, §4.19, and write the file again), a withdrawal without a value in reais (value it at the market of that day and add it), a CNPJ with letters (check that the Coleta Nacional's validator takes it: the manual still says digits only). For a December's file, also check the two points of [09 §6.3](../docs/09-digital-assets-international-b3.md#63-reporting-crypto-to-the-receita-federal): no client whose controllers abroad the CARF would report, and no tax residence of the platform outside Brazil.
 2. Validate and transmit the file in the Coleta Nacional (e-CAC), with the company's e-CNPJ certificate. A file too large to validate can be split by the manual's rule (each part with its own 0000 and 9999, no operation split).
 3. `platform decripto-filed -month 2026-10 -sha256 <as printed> -receipt <receipt number> -actor you@goonerspay.example`. The month is then never rewritten; a correction is a rectifying file prepared by hand from the stored one.
 

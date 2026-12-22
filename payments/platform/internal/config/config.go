@@ -25,6 +25,7 @@ import (
 
 	"github.com/monolito123/Gooners/payments/platform/internal/pricing"
 	"github.com/monolito123/Gooners/payments/platform/internal/risk"
+	"github.com/monolito123/Gooners/payments/platform/internal/taxid"
 	"github.com/monolito123/Gooners/payments/platform/internal/travelrule"
 	"github.com/monolito123/Gooners/payments/platform/pkg/nostr"
 )
@@ -438,7 +439,10 @@ func Read() (*Config, error) {
 	if c.AndroidAttestationRoots != "" && len(c.AndroidSigningDigests) == 0 {
 		return nil, fmt.Errorf("config: ANDROID_ATTESTATION_ROOTS needs ANDROID_SIGNING_DIGESTS")
 	}
-	c.RegistrarURL, c.PlatformDocument = os.Getenv("REGISTRAR_URL"), os.Getenv("PLATFORM_DOCUMENT")
+	c.RegistrarURL, c.PlatformDocument = os.Getenv("REGISTRAR_URL"), taxid.Clean(os.Getenv("PLATFORM_DOCUMENT"))
+	if c.PlatformDocument != "" && !taxid.CNPJ(c.PlatformDocument) {
+		return nil, errors.New("config: PLATFORM_DOCUMENT must be the platform's CNPJ")
+	}
 	for _, x := range strings.Split(os.Getenv("EXCHANGES"), ",") {
 		if x = strings.TrimSpace(x); x != "" {
 			c.Exchanges = append(c.Exchanges, x)

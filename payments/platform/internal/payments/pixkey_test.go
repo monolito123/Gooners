@@ -6,6 +6,7 @@ func TestNormalizePixKey(t *testing.T) {
 	ok := []struct{ kt, k, wantType, wantKey string }{
 		{"CNPJ", "12.345.678/0001-95", "cnpj", "12345678000195"},
 		{"cnpj", "12345678000195", "cnpj", "12345678000195"},
+		{"cnpj", "12.abc.345/01de-35", "cnpj", "12ABC34501DE35"},
 		{"cpf", "529.982.247-25", "cpf", "52998224725"},
 		{"email", " Caixa@Padaria.com.br ", "email", "caixa@padaria.com.br"},
 		{"phone", "+55 (11) 98765-4321", "phone", "+5511987654321"},
@@ -18,7 +19,7 @@ func TestNormalizePixKey(t *testing.T) {
 		}
 	}
 	bad := [][2]string{
-		{"cnpj", "12345678000194"}, {"cnpj", "11111111111111"}, {"cnpj", "1"}, {"cnpj", "12345678000195x"},
+		{"cnpj", "12345678000194"}, {"cnpj", "11111111111111"}, {"cnpj", "1"}, {"cnpj", "12345678000195x"}, {"cnpj", "12ABC34501DE36"},
 		{"cpf", "52998224724"}, {"cpf", "00000000000"}, {"cpf", "5299822472"},
 		{"email", "not-an-email"}, {"email", "a@b"}, {"phone", "11987654321"}, {"phone", "+0123"},
 		{"evp", "not-a-uuid"}, {"iban", "x"}, {"", "x"},

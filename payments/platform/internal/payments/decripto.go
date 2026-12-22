@@ -15,6 +15,7 @@ import (
 	"github.com/monolito123/Gooners/payments/platform/internal/decripto"
 	"github.com/monolito123/Gooners/payments/platform/internal/ledger"
 	"github.com/monolito123/Gooners/payments/platform/internal/pricing"
+	"github.com/monolito123/Gooners/payments/platform/internal/taxid"
 )
 
 // DeCriptoReport is a month's DeCripto (IN RFB 2.291/2025): the file the platform files at
@@ -61,8 +62,8 @@ func (s *Service) BuildDeCripto(ctx context.Context, month time.Time) (*DeCripto
 	if filed != nil {
 		return nil, fmt.Errorf("%w: the DeCripto of %s was filed on %s; a correction is a rectifying file, prepared by hand", ErrConflict, period, filed.In(brt).Format("02/01/2006"))
 	}
-	doc := strings.Map(keepDigits, s.cfg.PlatformDocument)
-	if len(doc) != 14 {
+	doc := s.cfg.PlatformDocument
+	if !taxid.CNPJ(doc) {
 		return nil, fmt.Errorf("%w: the DeCripto needs the platform's CNPJ (PLATFORM_DOCUMENT)", ErrDisabled)
 	}
 	name := s.cfg.ReportingName
@@ -248,7 +249,7 @@ func (s *Service) MarkDeCriptoFiled(ctx context.Context, month time.Time, sha, r
 // deCriptoDue reports whether last month's DeCripto has not been generated yet (the job
 // writes it on the first days of each month, so operations have weeks to review and file).
 func (s *Service) deCriptoDue(ctx context.Context, now time.Time) (time.Time, bool, error) {
-	if s.exchanges == nil || len(strings.Map(keepDigits, s.cfg.PlatformDocument)) != 14 {
+	if s.exchanges == nil || !taxid.CNPJ(s.cfg.PlatformDocument) {
 		return time.Time{}, false, nil
 	}
 	b := now.In(brt)
@@ -308,7 +309,7 @@ func (s *Service) yearEndHoldings(ctx context.Context, end time.Time) ([]decript
 }
 
 func merchantPerson(document, name string) decripto.Person {
-	return decripto.Person{Document: strings.Map(keepDigits, document), Country: "BR", Name: name}
+	return decripto.Person{Document: document, Country: "BR", Name: name}
 }
 
 func quantityOf(code string, units int64) string {
@@ -317,11 +318,4 @@ func quantityOf(code string, units int64) string {
 		return ""
 	}
 	return a.Format(units)
-}
-
-func keepDigits(r rune) rune {
-	if r >= '0' && r <= '9' {
-		return r
-	}
-	return -1
 }

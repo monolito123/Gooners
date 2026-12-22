@@ -31,6 +31,7 @@ import (
 	"github.com/monolito123/Gooners/payments/platform/internal/receipts"
 	"github.com/monolito123/Gooners/payments/platform/internal/registrar"
 	"github.com/monolito123/Gooners/payments/platform/internal/risk"
+	"github.com/monolito123/Gooners/payments/platform/internal/taxid"
 	"github.com/monolito123/Gooners/payments/platform/internal/terminalpki"
 	"github.com/monolito123/Gooners/payments/platform/internal/tsa"
 	"github.com/monolito123/Gooners/payments/platform/internal/vault"
@@ -361,8 +362,8 @@ func (s *Service) CreateMerchant(ctx context.Context, tenantID string, in Mercha
 		}
 		in.SchemeMID = string(mid)
 	}
-	if !ValidCPF(in.Document) && !ValidCNPJ(in.Document) {
-		return nil, invalid("document must be a valid CPF (11 digits) or CNPJ (14 digits) without punctuation")
+	if !taxid.CPF(in.Document) && !taxid.CNPJ(in.Document) {
+		return nil, invalid("document must be a valid CPF (11 digits) or CNPJ (14 characters, letters in capitals) without punctuation")
 	}
 	if in.PixKey != "" || in.PixKeyType != "" {
 		var err error

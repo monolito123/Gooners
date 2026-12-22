@@ -22,7 +22,7 @@ import (
 // and what sanctions screening found is never shown to the partner.
 func TestKYB(t *testing.T) {
 	var registryDown atomic.Bool
-	var company atomic.Value // changes to the clean company's registration
+	var company, newCompany atomic.Value // changes to the clean company's registration; the new company's, once the registry has it
 	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cnpj := strings.TrimPrefix(r.URL.Path, "/api/cnpj/v1/")
 		if registryDown.Load() {
@@ -35,6 +35,9 @@ func TestKYB(t *testing.T) {
 				"opcao_pelo_mei": false, "qsa": []map[string]any{{"nome_socio": "ANA SOUZA", "cnpj_cpf_do_socio": "***456789**", "qualificacao_socio": "Sócio-Administrador"}}},
 			"11222333000181": {"cnpj": "11222333000181", "razao_social": "PADARIA ENCERRADA LTDA", "situacao_cadastral": 8, "data_situacao_cadastral": "2024-01-15",
 				"data_inicio_atividade": "2012-06-20", "cnae_fiscal": 1091102, "municipio": "RECIFE", "uf": "PE", "qsa": []any{}},
+		}
+		if a, ok := newCompany.Load().(map[string]any); ok {
+			answers["12ABC34501DE35"] = a
 		}
 		a, ok := answers[cnpj]
 		if !ok {
@@ -68,7 +71,9 @@ func TestKYB(t *testing.T) {
 	clean := create("12345678000195", "Café Aurora Ltda.", "São Paulo", ana)
 	closed := create("11222333000181", "Padaria Encerrada Ltda", "Recife")
 	flagged := create("12345678000195", "Café Aurora", "São Paulo", ana, map[string]any{"cpf": "98765432100", "name": "Sandbox Sanctioned Person", "role": "partner"})
-	unknown := create("44555666000181", "Loja Fantasma Ltda", "Natal")
+	// A company opened after the open registry's last monthly load, or a wrong number: people look.
+	unknown := create("12ABC34501DE35", "Sorveteria Alfa Ltda", "Fortaleza")
+	misnamed := create("12ABC34501DE35", "Sorveteria Beta Ltda", "Fortaleza")
 	// A name resembling a listed one (a misspelling): a possible match, also for review.
 	resembling := create("12345678000195", "Cafe Aurora", "São Paulo", ana, map[string]any{"cpf": "98765432100", "name": "Sandbox Sanctioned Persson", "role": "partner"})
 
@@ -94,7 +99,7 @@ func TestKYB(t *testing.T) {
 	if _, err := st.pool.Exec(ctx, `UPDATE merchants SET kyb_checked_at = now() - interval '11 minutes'`); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := st.svc.CheckKYB(ctx); err != nil || n != 5 {
+	if n, err := st.svc.CheckKYB(ctx); err != nil || n != 6 {
 		t.Fatalf("the checks: %d %v", n, err)
 	}
 
@@ -113,10 +118,11 @@ func TestKYB(t *testing.T) {
 	if c, _ := st.call("POST", "/v1/payment-intents", map[string]any{"merchant_id": clean, "amount": 1000, "channel": "card_present"}, 0); c != 201 {
 		t.Fatalf("a payment after KYB: %d", c)
 	}
-	// A closed CNPJ, and one the registry does not know, are rejected: people close them.
-	for id, code := range map[string]string{closed: "registration_inactive", unknown: "not_registered"} {
-		if m := get(id); m["status"] != "kyb_in_review" || m["kyb"].(map[string]any)["outcome"] != "rejected" || !strings.Contains(strings.Join(findings(m), ","), code) {
-			t.Errorf("%s: %v", code, m["kyb"])
+	// A closed CNPJ is rejected: people close the merchant. One the registry does not have may
+	// be of a new company.
+	for id, want := range map[string]string{closed: "rejected registration_inactive", unknown: "review not_registered"} {
+		if m := get(id); m["status"] != "kyb_in_review" || fmt.Sprint(m["kyb"].(map[string]any)["outcome"], " ", strings.Join(findings(m), ",")) != want {
+			t.Errorf("%s: %v", want, m["kyb"])
 		}
 	}
 	// A representative on a sanctions list: review, a compliance case, and the partner sees only
@@ -220,8 +226,16 @@ func TestKYB(t *testing.T) {
 		t.Fatal("a recheck of an active merchant")
 	}
 
+	// People read the new company's registration at the Receita Federal's own page.
+	for _, id := range []string{unknown, misnamed} {
+		if _, err := st.svc.SetMerchantStatus(ctx, tenant, id, payments.MerchantActive, "comprovante de inscrição read", "ops:alice"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	// A month later the registrations are read again (docs/07 §1.4): a company that changed is
-	// advanced less until someone looks into it. The two active merchants share the CNPJ.
+	// advanced less until someone looks into it. Two of the active merchants share the clean
+	// CNPJ, two the one the registry does not have yet.
 	recheck := func(after time.Duration, want int) {
 		t.Helper()
 		if n, err := st.svc.RecheckRegistrations(ctx, time.Now().Add(after)); err != nil || n != want {
@@ -230,16 +244,25 @@ func TestKYB(t *testing.T) {
 	}
 	const day = 24 * time.Hour
 	recheck(29*day, 0)
-	recheck(31*day, 2)
-	if m := get(clean); m["risk_tier"] != "B" || m["risk_reasons"] != nil {
-		t.Fatalf("an unchanged company: %v %v", m["risk_tier"], m["risk_reasons"])
+	recheck(31*day, 4)
+	for _, id := range []string{clean, unknown} {
+		if m := get(id); m["risk_tier"] != "B" || m["risk_reasons"] != nil {
+			t.Fatalf("an unchanged company: %v %v", m["risk_tier"], m["risk_reasons"])
+		}
 	}
 	registryDown.Store(true)
 	recheck(62*day, 0) // asked again a day later
 	recheck(62*day, 0) // not every minute
 	registryDown.Store(false)
 	company.Store(map[string]any{"qsa": []map[string]any{{"nome_socio": "JOAO DESCONHECIDO", "cnpj_cpf_do_socio": "***111222**", "qualificacao_socio": "Sócio-Administrador"}}})
-	recheck(64*day, 2)
+	alfa := map[string]any{"cnpj": "12ABC34501DE35", "razao_social": "SORVETERIA ALFA LTDA", "situacao_cadastral": 2, "data_inicio_atividade": "2026-08-03",
+		"cnae_fiscal": 5611203, "municipio": "FORTALEZA", "uf": "CE", "qsa": []any{}}
+	newCompany.Store(alfa)
+	recheck(64*day, 4)
+	// The registry has the new company: as one merchant declared it, and not as the other did.
+	if a, b := get(unknown), get(misnamed); a["risk_tier"] != "B" || b["risk_tier"] != "C" {
+		t.Fatalf("the new company: %v, under another name %v", a["risk_tier"], b["risk_tier"])
+	}
 	if m := get(clean); m["risk_tier"] != "C" || fmt.Sprint(m["risk_reasons"]) != "[kyb_change]" {
 		t.Fatalf("a company with other partners: %v %v", m["risk_tier"], m["risk_reasons"])
 	}
@@ -251,8 +274,14 @@ func TestKYB(t *testing.T) {
 	if _, err := st.svc.ClearDowngrade(ctx, tenant, clean, payments.LowerKYBChange, "the shop was sold; new partners verified", "ops:alice"); err != nil {
 		t.Fatal(err)
 	}
-	recheck(95*day, 2)
+	closedAlfa := maps.Clone(alfa)
+	closedAlfa["situacao_cadastral"] = 8
+	newCompany.Store(closedAlfa)
+	recheck(95*day, 4)
 	if m := get(clean); m["risk_tier"] != "B" {
 		t.Fatalf("after the review: %v %v", m["risk_tier"], m["risk_reasons"])
+	}
+	if m := get(unknown); m["risk_tier"] != "C" {
+		t.Fatalf("the new company closed: %v", m["risk_tier"])
 	}
 }

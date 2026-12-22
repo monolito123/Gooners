@@ -14,6 +14,7 @@ import (
 	"github.com/monolito123/Gooners/payments/platform/internal/ledger"
 	"github.com/monolito123/Gooners/payments/platform/internal/pricing"
 	"github.com/monolito123/Gooners/payments/platform/internal/receipts"
+	"github.com/monolito123/Gooners/payments/platform/internal/taxid"
 	"github.com/monolito123/Gooners/payments/platform/internal/webhooks"
 )
 
@@ -396,7 +397,7 @@ func (s *Service) signReceipt(ctx context.Context, tenantID string, pi *Intent, 
 	if s.receipts == nil {
 		return nil, nil
 	}
-	r := receipts.Receipt{PaymentIntentID: pi.ID, MerchantID: m.ID, MerchantName: m.TradeName, MerchantCNPJ: formatCNPJ(m.document), MerchantRootPub: m.rootPubHex, Amount: cmp.Or(pi.AmountCaptured, pi.Amount),
+	r := receipts.Receipt{PaymentIntentID: pi.ID, MerchantID: m.ID, MerchantName: m.TradeName, MerchantCNPJ: taxid.FormatCNPJ(m.document), MerchantRootPub: m.rootPubHex, Amount: cmp.Or(pi.AmountCaptured, pi.Amount),
 		Currency: pi.Currency, Method: in.Method, Authorization: in.Authorization, Installments: pi.installments, InstallmentType: pi.installmentType,
 		SettlementDate: pricing.Date(in.At).Format("2006-01-02"), JournalEventID: in.JournalEventID, RelayURL: s.cfg.RelayURL, CreatedAt: in.At}
 	if now := s.cfg.Now(); now.Sub(in.At) > signedBack {

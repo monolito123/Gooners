@@ -177,7 +177,7 @@ const kybFinding = {
   registration_suspended: 'CNPJ suspenso na Receita Federal', registration_inactive: 'CNPJ baixado, inapto ou nulo',
   legal_name_mismatch: 'A razão social declarada não é a do registro', city_mismatch: 'A cidade declarada não é a do registro',
   recently_opened: 'Empresa aberta há menos de 180 dias', representative_not_registered: 'Representante fora do quadro societário',
-  not_registered: 'CNPJ sem registro na Receita Federal', names_not_screened: 'Nomes não verificados em listas de sanções',
+  not_registered: 'CNPJ fora do registro aberto: número errado ou empresa nova', names_not_screened: 'Nomes não verificados em listas de sanções',
   sanctions_screening: 'Nome em lista de sanções', possible_sanctions_match: 'Nome parecido com um de lista de sanções',
 };
 const companyStatus = { active: 'Ativa', suspended: 'Suspensa', unfit: 'Inapta', closed: 'Baixada', null: 'Nula' };

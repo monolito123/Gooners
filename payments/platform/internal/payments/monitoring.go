@@ -388,24 +388,25 @@ const RegistrationEvery = 30 * 24 * time.Hour
 
 // RecheckRegistrations reads again the registrations of active merchants last read more than
 // RegistrationEvery ago, a few at a time, and lowers the tier of a merchant whose company
-// changed since onboarding: its situation, its name, its activity or its partners. It reports
-// how many it read.
+// changed since onboarding: its situation, its name, its activity or its partners. A company
+// that people approved before the registry had it is compared with what was declared once the
+// registry has it. It reports how many it read.
 func (s *Service) RecheckRegistrations(ctx context.Context, now time.Time) (int, error) {
 	if s.kyb == nil {
 		return 0, nil
 	}
-	rows, err := s.pool.Query(ctx, `SELECT tenant_id::text, id, document, kyb_result FROM merchants WHERE status IN ('active', 'restricted') AND kyb_result -> 'company' IS NOT NULL
+	rows, err := s.pool.Query(ctx, `SELECT tenant_id::text, id, document, legal_name, kyb_result FROM merchants WHERE status IN ('active', 'restricted') AND kyb_result IS NOT NULL AND length(document) = 14
 			AND COALESCE(registration_checked_at, kyb_checked_at) < $1 ORDER BY COALESCE(registration_checked_at, kyb_checked_at) LIMIT 5`, now.Add(-RegistrationEvery))
 	if err != nil {
 		return 0, err
 	}
 	type due struct {
-		tenant, id, document string
-		result               []byte
+		tenant, id, document, legalName string
+		result                          []byte
 	}
 	ds, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (due, error) {
 		var x due
-		return x, r.Scan(&x.tenant, &x.id, &x.document, &x.result)
+		return x, r.Scan(&x.tenant, &x.id, &x.document, &x.legalName, &x.result)
 	})
 	if err != nil {
 		return 0, err
@@ -413,14 +414,16 @@ func (s *Service) RecheckRegistrations(ctx context.Context, now time.Time) (int,
 	n := 0
 	for _, d := range ds {
 		var known kyb.Result
-		if err := json.Unmarshal(d.result, &known); err != nil || known.Company == nil {
-			return n, fmt.Errorf("merchant %s: unreadable KYB result: %v", d.id, err)
+		if err := json.Unmarshal(d.result, &known); err != nil {
+			return n, fmt.Errorf("merchant %s: unreadable KYB result: %w", d.id, err)
 		}
 		current, err := s.kyb.Company(ctx, d.document)
 		var changes map[string]any
 		switch {
 		case errors.Is(err, kyb.ErrNotRegistered):
-			changes = map[string]any{"status": map[string]string{"from": known.Company.Status, "to": "not registered"}}
+			if known.Company != nil {
+				changes = map[string]any{"status": map[string]string{"from": known.Company.Status, "to": "not registered"}}
+			}
 		case err != nil:
 			// The registry did not answer: ask again tomorrow.
 			s.log.Warn("registration re-check failed", "merchant", d.id, "err", err)
@@ -428,6 +431,10 @@ func (s *Service) RecheckRegistrations(ctx context.Context, now time.Time) (int,
 				return n, err
 			}
 			continue
+		case known.Company == nil:
+			declared := *current
+			declared.Status, declared.LegalName = "active", d.legalName
+			changes = registrationChanges(&declared, current)
 		default:
 			changes = registrationChanges(known.Company, current)
 		}

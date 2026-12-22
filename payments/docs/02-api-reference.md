@@ -891,7 +891,7 @@ The fee is priced per receivable from time value and risk: `amount × ((1 + r)^(
 
 A quote advances at most what is left of the merchant's limit. In a tier with a rolling reserve, `reserve` is the part of each receivable that is held instead of paid, so more is advanced than `amount` needs. If other sales or payouts use the limit before the payout is created, it answers `409`: request a new quote.
 
-The destination key is checked and stored as DICT holds it: CPF and CNPJ as digits with valid check digits, e-mail in lowercase, phone in E.164, EVP as a UUID. A key that cannot exist gets `422` here, before anything reaches the PSP.
+The destination key is checked and stored as DICT holds it: CPF and CNPJ without punctuation, with valid check digits and a CNPJ's letters in capitals, e-mail in lowercase, phone in E.164, EVP as a UUID. A key that cannot exist gets `422` here, before anything reaches the PSP.
 
 ### 7.2 `POST /v1/payouts`
 
@@ -957,6 +957,8 @@ The answer is `paid`, or `failed` with the amount back in the balance, a `failur
 }
 ```
 
+The document's `number` has no punctuation: the 11 digits of a CPF, or the 14 characters of a CNPJ. Companies opened since 31 July 2026 may have capital letters among the first twelve ([Receita Federal](https://www.gov.br/receitafederal/pt-br/centrais-de-conteudo/publicacoes/perguntas-e-respostas/cnpj/cnpj-alfanumerico.pdf)), so never keep a CNPJ as a number or strip what is not a digit. `12ABC34501DE35` is a valid one for tests.
+
 `account_id` is the merchant's ledger account: balances, entries and payouts take it. `plan` sets the merchant's prices; without one the platform's default applies. `root_npub` is optional here: the owner's phone sets it when it enrolls ([§8.2](#82-enrolling-a-phone)). In production a new merchant starts `kyb_in_review` and takes no payments until KYB clears. The sandbox activates it at once, unless `KYB_REGISTRY=sandbox` turns the check on.
 
 Within a minute the platform checks the merchant ([04 §2.5](04-serverless-backend.md#25-workflows)):
@@ -973,8 +975,8 @@ The outcome appears on the merchant as `kyb`:
 ```
 
 - **approved**: the merchant is activated (`merchant.kyb.approved`), at once where the platform approves automatically.
-- **review**: people decide. When there are findings the partner can fix, `merchant.kyb.action_required` carries them.
-- **rejected**: the CNPJ is closed, unfit or unknown. An operator closes the merchant (`merchant.kyb.rejected`).
+- **review**: people decide. When there are findings the partner can fix, `merchant.kyb.action_required` carries them. A CNPJ the registry does not have (`not_registered`) comes here too: the number is wrong, or the company is too new for the registry's last monthly load.
+- **rejected**: the CNPJ is closed or unfit. An operator closes the merchant (`merchant.kyb.rejected`).
 
 What sanctions screening found is compliance's and never appears here, so a merchant in `review` may list no findings. `GET /v1/merchants/{id}` reads it back, and `GET /v1/merchants` lists the tenant's merchants, newest first.
 

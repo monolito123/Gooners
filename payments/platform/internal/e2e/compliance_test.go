@@ -26,7 +26,7 @@ func TestComplianceForDigitalAssets(t *testing.T) {
 	st := newStack(t,
 		func(c *payments.Config) {
 			c.RiskMode = payments.RiskShadow
-			c.PlatformDocument, c.ReportingName, c.ReportingURL = "22.222.222/0001-91", "goonersPAY Teste", "https://goonerspay.example"
+			c.PlatformDocument, c.ReportingName, c.ReportingURL = "22222222000191", "goonersPAY Teste", "https://goonerspay.example"
 		},
 		func(d *payments.Deps) { d.Exchanges = &exchange.Router{Venues: []exchange.Exchange{venue}} })
 	ctx := t.Context()
@@ -167,7 +167,7 @@ func TestComplianceForDigitalAssets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s := string(dec.Content); !strings.Contains(s, "\r\n1000|3112") || !strings.Contains(s, "\r\n1010|USDT|") || !strings.Contains(s, "\r\n2000|CARF902|BR\r\n") {
+	if s := string(dec.Content); !strings.Contains(s, "\r\n1000|3112") || !strings.Contains(s, "\r\n1010|USDT|") || !strings.Contains(s, "\r\n2000|CARF901|3||\r\n") {
 		t.Fatalf("december:\n%s", s)
 	}
 	if due := payments.DeCriptoDue(time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC)); due.Format("2006-01-02") != "2026-08-31" {

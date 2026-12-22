@@ -134,6 +134,8 @@ const badge = (text, tone) => h('span', { class: 'badge ' + (tone || '') }, text
 
 const brlFmt = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
 const brl = (c) => brlFmt.format((c || 0) / 100);
+// A CPF or CNPJ as the API takes it: no punctuation, a CNPJ's letters in capitals.
+const taxId = (s) => s.replace(/[^0-9a-z]/gi, '').toUpperCase();
 const dayText = (iso) => iso.split('-').reverse().join('/'); // 2026-10-29 → 29/10/2026
 const when = (iso) => new Date(iso).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' }); // a merchant's day is Brasília's
 const signed = (c) => (c < 0 ? '−' : c > 0 ? '+' : '') + brl(Math.abs(c));
@@ -404,7 +406,7 @@ views.merchants = async () => {
       if (m) choose(m);
     } }, 'Abrir'))));
   const f = {
-    doc: input({ placeholder: '12.345.678/0001-95', inputmode: 'numeric' }), legal: input({}), trade: input({}),
+    doc: input({ placeholder: '12.345.678/0001-95', autocapitalize: 'characters', autocomplete: 'off' }), legal: input({}), trade: input({}),
     mcc: input({ value: '5812', inputmode: 'numeric' }), city: input({ value: 'São Paulo' }),
     tier: select([['A', 'A (menor risco)'], ['B', 'B'], ['C', 'C']]), instant: select([['true', 'Sim'], ['false', 'Não']]),
   };
@@ -413,7 +415,7 @@ views.merchants = async () => {
     h('div', { class: 'row' }, field('MCC', f.mcc), field('Cidade', f.city), field('Faixa de risco', f.tier), field('Receber na hora', f.instant)),
     h('div', { class: 'actions' }, h('button', { class: 'primary', type: 'button', onclick: async (ev) => {
       const m = await act(ev.target, () => api('POST', '/v1/merchants', {
-        legal: { document: { type: 'cnpj', number: f.doc.value.replace(/\D/g, '') }, legal_name: f.legal.value, trade_name: f.trade.value, mcc: f.mcc.value, city: f.city.value },
+        legal: { document: { type: 'cnpj', number: taxId(f.doc.value) }, legal_name: f.legal.value, trade_name: f.trade.value, mcc: f.mcc.value, city: f.city.value },
         plan: { credit_bps: 319, debit_bps: 137, installment_bps: 499, pix_bps: 0, tier: f.tier.value, instant: f.instant.value === 'true' },
       }), 'Lojista cadastrado.');
       if (m) choose(m);
@@ -465,7 +467,7 @@ views.charge = async () => {
   const method = select([['pix', 'Pix'], ['USDT/tron', 'USDT (Tron)'], ['USDT/ethereum', 'USDT (Ethereum)'], ['USDC/polygon', 'USDC (Polygon)'], ['BTC/bitcoin', 'Bitcoin'], ['ETH/ethereum', 'Ether']]);
   // Cripto: who pays, when the customer agrees to say (the travel rule's originator; docs/09 §6.6).
   const payerName = input({ placeholder: 'opcional', autocomplete: 'off' });
-  const payerDoc = input({ inputmode: 'numeric', placeholder: 'opcional', autocomplete: 'off' });
+  const payerDoc = input({ placeholder: 'opcional', autocapitalize: 'characters', autocomplete: 'off' });
   const payerRow = h('div', { class: 'row', hidden: true }, field('Nome do cliente', payerName), field('CPF ou CNPJ do cliente', payerDoc));
   method.addEventListener('change', () => { payerRow.hidden = method.value === 'pix'; });
   const out = h('div', { class: 'stack' });
@@ -480,7 +482,7 @@ views.charge = async () => {
       const pi = await act(ev.target, async () => {
         const created = await api('POST', '/v1/payment-intents', { merchant_id: S.merchant.id, amount: n, channel: isPix ? 'pix' : 'crypto' });
         const confirm = isPix ? { payment_method_type: 'pix' } : { payment_method_type: 'crypto', asset, network };
-        const doc = payerDoc.value.replace(/\D/g, '');
+        const doc = taxId(payerDoc.value);
         if (!isPix && payerName.value.trim() && doc) confirm.payer = { type: doc.length === 14 ? 'legal' : 'natural', name: payerName.value.trim(), document: doc, country: 'BR' };
         return api('POST', `/v1/payment-intents/${created.id}/confirm`, confirm);
       });
@@ -886,7 +888,7 @@ views.crypto = async () => {
   const w = { asset: select([['BTC', 'BTC'], ['ETH', 'ETH'], ['USDT', 'USDT'], ['USDC', 'USDC']]), network: select([['bitcoin', 'bitcoin'], ['ethereum', 'ethereum'], ['tron', 'tron'], ['polygon', 'polygon'], ['solana', 'solana']]),
     address: input({}), memo: input({ placeholder: 'opcional' }), amount: input({ inputmode: 'decimal' }),
     kind: select([['wallet', 'Carteira sem corretora (autocustódia)'], ['exchange', 'Conta em outra corretora']]),
-    owner: select([['self', 'O próprio lojista'], ['third', 'Outra pessoa ou empresa']]), ownerName: input({}), ownerDoc: input({ inputmode: 'numeric', placeholder: 'CPF ou CNPJ' }),
+    owner: select([['self', 'O próprio lojista'], ['third', 'Outra pessoa ou empresa']]), ownerName: input({}), ownerDoc: input({ placeholder: 'CPF ou CNPJ', autocapitalize: 'characters', autocomplete: 'off' }),
     vaspName: input({ placeholder: 'razão social da corretora' }), vaspLEI: input({ placeholder: 'opcional, 20 caracteres' }), vaspCountry: input({ value: 'BR', maxlength: 2 }) };
   const ownerRow = h('div', { class: 'row', hidden: true }, field('Nome do titular', w.ownerName), field('Documento do titular', w.ownerDoc));
   const vaspRow = h('div', { class: 'row', hidden: true }, field('Corretora de destino', w.vaspName), field('LEI da corretora', w.vaspLEI), field('País', w.vaspCountry));
@@ -897,7 +899,7 @@ views.crypto = async () => {
     const body = { merchant_id: S.merchant.id, asset: w.asset.value, network: w.network.value, address: w.address.value.trim(), memo: w.memo.value.trim(),
       amount: parseQuantity(w.amount.value), destination_type: w.kind.value };
     if (w.owner.value === 'third') {
-      const doc = w.ownerDoc.value.replace(/\D/g, '');
+      const doc = taxId(w.ownerDoc.value);
       body.beneficiary = { type: doc.length === 14 ? 'legal' : 'natural', name: w.ownerName.value.trim(), document: doc || undefined, country: 'BR' };
     }
     if (w.kind.value === 'exchange') body.beneficiary_vasp = { name: w.vaspName.value.trim(), lei: w.vaspLEI.value.trim() || undefined, country: w.vaspCountry.value.trim().toUpperCase() };
