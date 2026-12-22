@@ -19,8 +19,8 @@ import (
 	"github.com/monolito123/Gooners/payments/platform/internal/webhooks"
 )
 
-// Dispute statuses (docs/01 §7.1). Pre-dispute alerts and arbitration are handled by
-// operations at the sponsor and are not modelled here.
+// Dispute statuses (docs/01 §7.1). Pre-dispute alerts are in alerts.go; arbitration is handled
+// by operations at the sponsor and is not modelled here.
 const (
 	DisputeEvidenceRequired = "evidence_required"
 	DisputeRepresented      = "represented"

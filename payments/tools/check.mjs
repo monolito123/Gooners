@@ -345,6 +345,25 @@ for (const { value } of docJson.filter((j) => j.doc.endsWith('02-api-reference.m
   check(!undocumented.length, `${served.size} routes served by the platform are in openapi.yaml${undocumented.length ? '; not documented: ' + undocumented.join(', ') : ''}`);
   check(!unserved.length, `${offered.size} operations openapi.yaml offers are served${unserved.length ? '; not served: ' + unserved.join(', ') : ''} (${planned.size} marked planned)`);
   check(!plannedServed.length, `no operation marked planned is already served${plannedServed.length ? ': ' + plannedServed.join(', ') : ''}`);
+
+  // docs/11 says where the project stands: its totals are the rows under them, and the API's
+  // figures are the contract's.
+  const status = docs.find((d) => d.rel === join('docs', '11-status.md')).text;
+  const [summary, rows] = status.split('\n## 3. Every feature\n');
+  const states = ['Built', 'Partly', 'To build', 'Waiting', 'Later'];
+  const counted = Object.fromEntries(states.map((s) => [s, 0]));
+  const odd = [];
+  for (const line of rows.split('\n').filter((l) => l.startsWith('| ') && !l.startsWith('| Feature |'))) {
+    const state = line.split('|').map((c) => c.trim())[3];
+    state in counted ? counted[state]++ : odd.push(line.slice(0, 60));
+  }
+  const said = Object.fromEntries([...summary.matchAll(/^\| \*\*([^*]+)\*\* \| (\d+) \|/gm)].map((m) => [m[1], Number(m[2])]));
+  const total = Object.values(counted).reduce((a, b) => a + b, 0);
+  const wrong = [...states.filter((s) => said[s] !== counted[s]).map((s) => `${s}: says ${said[s]}, has ${counted[s]}`), ...(said.Total === total ? [] : [`Total: says ${said.Total}, has ${total}`]), ...odd.map((l) => 'no state: ' + l)];
+  check(!wrong.length, `docs/11: the totals match its ${total} features${wrong.length ? '; ' + wrong.join('; ') : ''}`);
+  const api = /has (\d+) operations\. (\d+) are built and exercised by tests; (\d+) are marked planned/.exec(summary);
+  check(api && Number(api[1]) === offered.size + planned.size && Number(api[2]) === offered.size && Number(api[3]) === planned.size,
+    `docs/11: the API's figures are the contract's (${offered.size + planned.size} operations, ${offered.size} built, ${planned.size} planned)`);
 }
 {
   const r = spawnSync(process.execPath, [join(here, 'gen-postman.mjs'), '--check'], { encoding: 'utf8' });

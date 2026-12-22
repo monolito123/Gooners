@@ -1,6 +1,7 @@
 // Package vault stores PANs encrypted (docs/04-serverless-backend.md §4.2): each PAN under its
-// own AES-256-GCM data key, each data key wrapped by the tenant's key-encryption key (KEK),
-// plus an HMAC fingerprint for duplicate detection without the PAN. It runs in the CDE.
+// own AES-256-GCM data key, each data key wrapped by the deployment's key-encryption key (KEK;
+// one per tenant is specified and not built, docs/11), plus an HMAC fingerprint for duplicate
+// detection without the PAN. It runs in the CDE.
 package vault
 
 import (

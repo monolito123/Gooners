@@ -36,7 +36,7 @@ gantt
   BaaS card issuing                      :p3c, 2028-09, 9M
 ```
 
-**Where Phase 0 stands.** The integration layer exists as a tested reference implementation in [`platform/`](../platform): the ISO 8583 switch with sessions, reversals and store-and-forward; the ledger; Pix through API Pix with webhooks, payouts, daily reconciliation and MED returns; receipts; the HTTP API; the operations layer (merchant lifecycle, revocations, chargebacks, settlement reconciliation, audit trail, metrics, [runbook](../integration/operations-runbook.md)); and simulators of the card host and the PSP. What remains for Phases 0 and 1 is counterparty work (dialect transcription, homologation, certification) and the production key-custody adapters ([`integration/`](../integration)).
+**Where Phase 0 stands.** The integration layer exists as a tested reference implementation in [`platform/`](../platform): the ISO 8583 switch with sessions, reversals and store-and-forward; the ledger; Pix through API Pix with webhooks, payouts, daily reconciliation and MED returns; receipts; the HTTP API; the operations layer (merchant lifecycle, revocations, chargebacks, settlement reconciliation, audit trail, metrics, [runbook](../integration/operations-runbook.md)); and simulators of the card host and the PSP. What remains for Phases 0 and 1 is counterparty work (dialect transcription, homologation, certification: [`integration/`](../integration)) and the features listed as "To build" in [11](11-status.md), which has a row for everything the specification describes.
 
 | Phase | Exit criteria |
 |-------|---------------|

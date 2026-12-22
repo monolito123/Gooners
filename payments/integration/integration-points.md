@@ -388,7 +388,7 @@ POST {BROKER_URL}/orders           → Execution   (idempotent by client_id)
 
 ## 10. What to build, in order
 
-The code to write, smallest first. Contracts and certifications run alongside ([README](README.md#recommended-order)).
+The code to write for these connections, smallest first. Contracts and certifications run alongside ([README](README.md#recommended-order)). Features that connect to nothing outside are not in this list: [docs/11](../docs/11-status.md) has every one, built or not.
 
 1. **Translators for the contracts.** Each is a translation from the generic contract the platform already speaks, built and tested against its simulator, to one counterparty's own API. That API's specification and test credentials come with the contract, so none is written ahead of it: a translator written against a guessed API would be wrong in the details certification checks. Each is one adapter file once the counterparty's API is in hand:
    - payout bank (#7);

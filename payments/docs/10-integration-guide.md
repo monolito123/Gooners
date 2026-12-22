@@ -179,7 +179,7 @@ Every external dependency sits behind an interface with a simulator for the sand
 | Pix payouts | The bank's transfer API, through the generic contract (it reuses the API Pix connection's token and mutual TLS) | `PAYOUT_BASE_URL` | Required |
 | Receivables registrar | CERC, Núclea, B3 or TAG, through the generic contract | `REGISTRAR_URL`, `PLATFORM_DOCUMENT` | Required |
 | Device attestation | Apple App Attest, Android key attestation | `APPATTEST_*`, `ANDROID_ATTESTATION_*` | Required |
-| Key custody | An HSM, a payment HSM and an enclave signer ([integration/hsm.md](../integration/hsm.md)) | Adapters to wire | Required |
+| Key custody | A KMS key for the vault, a payment HSM for readers' keys, and the signer service ([integration/hsm.md](../integration/hsm.md)); adapters built | `KEK_PROVIDER`, `KEK_KEY_ID`, `CARDDATA_HSM_KEY_ARN`, `CARDDATA_PIN_KEY_ARN`, `SIGNER_URL` | Required |
 | Crypto exchanges | Binance, Kraken, Coinbase (adapters built) | `EXCHANGES`, each exchange's keys, `CRYPTO_AUTHORIZATION` | With crypto |
 | Sanctions screening | OFAC's `SDN.CSV` (names and addresses), address lists, and optionally a screening provider for addresses | `SANCTIONS_LISTS` (with the SDN file in production), `SCREENING_URL` | With crypto |
 | Deposit sender lookups | Esplora, Ethereum and Polygon JSON-RPC, a Tron node, or a provider | `*_ESPLORA_URL`, `*_RPC_URL`, `TRON_API_URL`, `SENDER_LOOKUP_URL` | With crypto |
@@ -188,6 +188,6 @@ Every external dependency sits behind an interface with a simulator for the sand
 | FX provider | Wise Platform (adapter built) | `FX_PROVIDER`, `WISE_*`, `FX_AUTHORIZATION` | With accounts abroad |
 | Broker and market data | A B3 broker through the generic contract; brapi.dev quotes | `BROKER_*`, `BRAPI_TOKEN` | With B3 |
 | Nostr relays | At least two relays with NIP-42 reads of gift wraps (operated or contracted) | `RELAYS` | Required: every sale's receipt QR |
-| Receipt claim page | A static page (not built yet, [03 §3.2](03-nostr-layer.md#32-claim-by-qr)) and the NIP-05 file | `RECEIPT_CLAIM_BASE` | Required |
+| Receipt claim page | Served by the platform at `/c`, with the NIP-05 file ([03 §3.2](03-nostr-layer.md#32-claim-by-qr)); it needs a public address | `RECEIPT_CLAIM_BASE` | Required |
 
 What each needs in contracts, certification and keys is in [`integration/README.md`](../integration/README.md); the regulatory side of crypto, câmbio and B3 in [09](09-digital-assets-international-b3.md).
