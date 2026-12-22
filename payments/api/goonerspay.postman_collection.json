@@ -846,7 +846,7 @@
                 }
               ]
             },
-            "description": "Cancel on the day of the sale (reverse before clearing)\n\nUndoes a captured card sale on the day it was made, in Brasília, or gives up a payment\nnobody paid. From the next day on the network has cleared the sale and the answer is\n`409` with code `cancel_window_closed`: refund it instead. A captured Pix is refunded,\nnever canceled (docs/02 §4.6).\n",
+            "description": "Cancel on the day of the sale (reverse before clearing)\n\nUndoes a captured card sale on the day it was made, in Brasília, or gives up a payment\nnobody paid. From the next day on the network has cleared the sale and the answer is\n`409` with code `cancel_window_closed`: refund it instead. A captured Pix is refunded,\nnever canceled. Canceling a Pix charge ends it at the bank too; `409` with code\n`already_paid` says that the customer had paid it: the payment is captured\n(docs/02 §4.4, §4.6).\n",
             "body": {
               "mode": "raw",
               "raw": "{}",

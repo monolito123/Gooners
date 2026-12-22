@@ -6,10 +6,14 @@
 // Control endpoints (not part of any standard) drive scenarios:
 //
 //	POST /sim/pagar/{txid}                    a payer pays an ATIVA charge → webhook
+//	POST /sim/pagar/{txid}?tarde=true         the same for a charge that was removed, expired or paid already
 //	POST /sim/devolucao/{e2eid}/{id}/liquidar settle a devolução → webhook
 //	POST /sim/devolucao/{e2eid}/{id}/recusar  the payer's PSP refuses a devolução → webhook
 //	POST /sim/med/{e2eid}                     the payer's PSP takes a Pix back (MED) → webhook
 //	POST /sim/perder/{method}/{n}             carry out the next n API requests with this method, but lose the answers
+//	POST /sim/parar/{method}/{n}              answer the next n API requests with this method 503, and do nothing
+//
+// With ?webhook=false the notification is lost: only the lists of received Pix show what happened.
 package pixsim
 
 import (
@@ -58,6 +62,7 @@ type Sim struct {
 	webhooks map[string]string // chave → webhookUrl
 	xfers    map[string]map[string]string
 	lose     map[string]int // by method, the answers still to lose
+	down     map[string]int // by method, the requests still to refuse with 503
 	locID    int64
 	hc       *http.Client
 	// Deliveries counts successful webhook calls (tests).
@@ -87,7 +92,7 @@ func New(cfg Config) *Sim {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.TLSClientConfig = cfg.WebhookTLS
 	return &Sim{cfg: cfg, tokens: map[string]time.Time{}, cobs: map[string]*apipix.Cob{}, pix: map[string]*apipix.Pix{},
-		webhooks: map[string]string{}, xfers: map[string]map[string]string{}, lose: map[string]int{}, hc: &http.Client{Transport: tr, Timeout: 10 * time.Second}}
+		webhooks: map[string]string{}, xfers: map[string]map[string]string{}, lose: map[string]int{}, down: map[string]int{}, hc: &http.Client{Transport: tr, Timeout: 10 * time.Second}}
 }
 
 // Handler serves the PSP API under /api/v2, OAuth at /oauth/token and control under /sim.
@@ -97,6 +102,7 @@ func (s *Sim) Handler() http.Handler {
 	api := func(pattern string, h http.HandlerFunc) { mux.HandleFunc(pattern, s.auth(h)) }
 	api("PUT /api/v2/cob/{txid}", s.putCob)
 	api("GET /api/v2/cob/{txid}", s.getCob)
+	api("PATCH /api/v2/cob/{txid}", s.patchCob)
 	api("GET /api/v2/pix", s.listPix)
 	api("GET /api/v2/pix/{e2eid}", s.getPix)
 	api("PUT /api/v2/pix/{e2eid}/devolucao/{id}", s.putDevolucao)
@@ -109,12 +115,16 @@ func (s *Sim) Handler() http.Handler {
 	mux.HandleFunc("POST /sim/devolucao/{e2eid}/{id}/liquidar", s.simEndDevolucao(apipix.DevolucaoDevolvido, ""))
 	mux.HandleFunc("POST /sim/devolucao/{e2eid}/{id}/recusar", s.simEndDevolucao(apipix.DevolucaoNaoRealizado, "Conta do pagador encerrada"))
 	mux.HandleFunc("POST /sim/med/{e2eid}", s.simMED)
-	mux.HandleFunc("POST /sim/perder/{method}/{n}", func(w http.ResponseWriter, r *http.Request) {
-		s.mu.Lock()
-		s.lose[r.PathValue("method")] = atoi(r.PathValue("n"), 0)
-		s.mu.Unlock()
-		w.WriteHeader(http.StatusOK)
-	})
+	next := func(left map[string]int) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			s.mu.Lock()
+			left[r.PathValue("method")] = atoi(r.PathValue("n"), 0)
+			s.mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+		}
+	}
+	mux.HandleFunc("POST /sim/perder/{method}/{n}", next(s.lose))
+	mux.HandleFunc("POST /sim/parar/{method}/{n}", next(s.down))
 	return mux
 }
 
@@ -158,11 +168,17 @@ func (s *Sim) auth(h http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		s.mu.Lock()
-		lost := s.lose[r.Method] > 0
-		if lost {
+		down, lost := s.down[r.Method] > 0, false
+		if down {
+			s.down[r.Method]--
+		} else if lost = s.lose[r.Method] > 0; lost {
 			s.lose[r.Method]--
 		}
 		s.mu.Unlock()
+		if down {
+			problem(w, http.StatusServiceUnavailable, "ServicoIndisponivel", "Serviço indisponível", "tente de novo")
+			return
+		}
 		if lost {
 			h(unheard{}, r)
 			panic(http.ErrAbortHandler) // the connection ends without an answer
@@ -208,8 +224,8 @@ func (s *Sim) putCob(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if old, ok := s.cobs[txid]; ok && old.Status != apipix.CobAtiva {
-		problem(w, http.StatusBadRequest, "CobOperacaoInvalida", "Cobrança inválida", "cobrança não está ATIVA")
+	if s.cobs[txid] != nil {
+		problem(w, http.StatusConflict, "CobOperacaoInvalida", "Cobrança inválida", "já existe uma cobrança com este txid")
 		return
 	}
 	s.locID++
@@ -245,6 +261,31 @@ func (s *Sim) getCob(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, c)
 }
 
+// patchCob removes an ATIVA charge, the only revision the platform asks for.
+func (s *Sim) patchCob(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Status string `json:"status"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Status != apipix.CobRemovidaUsuario {
+		problem(w, http.StatusBadRequest, "CobPayloadNaoRespeitaSchema", "Payload inválido", "só a remoção é simulada: status "+apipix.CobRemovidaUsuario)
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cob, ok := s.cobs[r.PathValue("txid")]
+	if !ok {
+		problem(w, http.StatusNotFound, "CobNaoEncontrado", "Cobrança não encontrada", "txid desconhecido")
+		return
+	}
+	if cob.Status != apipix.CobAtiva {
+		problem(w, http.StatusBadRequest, "CobOperacaoInvalida", "Cobrança inválida", "a cobrança não está ATIVA")
+		return
+	}
+	cob.Status = apipix.CobRemovidaUsuario
+	cob.Revisao++
+	writeJSON(w, http.StatusOK, *cob)
+}
+
 func (s *Sim) getPix(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	p, ok := s.pix[r.PathValue("e2eid")]
@@ -270,6 +311,7 @@ func (s *Sim) listPix(w http.ResponseWriter, r *http.Request) {
 			apipix.Violacao{Razao: "período inválido", Propriedade: "inicio"})
 		return
 	}
+	returned := q.Get("devolucaoPresente") // filters by whether anything of the Pix was returned
 	page, size := atoi(q.Get("paginacao.paginaAtual"), 0), atoi(q.Get("paginacao.itensPorPagina"), 100)
 	if size < 1 || size > 1000 {
 		size = 100
@@ -278,7 +320,7 @@ func (s *Sim) listPix(w http.ResponseWriter, r *http.Request) {
 	var all []apipix.Pix
 	for _, p := range s.pix {
 		at, err := time.Parse(time.RFC3339, p.Horario)
-		if err == nil && !at.Before(inicio) && at.Before(fim) {
+		if err == nil && !at.Before(inicio) && at.Before(fim) && (returned == "" || returned == fmt.Sprint(len(p.Devolucoes) > 0)) {
 			all = append(all, *p)
 		}
 	}
@@ -436,9 +478,10 @@ func (s *Sim) simPay(w http.ResponseWriter, r *http.Request) {
 		InfoPagador string `json:"infoPagador"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&in)
+	late := r.URL.Query().Get("tarde") == "true" // the payment was under way when the charge ended
 	s.mu.Lock()
 	cob, ok := s.cobs[txid]
-	if !ok || cob.Status != apipix.CobAtiva {
+	if !ok || !late && (cob.Status != apipix.CobAtiva || !s.cfg.Now().Before(cob.Expires())) {
 		s.mu.Unlock()
 		http.Error(w, "no ATIVA charge with this txid", http.StatusNotFound)
 		return
@@ -449,12 +492,11 @@ func (s *Sim) simPay(w http.ResponseWriter, r *http.Request) {
 	}
 	p := &apipix.Pix{EndToEndID: s.e2e("E"), TxID: txid, Valor: valor, Chave: cob.Chave, Horario: s.cfg.Now().UTC().Format(time.RFC3339), InfoPagador: in.InfoPagador}
 	s.pix[p.EndToEndID] = p
-	cob.Status = apipix.CobConcluida
-	cob.Pix = append(cob.Pix, *p)
-	hook := s.webhooks[cob.Chave]
-	if r.URL.Query().Get("webhook") == "false" {
-		hook = "" // a lost notification: only reconciliation (GET /pix) will find this Pix
+	if cob.Status == apipix.CobAtiva {
+		cob.Status = apipix.CobConcluida
 	}
+	cob.Pix = append(cob.Pix, *p)
+	hook := s.hook(r, cob.Chave)
 	pc := *p
 	s.mu.Unlock()
 	if hook != "" {
@@ -485,7 +527,7 @@ func (s *Sim) simEndDevolucao(status, motivo string) http.HandlerFunc {
 				found = true
 			}
 		}
-		hook := s.webhooks[p.Chave]
+		hook := s.hook(r, p.Chave)
 		pc := *p
 		s.mu.Unlock()
 		if !found {
@@ -525,13 +567,22 @@ func (s *Sim) simMED(w http.ResponseWriter, r *http.Request) {
 	d := apipix.Devolucao{ID: "med" + randHex(8), RtrID: s.e2e("D"), Valor: in.Valor, Natureza: in.Natureza, Status: apipix.DevolucaoDevolvido}
 	d.Horario.Solicitacao, d.Horario.Liquidacao = now, now
 	p.Devolucoes = append(p.Devolucoes, d)
-	hook := s.webhooks[p.Chave]
+	hook := s.hook(r, p.Chave)
 	pc := *p
 	s.mu.Unlock()
 	if hook != "" {
 		_ = s.deliver(r.Context(), hook, pc)
 	}
 	writeJSON(w, http.StatusOK, d)
+}
+
+// hook is where a Pix to key is notified, or nowhere when the notification is to be lost. The
+// caller holds the lock.
+func (s *Sim) hook(r *http.Request, key string) string {
+	if r.URL.Query().Get("webhook") == "false" {
+		return ""
+	}
+	return s.webhooks[key]
 }
 
 // deliver POSTs {webhookUrl}/pix with mutual TLS, retrying a few times like a PSP would.

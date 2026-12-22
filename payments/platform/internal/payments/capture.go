@@ -1,6 +1,7 @@
 package payments
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -377,7 +378,7 @@ func (s *Service) signReceipt(ctx context.Context, tenantID string, pi *Intent, 
 	if s.receipts == nil {
 		return nil, nil
 	}
-	r := receipts.Receipt{PaymentIntentID: pi.ID, MerchantID: m.ID, MerchantName: m.TradeName, MerchantRootPub: m.rootPubHex, Amount: pi.Amount,
+	r := receipts.Receipt{PaymentIntentID: pi.ID, MerchantID: m.ID, MerchantName: m.TradeName, MerchantRootPub: m.rootPubHex, Amount: cmp.Or(pi.AmountCaptured, pi.Amount),
 		Currency: pi.Currency, Method: in.Method, Authorization: in.Authorization, Installments: pi.installments, InstallmentType: pi.installmentType,
 		SettlementDate: pricing.Date(in.At).Format("2006-01-02"), JournalEventID: in.JournalEventID, RelayURL: s.cfg.RelayURL, CreatedAt: in.At}
 	issued, err := s.receipts.Issue(r)

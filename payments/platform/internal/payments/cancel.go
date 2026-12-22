@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -17,18 +19,25 @@ import (
 // it by then, so a reversal would no longer reach the customer: the sale is refunded instead.
 var ErrCancelWindow = fmt.Errorf("%w: a sale is canceled on the day it is made; refund this one", ErrConflict)
 
-// Cancel undoes a captured card payment on the day it was made, before clearing (or gives up an
-// unpaid one). One transaction reverses the sale in the ledger, takes back what was released of
-// it and marks the payment canceled. From then on the cancellation is certain, and what is
-// left of it, the reversal at the network first of all, is done here or by FinishClaims.
-func (s *Service) Cancel(ctx context.Context, tenantID, id string) (*Intent, error) {
+// cancelReasons are the reasons a cancellation may carry (docs/02 §4.6).
+var cancelReasons = []string{"requested_by_customer", "duplicate", "fraudulent", "abandoned"}
+
+// Cancel undoes a captured card payment on the day it was made, before clearing, or gives up an
+// unpaid one (cancelUnpaid). One transaction reverses the sale in the ledger, takes back what
+// was released of it and marks the payment canceled. From then on the cancellation is certain,
+// and what is left of it, the reversal at the network first of all, is done here or by
+// FinishClaims.
+func (s *Service) Cancel(ctx context.Context, tenantID, id, reason string) (*Intent, error) {
+	if reason != "" && !slices.Contains(cancelReasons, reason) {
+		return nil, invalid("reason is one of %s", strings.Join(cancelReasons, ", "))
+	}
 	pi, err := s.GetIntent(ctx, tenantID, id)
 	if err != nil {
 		return nil, err
 	}
 	switch pi.Status {
 	case StatusRequiresPaymentMethod, StatusRequiresAction:
-		if err := s.claim(ctx, tenantID, id, StatusCanceled, StatusRequiresPaymentMethod, StatusRequiresAction); err != nil {
+		if err := s.cancelUnpaid(ctx, pi, reason); err != nil {
 			return nil, err
 		}
 		return s.GetIntent(ctx, tenantID, id)
@@ -43,7 +52,7 @@ func (s *Service) Cancel(ctx context.Context, tenantID, id string) (*Intent, err
 	if !businessDay(pi.capturedAt).Equal(businessDay(now)) {
 		return nil, ErrCancelWindow
 	}
-	if err := s.cancelSale(ctx, tenantID, pi, now); err != nil {
+	if err := s.cancelSale(ctx, tenantID, pi, reason, now); err != nil {
 		return nil, err
 	}
 	if err := s.finishCancel(ctx, tenantID, id); err != nil {
@@ -56,7 +65,7 @@ func (s *Service) Cancel(ctx context.Context, tenantID, id string) (*Intent, err
 // release that was already paid out, the cancellation is refused before anything reaches the
 // network. now is the moment the cancellation was accepted: on the day of the sale, so both are
 // on the same statement.
-func (s *Service) cancelSale(ctx context.Context, tenantID string, pi *Intent, now time.Time) error {
+func (s *Service) cancelSale(ctx context.Context, tenantID string, pi *Intent, reason string, now time.Time) error {
 	sale, err := s.ledger.Postings(ctx, tenantID, "capture:"+pi.ID)
 	if err != nil {
 		return err
@@ -69,7 +78,8 @@ func (s *Service) cancelSale(ctx context.Context, tenantID string, pi *Intent, n
 		return err
 	}
 	_, err = s.postAlso(ctx, tenantID, cancelKey(pi.ID), "card_capture_reversal", pi.ID, ledger.Merge(append(released, ledger.Reverse(sale)...)), func(ctx context.Context, tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `UPDATE payment_intents SET status = $3, updated_at = now() WHERE tenant_id = $1 AND id = $2 AND status = $4`, tenantID, pi.ID, StatusCanceled, StatusCaptured)
+		tag, err := tx.Exec(ctx, `UPDATE payment_intents SET status = $3, cancellation_reason = NULLIF($5, ''), updated_at = now() WHERE tenant_id = $1 AND id = $2 AND status = $4`,
+			tenantID, pi.ID, StatusCanceled, StatusCaptured, reason)
 		if err != nil {
 			return err
 		}
@@ -84,10 +94,10 @@ func (s *Service) cancelSale(ctx context.Context, tenantID string, pi *Intent, n
 			return fmt.Errorf("%w: a chargeback already returns this money to the customer", ErrConflict)
 		}
 		if err := adjust(ctx, tx, adjustment{tenant: tenantID, merchant: pi.MerchantID, paymentIntent: pi.ID, kind: adjReversal, subject: "reversal:" + pi.ID,
-			amount: pi.AmountCaptured, at: now}); err != nil {
+			amount: pi.AmountCaptured, reason: reason, at: now}); err != nil {
 			return err
 		}
-		return webhooks.Enqueue(ctx, tx, tenantID, "payment_intent.canceled", map[string]any{"id": pi.ID})
+		return webhooks.Enqueue(ctx, tx, tenantID, "payment_intent.canceled", canceledEvent(pi.ID, reason))
 	})
 	if errors.Is(err, ErrFunds) || errors.Is(err, ErrConflict) {
 		// Refused for certain: the receivables go on as they were. After any other error the

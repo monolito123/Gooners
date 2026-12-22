@@ -282,29 +282,16 @@ func (s *Service) authorizeRefund(ctx context.Context, r *Refund) (authswitch.Re
 }
 
 func (s *Service) refundPix(ctx context.Context, r *Refund) error {
-	if s.pix == nil {
-		return fmt.Errorf("%w: Pix PSP", ErrDisabled)
-	}
 	var e2e string
 	if err := s.pool.QueryRow(ctx, `SELECT COALESCE(pix_e2e, '') FROM payment_intents WHERE tenant_id = $1 AND id = $2`, r.tenantID, r.PaymentIntentID).Scan(&e2e); err != nil {
 		return err
 	}
-	// The PSP may have the devolução from an attempt whose answer was lost: ask first.
-	d, err := s.pix.GetDevolucao(ctx, e2e, r.devolucaoID)
-	if apipix.IsNotFound(err) {
-		d, err = s.pix.Devolver(ctx, e2e, r.devolucaoID, apipix.DevolucaoRequest{Valor: apipix.FormatValor(r.Amount), Natureza: "ORIGINAL"})
-		if apipix.IsRefused(err) {
-			// A repeat of a request that did get through can be refused as a duplicate. The money
-			// goes back to the merchant only when the PSP says it has no such devolução.
-			refusal := err
-			if d, err = s.pix.GetDevolucao(ctx, e2e, r.devolucaoID); apipix.IsNotFound(err) {
-				s.log.Warn("the PSP refused a devolução", "refund", r.ID, "err", refusal)
-				return s.failRefund(ctx, r, "psp_refused")
-			}
-		}
-	}
+	d, err := s.devolver(ctx, e2e, r.devolucaoID, r.Amount)
 	if err != nil {
 		return err
+	}
+	if d == nil {
+		return s.failRefund(ctx, r, "psp_refused")
 	}
 	return s.applyDevolucao(ctx, r, d)
 }
@@ -398,6 +385,9 @@ func (s *Service) ResumeRefunds(ctx context.Context) (int, error) {
 	n := 0
 	var failed error
 	for _, x := range todo {
+		if ctx.Err() != nil {
+			break // the network or the PSP is slow or down: the next minute goes on
+		}
 		r, err := s.GetRefund(ctx, x.tenant, x.id)
 		if err == nil && r.Status == refundPending {
 			err = s.runRefund(ctx, r)

@@ -70,6 +70,7 @@ type stack struct {
 	devKey   []byte
 	psp      string
 	pspHTTP  *http.Client
+	pix      *apipix.Client // the platform's connection to the PSP
 	hooks    chan delivered
 	hookSec  string
 	dispatch *webhooks.Dispatcher
@@ -188,7 +189,8 @@ func newStack(t *testing.T, opts ...any) *stack {
 	st.psp = psp.URL
 	clientTLS := &tls.Config{Certificates: []tls.Certificate{platClient.TLS}, RootCAs: ca.Pool(), MinVersion: tls.VersionTLS13}
 	st.pspHTTP = &http.Client{Transport: &http.Transport{TLSClientConfig: clientTLS}}
-	pix := apipix.New(apipix.Config{BaseURL: psp.URL + "/api/v2", TokenURL: psp.URL + "/oauth/token", ClientID: "platform", ClientSecret: "s3cret", TLS: clientTLS, Logger: log})
+	pix := apipix.New(apipix.Config{BaseURL: psp.URL + "/api/v2", TokenURL: psp.URL + "/oauth/token", ClientID: "platform", ClientSecret: "s3cret", TLS: clientTLS, Backoff: 10 * time.Millisecond, Logger: log})
+	st.pix = pix
 	sender := pixout.NewHTTPSender(pixout.HTTPConfig{BaseURL: psp.URL + "/api/v2", Token: pix.Token, TLS: clientTLS})
 
 	dev, _ := carddata.NewDev(st.devKey)
@@ -315,16 +317,19 @@ func (st *stack) callAs(key, method, path string, body any, want int) (int, map[
 	return resp.StatusCode, out
 }
 
-func (st *stack) pspControl(path string) {
+func (st *stack) pspControl(path string) map[string]any {
 	st.t.Helper()
 	resp, err := st.pspHTTP.Post(st.psp+path, "application/json", nil)
 	if err != nil {
 		st.t.Fatal(err)
 	}
-	resp.Body.Close()
+	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
 		st.t.Fatalf("psp control %s: HTTP %d", path, resp.StatusCode)
 	}
+	var out map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&out) // some controls answer nothing
+	return out
 }
 
 var stan, atc int

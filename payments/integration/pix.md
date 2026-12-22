@@ -20,6 +20,7 @@ sequenceDiagram
   P->>PSP: GET /pix/{e2eid} (never trust the webhook body)
   P->>P: Ledger: credit the merchant wallet and fund the safeguarding reserve
   Note over P,PSP: Refunds: PUT /pix/{e2eid}/devolucao/{id} → webhook when DEVOLVIDO / NAO_REALIZADO
+  Note over P,PSP: Canceled or not paid in time: PATCH /cob/{txid} {status: REMOVIDA_PELO_USUARIO_RECEBEDOR}
 ```
 
 ### What to obtain from the PSP
@@ -38,7 +39,7 @@ sequenceDiagram
 
 1. **Run against the simulator.** `docker compose up` already runs this whole flow with `pixsim` (API Pix with mutual TLS both ways). `internal/pixsim/sim_test.go` and `internal/e2e` exercise every call.
 2. **Point to the PSP's homologation environment**: set the variables above, `PLATFORM_ENV=certification`, and a public HTTPS address for `PIX_WEBHOOK_ADDR` (`PIX_WEBHOOK_PUBLIC_URL`). The platform registers the webhook at start. The PSP will POST to `<PIX_WEBHOOK_PUBLIC_URL>/pix`, which is exactly the path the receiver serves.
-3. **Check PSP-specific behaviour** against the standard: token auth style, scope names, whether `PUT /webhook` is allowed or must be done in the PSP's portal, webhook retry policy, and certificate rotation. The client already retries 429 and 5xx on idempotent calls, refreshes the token on 401, and maps problem responses (with `violacoes`) to `apipix.Error`.
+3. **Check PSP-specific behaviour** against the standard: token auth style, scope names, whether `PUT /webhook` is allowed or must be done in the PSP's portal, webhook retry policy, how soon a received Pix appears in `GET /pix` (the platform reads each one again for five minutes) and how often that list may be read (once a minute), and certificate rotation. The client already retries 429 and 5xx on idempotent calls, refreshes the token on 401, and maps problem responses (with `violacoes`) to `apipix.Error`.
 4. **Run the Pix scenarios** of [certification-test-plan.md](certification-test-plan.md) with the PSP's test payers.
 5. **Production**: switch the URLs and certificates, and keep the webhook CA pinned to the PSP's client CA only.
 
@@ -55,9 +56,19 @@ type Sender interface {
 
 `pixout.HTTPSender` implements a small generic contract (`POST /pagamentos/pix`, `GET /pagamentos/pix/{id}`), which is what `pixsim` serves. For a real bank, write an adapter that maps `Transfer` to the bank's request (amount as `"123.45"`, key type and key, idempotency header or field), maps its statuses to `EM_PROCESSAMENTO`, `REALIZADO` and `NAO_REALIZADO`, and returns `pixout.ErrRejected` for definitive refusals. Network errors leave the payout `processing`, and `ReconcilePayouts` resolves it with `Get`. The ledger never pays twice: the wallet is debited once, by the payout's own idempotency key.
 
-### Reconciliation and MED returns
+### How a charge ends
 
-Every day at 06:00 (Brasília time) the platform lists the previous day's Pix with `GET /pix?inicio=…&fim=…` (paged with `paginacao.paginaAtual`) and replays each one through the same path as the webhook. That path re-reads the Pix with `GET /pix/{e2eid}` and is idempotent, so a missed webhook is credited and nothing is credited twice. Pix without a known `txid`, amounts that differ from the charge, and credits the PSP does not list become exceptions. `platform recon-pix -tenant … -date …` runs the same thing on demand.
+A charge that is canceled, or that nobody paid by its `expiracao` (30 minutes), is taken back with `PATCH /cob/{txid}`. When the PSP refuses, because the charge was paid or removed before, `GET /cob/{txid}` says which, and a paid one is credited like any other. (The same `GET` finds a charge whose creation was carried out but not answered.) No charge is given up on the platform's word alone, so a PSP that is down leaves it open until it answers. The one exception is a merchant who cancels: the payment is canceled after five seconds, and the charge is taken back later.
+
+A Pix that still arrives after that, or a second one for a charge already paid, goes back to its payer with `PUT /pix/{e2eid}/devolucao/{id}` (natureza `ORIGINAL`). The ID comes from the Pix's own end-to-end ID, so a repeated request never returns it twice. The merchant's wallet is not touched. A devolução that ends `NAO_REALIZADO` leaves the money in suspense and raises `pix_not_returned` ([runbook §4.18](operations-runbook.md#418-pix-that-arrived-after-their-payment-had-ended)).
+
+### Lost notifications, reconciliation and MED returns
+
+**Every minute** the platform reads `GET /pix?inicio=…&fim=…` (paged with `paginacao.paginaAtual`) from where it stopped, and books the Pix whose webhook never came. It leaves out the last 15 seconds, whose notifications may still be on the way, and reads the five minutes before again, for a PSP that lists a Pix late. Every Pix goes through the same path as the webhook, which re-reads it with `GET /pix/{e2eid}` and is idempotent: nothing is credited twice.
+
+**Every day at 06:00** (Brasília time) it compares the previous day's list with the ledger, and those of the seven days before that it was down for. Pix without a known `txid`, amounts that differ from the charge, and credits the PSP does not know become exceptions. `platform recon-pix -tenant … -date …` runs the same thing on demand.
+
+**Also every day** it reads, a day at a time, every Pix of the last 100 days with a devolução (`devolucaoPresente=true`), because a payer has 80 days to complain, and the banks up to 11 more to decide ([Guia MED](https://www.bcb.gov.br/content/estabilidadefinanceira/pix/Guia_MED.pdf), version 4.4). A return whose notification was lost is booked then. One that neither the platform nor a payer's bank asked for was made in the PSP's own screens: its cash goes to suspense, and `unmatched_refund` asks operations to charge it to the merchant.
 
 Devoluções the platform did not request, with `natureza` `MED_OPERACIONAL` (BE08) or `MED_FRAUDE` (FR01), are returns made by the payer's PSP under the Mecanismo Especial de Devolução. They debit the merchant (whatever its balance cannot cover is booked as owed and recovered from later credits), mark the payment refunded and send `payment_intent.med_returned` ([runbook §4.7](operations-runbook.md#47-pix-returned-under-the-med)). `pixsim` can play one: `POST /sim/med/{e2eid}`.
 

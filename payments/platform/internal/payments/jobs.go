@@ -4,6 +4,8 @@ import (
 	"context"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/monolito123/Gooners/payments/platform/internal/db"
 	"github.com/monolito123/Gooners/payments/platform/internal/ledger"
 	"github.com/monolito123/Gooners/payments/platform/internal/metrics"
@@ -12,9 +14,14 @@ import (
 // PixReconHour is the hour (Brasília time) after which the previous day's Pix is reconciled.
 const PixReconHour = 6
 
-// RunPeriodic runs the periodic jobs once, if holder has the jobs lease: scheduled releases,
-// payout and dispute sweeps, shortfall recovery and, after 06:00 BRT, the previous day's Pix
-// reconciliation for every tenant not yet reconciled. Call it every minute from each replica.
+// upstreamPatience is how long a job that asks the card network or the PSP about many payments
+// goes on: one that is slow or down must not hold up the other jobs. The next minute continues.
+const upstreamPatience = 30 * time.Second
+
+// RunPeriodic runs the periodic jobs once, if holder has the jobs lease: customers' money that
+// was left halfway, scheduled releases, payout and dispute sweeps, shortfall recovery and, after
+// 06:00 BRT, the previous day's Pix reconciliation for every tenant not yet reconciled. Call it
+// every minute from each replica.
 func (s *Service) RunPeriodic(ctx context.Context, holder string) {
 	ok, err := db.TryLease(ctx, s.pool, "periodic-jobs", holder, 2*time.Minute)
 	if err != nil || !ok {
@@ -29,19 +36,29 @@ func (s *Service) RunPeriodic(ctx context.Context, holder string) {
 		return err == nil && ok
 	}
 	now := s.cfg.Now()
-	// What a stopped process left halfway: customers first.
-	if n, err := s.FinishInterruptedPayments(ctx); err != nil {
-		s.log.Error("finish interrupted payments", "err", err)
-	} else if n > 0 {
-		s.log.Info("interrupted payments ended", "count", n)
-	}
-	if n, err := s.ResumeRefunds(ctx); err != nil {
-		s.log.Error("resume refunds", "err", err)
-	} else if n > 0 {
-		s.log.Info("refunds that had no answer ended", "count", n)
-	}
-	if !renew() {
-		return
+	// Customers first: what a stopped process or a lost answer left halfway.
+	for _, job := range []struct {
+		name string
+		run  func(context.Context) (int, error)
+	}{
+		{"finish interrupted payments", s.FinishInterruptedPayments},
+		{"book Pix without a notification", func(ctx context.Context) (int, error) { return s.FindLostPix(ctx, now) }},
+		{"end unpaid Pix charges", func(ctx context.Context) (int, error) { return s.CloseCharges(ctx, now) }},
+		{"send Pix back", s.ResumePixReturns},
+		{"resume refunds", s.ResumeRefunds},
+	} {
+		c, cancel := context.WithTimeout(ctx, upstreamPatience)
+		n, err := job.run(c)
+		cancel()
+		if err != nil {
+			s.log.Error(job.name, "err", err)
+		}
+		if n > 0 {
+			s.log.Info(job.name, "count", n)
+		}
+		if !renew() {
+			return
+		}
 	}
 	if n, err := s.FinishClaims(ctx); err != nil {
 		s.log.Error("finish interrupted releases", "err", err)
@@ -208,38 +225,61 @@ func (s *Service) RunPeriodic(ctx context.Context, holder string) {
 	if !renew() {
 		return
 	}
+	s.daily(ctx, "pix-returns", now, PixReconHour, func() error {
+		n, err := s.FindLostReturns(ctx, now)
+		if err == nil && n > 0 {
+			s.log.Warn("Pix returns without a notification booked", "count", n)
+		}
+		return err
+	})
+	if !renew() {
+		return
+	}
 	if s.pix != nil && now.In(brt).Hour() >= PixReconHour {
-		day := now.In(brt).AddDate(0, 0, -1)
-		rows, err := s.pool.Query(ctx, `SELECT DISTINCT m.tenant_id::text FROM merchants m WHERE NOT EXISTS (
-			SELECT 1 FROM recon_runs r WHERE r.tenant_id = m.tenant_id AND r.kind = 'pix_daily' AND r.source = $1)`, day.Format("2006-01-02"))
+		due, err := s.pixReconsDue(ctx, now)
 		if err != nil {
 			s.log.Error("pix reconciliation", "err", err)
 			return
 		}
-		var tenants []string
-		for rows.Next() {
-			var t string
-			if rows.Scan(&t) == nil {
-				tenants = append(tenants, t)
-			}
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			s.log.Error("pix reconciliation", "err", err)
-			return
-		}
-		for _, t := range tenants {
+		for _, d := range due {
 			if !renew() {
 				return
 			}
-			run, err := s.ReconcilePix(ctx, t, day)
+			run, err := s.ReconcilePix(ctx, d.tenant, d.day)
 			if err != nil {
-				s.log.Error("pix reconciliation", "tenant", t, "err", err)
+				s.log.Error("pix reconciliation", "tenant", d.tenant, "err", err)
 				continue
 			}
-			s.log.Info("pix reconciliation", "tenant", t, "date", run.Date, "status", run.Status, "summary", run.Summary, "exceptions", len(run.Exceptions))
+			s.log.Info("pix reconciliation", "tenant", d.tenant, "date", run.Date, "status", run.Status, "summary", run.Summary, "exceptions", len(run.Exceptions))
 		}
 	}
+}
+
+// A pixRecon is a tenant's day whose Pix are still to be reconciled.
+type pixRecon struct {
+	tenant string
+	day    time.Time
+}
+
+// pixReconsDue lists yesterday for every tenant that had a merchant by then, and the days before
+// it the platform was down for, oldest first.
+func (s *Service) pixReconsDue(ctx context.Context, now time.Time) ([]pixRecon, error) {
+	names, ends := make([]string, pixReconDays), make([]time.Time, pixReconDays)
+	for i := range pixReconDays {
+		ends[i] = businessDay(now).AddDate(0, 0, i+1-pixReconDays)
+		names[i] = ends[i].AddDate(0, 0, -1).Format("2006-01-02")
+	}
+	rows, err := s.pool.Query(ctx, `SELECT DISTINCT m.tenant_id::text, d.ends FROM unnest($1::text[], $2::timestamptz[]) AS d (day, ends) JOIN merchants m ON m.created_at < d.ends
+		WHERE NOT EXISTS (SELECT 1 FROM recon_runs r WHERE r.tenant_id = m.tenant_id AND r.kind = 'pix_daily' AND r.source = d.day) ORDER BY 2, 1`, names, ends)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (pixRecon, error) {
+		var x pixRecon
+		err := r.Scan(&x.tenant, &x.day)
+		x.day = x.day.In(brt).AddDate(0, 0, -1)
+		return x, err
+	})
 }
 
 // daily runs a job once a day, from hour (Brasília time) on. A job that fails runs again the next
@@ -269,6 +309,8 @@ func (s *Service) daily(ctx context.Context, job string, now time.Time, hour int
 var (
 	mAuthorizations = metrics.Default.Counter("goonerspay_card_authorizations_total", "Card-present authorizations by outcome.", "outcome")
 	mPixReceived    = metrics.Default.Counter("goonerspay_pix_received_total", "Pix payments credited to merchants.")
+	mPixFound       = metrics.Default.Counter("goonerspay_pix_found_total", "Pix whose notification never came, found in the PSP's list.")
+	mPixReturned    = metrics.Default.Counter("goonerspay_pix_late_total", "Pix sent back because their payment had ended, by cause (canceled, paid_twice).", "cause")
 	mDisputes       = metrics.Default.Counter("goonerspay_disputes_opened_total", "Chargebacks received.", "scheme")
 	mMED            = metrics.Default.Counter("goonerspay_pix_med_returns_total", "Pix returned under the MED.", "natureza")
 	mGivenUp        = metrics.Default.Counter("goonerspay_payments_given_up_total", "Approved cards that did not become a sale and were reversed, by reason.", "reason")
@@ -314,6 +356,12 @@ func (s *Service) RegisterMetrics(r *metrics.Registry) {
 	count("goonerspay_payouts_processing", "Payouts whose outcome is not known yet.", `SELECT count(*) FROM payouts WHERE status = 'processing'`)
 	grouped("goonerspay_refunds_unanswered", "Refunds the network or the PSP has not answered for over 30 minutes, by method. The merchant's money is set aside meanwhile.", "method",
 		`SELECT method, count(*) FROM refunds WHERE status = 'pending' AND created_at < now() - interval '30 minutes' GROUP BY method`)
+	count("goonerspay_pix_returns_unanswered", "Late Pix whose return the PSP has not ended for over 30 minutes.",
+		`SELECT count(*) FROM pix_returns WHERE status = 'pending' AND created_at < now() - interval '30 minutes'`)
+	count("goonerspay_pix_charges_overdue", "Pix charges that expired over 10 minutes ago and that the PSP has not ended.",
+		`SELECT count(*) FROM payment_intents WHERE pix_open AND pix_expires_at < now() - interval '10 minutes'`)
+	count("goonerspay_pix_list_age_seconds", "Seconds since the PSP's list of received Pix was last read.",
+		`SELECT COALESCE(EXTRACT(EPOCH FROM now() - max(read_to)), 0)::bigint FROM pix_cursor`)
 	grouped("goonerspay_payments_interrupted", "Payments left halfway for over 5 minutes, by channel. The periodic jobs end them, so this stays at zero.", "channel",
 		`SELECT channel, count(*) FROM payment_intents p WHERE status = 'processing' AND updated_at < now() - interval '5 minutes'
 			AND NOT EXISTS (SELECT 1 FROM crypto_charges c WHERE c.payment_intent_id = p.id) GROUP BY channel`)

@@ -528,12 +528,10 @@ func (s *Service) blockDeposit(ctx context.Context, tenantID string, c *Complian
 	if _, err := s.pool.Exec(ctx, `UPDATE crypto_charges SET status = 'blocked' WHERE payment_intent_id = $1 AND status = 'held'`, c.PaymentIntentID); err != nil {
 		return err
 	}
-	tag, err = s.pool.Exec(ctx, `UPDATE payment_intents SET status = $3, updated_at = now() WHERE tenant_id = $1 AND id = $2 AND status = $4`,
-		tenantID, c.PaymentIntentID, StatusCanceled, StatusProcessing)
-	if err == nil && tag.RowsAffected() > 0 {
-		s.notify(ctx, tenantID, "payment_intent.canceled", map[string]any{"id": c.PaymentIntentID, "reason": "compliance"})
+	if err := s.endUnpaid(ctx, tenantID, c.PaymentIntentID, "compliance", false, StatusProcessing); err != nil && !errors.Is(err, ErrConflict) {
+		return err
 	}
-	return err
+	return nil
 }
 
 // RescreenHeldDeposits asks screening again about deposits held because it could not be

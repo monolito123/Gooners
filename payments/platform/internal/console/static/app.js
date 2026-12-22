@@ -68,7 +68,7 @@ async function api(method, path, body) {
 }
 
 // Why money may not leave a merchant whose root key was reported stolen or just replaced (docs/03 §4.4).
-const frozenUntil = (until) => (until ? `A chave raiz foi trocada; saques, transferências e envios voltam em ${new Date(until).toLocaleString('pt-BR')}. As vendas continuam.`
+const frozenUntil = (until) => (until ? `A chave raiz foi trocada; saques, transferências e envios voltam em ${when(until)}. As vendas continuam.`
   : 'A chave raiz está sendo trocada pela operação da goonersPAY. As vendas continuam.');
 
 /** What happened, what it means for the money, what to do next. */
@@ -84,6 +84,7 @@ function explain(e) {
     case 409:
       if (e.body && e.body.code === 'payouts_frozen') return ['As saídas de dinheiro deste lojista estão paradas.', 'Nada saiu. ' + frozenUntil((/until (\S+Z)/.exec(d) || [])[1])];
       if (e.body && e.body.code === 'cancel_window_closed') return ['Esta venda não pode mais ser cancelada.', 'O cancelamento só vale no dia da venda. Faça um estorno: o cliente recebe o dinheiro de volta do mesmo jeito.'];
+      if (e.body && e.body.code === 'already_paid') return ['O cliente já tinha pago.', 'A venda está concluída. Se for o caso, faça um estorno.'];
       if (e.body && e.body.code === 'idempotency_in_progress') return ['O pedido anterior ainda está sendo feito.', 'Espere um instante e tente de novo: ele não é feito duas vezes.'];
       return ['Não foi possível agora.', d];
     case 410: return ['Expirou.', 'Peça uma nova cotação; o preço anterior não vale mais.'];
@@ -126,6 +127,7 @@ const badge = (text, tone) => h('span', { class: 'badge ' + (tone || '') }, text
 const brlFmt = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
 const brl = (c) => brlFmt.format((c || 0) / 100);
 const dayText = (iso) => iso.split('-').reverse().join('/'); // 2026-10-29 → 29/10/2026
+const when = (iso) => new Date(iso).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' }); // a merchant's day is Brasília's
 const signed = (c) => (c < 0 ? '−' : c > 0 ? '+' : '') + brl(Math.abs(c));
 
 const badAmount = () => flash('error', 'Valor inválido.', 'Digite em reais com vírgula nos centavos, por exemplo 1.234,56.');
@@ -194,10 +196,10 @@ async function act(btn, fn, ok) {
   }
 }
 
-function countdown(expiresAt, el, onEnd) {
+function countdown(expiresAt, el, onEnd, ended = 'Cotação expirada: peça outra') {
   const tick = () => {
     const s = Math.max(0, Math.round((new Date(expiresAt) - Date.now()) / 1000));
-    el.textContent = s > 0 ? `Válida por ${s} s` : 'Cotação expirada: peça outra';
+    el.textContent = s > 120 ? `Válida por ${Math.ceil(s / 60)} min` : s > 0 ? `Válida por ${s} s` : ended;
     if (s === 0) {
       clearInterval(t);
       onEnd && onEnd();
@@ -345,7 +347,7 @@ function entriesTable(rows) {
   return h('div', { class: 'table-wrap' }, h('table', {},
     h('thead', {}, h('tr', {}, h('th', {}, 'Quando'), h('th', {}, 'O quê'), h('th', { class: 'num' }, 'Valor'))),
     h('tbody', {}, rows.map((e) => h('tr', {},
-      h('td', {}, new Date(e.posted_at).toLocaleString('pt-BR')),
+      h('td', {}, when(e.posted_at)),
       h('td', {}, ENTRY[e.type] || String(e.type).replaceAll('_', ' ')),
       h('td', { class: 'num ' + (e.direction === 'credit' ? 'pos' : '') }, (e.direction === 'credit' ? '+' : '−') + brl(e.amount)))))));
 }
@@ -474,11 +476,24 @@ views.charge = async () => {
     } }, 'Cobrar')), out)];
 };
 
+// Why a payment was canceled: the reason of whoever did it, or the platform's own.
+const CANCELED = {
+  requested_by_customer: 'Pedido do cliente', duplicate: 'Cobrança repetida', fraudulent: 'Suspeita de fraude', abandoned: 'Cobrança abandonada',
+  expired: 'Expirou sem pagamento', compliance: 'Verificação de segurança',
+};
+// Pix that arrived after the payment had ended go back to whoever sent them.
+const LATE = { pending: 'em devolução ao cliente', returned: 'devolvido ao cliente', failed: 'o banco não conseguiu devolver; a operação da goonersPAY está cuidando' };
+const lateText = (p) => `${brl(p.amount)} (${p.cause === 'paid_twice' ? 'pago de novo' : 'pago depois do cancelamento'}): ${LATE[p.status]}`;
+
 function showCharge(out, pi) {
   const a = pi.next_action || {};
   const status = h('p', { 'aria-live': 'polite' }, badge('Aguardando o pagamento', 'warn'));
   const body = [h('p', { class: 'hero money' }, brl(pi.amount)), status];
-  if (a.type === 'pix_qr') body.push(qr(a.br_code), h('p', { class: 'small mono' }, a.br_code), copyButton(a.br_code, 'Copiar Pix copia e cola'));
+  if (a.type === 'pix_qr') {
+    const timer = h('span', { class: 'muted' });
+    countdown(a.expires_at, timer, null, 'O prazo acabou: conferindo com o banco se alguém pagou…');
+    body.push(qr(a.br_code), h('p', {}, timer), h('p', { class: 'small mono' }, a.br_code), copyButton(a.br_code, 'Copiar Pix copia e cola'));
+  }
   if (a.type === 'crypto_transfer') {
     const timer = h('span', { class: 'muted' });
     countdown(a.expires_at, timer);
@@ -491,15 +506,19 @@ function showCharge(out, pi) {
     }
   }
   out.replaceChildren(card(null, ...body));
+  // Once it is over there is nothing left to pay: only the amount and how it ended stay.
+  const end = (...words) => {
+    clearInterval(poll);
+    status.replaceChildren(...words);
+    out.replaceChildren(card(null, body[0], status));
+  };
   const poll = setInterval(async () => {
     try {
       const now = await api('GET', `/v1/payment-intents/${pi.id}`);
       if (now.status === 'captured') {
-        clearInterval(poll);
-        status.replaceChildren(badge('Pago ✓', 'ok'), ' ', now.receipt ? 'Recibo emitido.' : '');
+        end(badge('Pago ✓', 'ok'), ' ', now.receipt ? 'Recibo emitido.' : '');
       } else if (now.status === 'canceled' || now.status === 'failed') {
-        clearInterval(poll);
-        status.replaceChildren(badge('Não concluído', 'bad'), ' A cobrança expirou ou foi cancelada; nenhum valor entrou.');
+        end(badge('Não concluído', 'bad'), now.cancellation_reason === 'expired' ? ' A cobrança expirou sem pagamento.' : ' A cobrança foi cancelada; nenhum valor entrou.');
       } else if (now.status === 'processing' && pi.channel === 'crypto') {
         status.replaceChildren(badge('Em verificação', 'warn'), ' O pagamento chegou e passa por uma verificação de segurança. O valor entra assim que ela terminar; acompanhe em Pagamentos.');
       }
@@ -548,18 +567,21 @@ views.payments = async () => {
   };
   const show = (pi) => {
     const refund = input({ inputmode: 'decimal', placeholder: 'valor (vazio: total)' });
+    const refundable = pi.amount_captured > pi.amount_refunded && pi.status !== 'canceled';
+    const cancelable = ['requires_payment_method', 'requires_action', 'captured'].includes(pi.status);
     out.replaceChildren(card(`Pagamento ${pi.id}`,
       kv([['Situação', statusOf(pi.status)[0]], ['Valor', brl(pi.amount)], ['Capturado', brl(pi.amount_captured)], ['Estornado', brl(pi.amount_refunded)], ['Forma', how(pi)],
-        ['Lojista', pi.merchant_id], ['Criado', new Date(pi.created_at).toLocaleString('pt-BR')], ['Recibo (Nostr)', pi.receipt?.nostr_event_id]]),
+        ['Motivo do cancelamento', CANCELED[pi.cancellation_reason]], ['Pix fora de hora', pi.late_payments?.map(lateText).join('; ')],
+        ['Lojista', pi.merchant_id], ['Criado', when(pi.created_at)], ['Recibo (Nostr)', pi.receipt?.nostr_event_id]]),
       h('details', {}, h('summary', {}, 'Detalhes técnicos'), h('pre', { class: 'mono small' }, JSON.stringify(pi, null, 2))),
-      h('div', { class: 'row' }, field('Estornar (R$)', refund)),
-      h('div', { class: 'actions' },
-        h('button', { type: 'button', onclick: async (ev) => {
+      refundable && h('div', { class: 'row' }, field('Estornar (R$)', refund)),
+      (refundable || cancelable) && h('div', { class: 'actions' },
+        refundable && h('button', { type: 'button', onclick: async (ev) => {
           const v = refund.value.trim() ? parseReais(refund.value) : undefined;
           if (v === null || v === 0) return badAmount();
           if (await act(ev.target, () => api('POST', '/v1/refunds', { payment_intent_id: pi.id, amount: v }), 'Estorno enviado.')) show(await api('GET', `/v1/payment-intents/${pi.id}`));
         } }, 'Estornar'),
-        h('button', { class: 'danger', type: 'button', onclick: async (ev) => {
+        cancelable && h('button', { class: 'danger', type: 'button', onclick: async (ev) => {
           const r = await act(ev.target, () => api('POST', `/v1/payment-intents/${pi.id}/cancel`), 'Pagamento cancelado.');
           if (r) show(r);
         } }, 'Cancelar pagamento'))));
@@ -681,7 +703,7 @@ views.risk = async () => {
       const note = input({ placeholder: 'o que você verificou (obrigatório)' });
       return card(`${r.action === 'decline_freeze' ? 'Terminal congelado' : 'Venda retida'} · ${brl(r.amount)}`,
         kv([['Lojista', r.merchant_id], ['Terminal', r.terminal_id], ['Pagamento', r.payment_intent_id], ['Celular', `${r.device.level} ${r.device.signals.join(', ')}`],
-          ['Plataforma', `${r.server.level} ${r.server.signals.join(', ')}`], ['Quando', new Date(r.created_at).toLocaleString('pt-BR')]]),
+          ['Plataforma', `${r.server.level} ${r.server.signals.join(', ')}`], ['Quando', when(r.created_at)]]),
         r.status === 'open' ? [field('Nota', note), h('div', { class: 'actions' },
           h('button', { class: 'primary', type: 'button', onclick: async (ev) => (await act(ev.target, () => api('POST', `/v1/risk/reviews/${r.id}/resolve`, { resolution: 'release', note: note.value }), 'Liberado.')) && load_() }, 'Liberar (venda legítima)'),
           h('button', { class: 'danger', type: 'button', onclick: async (ev) => (await act(ev.target, () => api('POST', `/v1/risk/reviews/${r.id}/resolve`, { resolution: 'fraud', note: note.value }), 'Fraude registrada.')) && load_() }, 'Confirmar fraude'))]
@@ -859,12 +881,12 @@ views.compliance = async () => {
         c.status === 'open' && caseHint[c.reason] ? h('p', { class: 'muted' }, caseHint[c.reason]) : null,
         kv([['Caso', c.id], ['Lojista', c.merchant_id], ['Pagamento', c.payment_intent_id], ['Transação', d.txid], ['Rede', d.network],
           ['Remetentes', (d.senders || []).join(', ')], ['Correspondências', (d.matches || []).join('; ')], ['Erros', (d.errors || []).join('; ')],
-          ['Aberto em', new Date(c.created_at).toLocaleString('pt-BR')]]),
+          ['Aberto em', when(c.created_at)]]),
         c.status === 'open' ? [field('Nota', note), h('div', { class: 'actions' }, c.holds_funds ? [
           h('button', { class: 'primary', type: 'button', onclick: decide('release', 'Liberado: o pagamento segue.') }, 'Liberar (falso positivo ou verificado)'),
           h('button', { class: 'danger', type: 'button', onclick: decide('block', 'Bloqueado: o valor fica indisponível. Comunique o MJSP e o COAF (runbook §4.12).') }, 'Bloquear (manter indisponível)'),
         ] : h('button', { class: 'primary', type: 'button', onclick: decide('close', 'Revisão encerrada.') }, 'Encerrar revisão'))]
-          : kv([['Decisão', label], ['Por', c.decided_by], ['Nota', c.decision_note], ['Em', c.decided_at && new Date(c.decided_at).toLocaleString('pt-BR')]]));
+          : kv([['Decisão', label], ['Por', c.decided_by], ['Nota', c.decision_note], ['Em', c.decided_at && when(c.decided_at)]]));
     })) : h('p', { class: 'muted' }, 'Nenhum caso aqui.'));
   };
   status.addEventListener('change', loadCases);
@@ -875,7 +897,7 @@ views.compliance = async () => {
     const l = await api('GET', `/v1/travel-rule/messages${direction.value ? '?direction=' + direction.value : ''}`);
     travel.replaceChildren(l.data.length ? h('div', { class: 'table-wrap' }, h('table', {},
       h('thead', {}, h('tr', {}, h('th', {}, 'Quando'), h('th', {}, 'Sentido'), h('th', {}, 'Situação'), h('th', { class: 'num' }, 'Quantia'), h('th', {}, 'Contraparte'))),
-      h('tbody', {}, l.data.map((m) => h('tr', {}, h('td', {}, new Date(m.created_at).toLocaleString('pt-BR')), h('td', {}, m.direction === 'outbound' ? 'Enviada' : 'Recebida'),
+      h('tbody', {}, l.data.map((m) => h('tr', {}, h('td', {}, when(m.created_at)), h('td', {}, m.direction === 'outbound' ? 'Enviada' : 'Recebida'),
         h('td', {}, travelStatus[m.status] || m.status, m.reason ? h('br') : null, m.reason ? h('span', { class: 'muted small' }, m.reason) : null),
         h('td', { class: 'num' }, amountFmt(m.amount, m.asset)),
         h('td', {}, m.counterparty && m.counterparty.vasp ? m.counterparty.vasp.name : 'Carteira sem corretora'))))))
@@ -889,7 +911,7 @@ views.compliance = async () => {
     const l = await api('GET', `/v1/compliance/screenings?limit=50${result.value ? '&result=' + result.value : ''}`);
     screenings.replaceChildren(l.data.length ? h('div', { class: 'table-wrap' }, h('table', {},
       h('thead', {}, h('tr', {}, h('th', {}, 'Quando'), h('th', {}, 'Para'), h('th', {}, 'Resultado'), h('th', {}, 'Endereço'))),
-      h('tbody', {}, l.data.map((x) => h('tr', {}, h('td', {}, new Date(x.created_at).toLocaleString('pt-BR')), h('td', {}, x.purpose === 'withdrawal' ? 'Saque' : 'Remetente de depósito'),
+      h('tbody', {}, l.data.map((x) => h('tr', {}, h('td', {}, when(x.created_at)), h('td', {}, x.purpose === 'withdrawal' ? 'Saque' : 'Remetente de depósito'),
         h('td', {}, badge({ clear: 'Sem correspondência', hit: 'Correspondência', error: 'Não concluída' }[x.result], { clear: 'ok', hit: 'bad', error: 'warn' }[x.result])),
         h('td', { class: 'mono small' }, `${x.network}: ${x.address}`))))))
       : h('p', { class: 'muted' }, 'Nenhuma verificação ainda.'));

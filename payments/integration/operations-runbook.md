@@ -16,8 +16,8 @@ Who ran it comes from the company's identity provider. Run `platform login` once
 
 | When | What | How |
 |------|------|-----|
-| Every minute | Payments, cancellations and refunds a stopped server left halfway (§4.17), scheduled receivable releases, unknown payout outcomes, receipts the signer owes, dispute deadlines and 48-hour warnings, recovery of what merchants owe (from their wallets, then their reserves), reserves past their 90 days | `platform serve`. One replica runs them at a time (lease in `job_leases`) |
-| 06:00 | Pix reconciliation of the previous day against `GET /pix` | Automatic. Re-run with `platform recon-pix -tenant … -date YYYY-MM-DD` |
+| Every minute | Payments, cancellations and refunds a stopped server left halfway (§4.17), Pix whose notification never came (§4.8), Pix charges nobody paid in time and Pix that arrived too late (§4.18), scheduled receivable releases, unknown payout outcomes, receipts the signer owes, dispute deadlines and 48-hour warnings, recovery of what merchants owe (from their wallets, then their reserves), reserves past their 90 days | `platform serve`. One replica runs them at a time (lease in `job_leases`) |
+| 06:00 | Pix reconciliation of the previous day against `GET /pix`, and a look at every Pix of the last 100 days with a return, for returns nobody told the platform about | Automatic. Re-run the first with `platform recon-pix -tenant … -date YYYY-MM-DD` |
 | When the sponsor's settlement report arrives | Card settlement reconciliation | `platform recon-card -tenant … -report <report id> -date … -file report.csv` |
 | When the sponsor's chargeback file arrives | Chargeback intake and outcomes | `platform disputes-import -tenant … -file chargebacks.csv` |
 | 02:00 | Custody reconciliation: each exchange's balances against the ledger ([09 §8](../docs/09-digital-assets-international-b3.md#8-operations-and-what-is-left)) | Automatic. Re-run with `platform recon-custody`; exceptions under the platform tenant `00000000-0000-0000-0000-000000000000` |
@@ -80,6 +80,11 @@ The platform serves Prometheus metrics on `METRICS_ADDR` (internal network only)
 | `goonerspay_http_requests_total` with `code` 5xx | More than 1% of requests over 5 minutes | Incident. Check the database (`/readyz`) and the logs by `request_id` |
 | `goonerspay_payouts_processing` | Above 0 for 30 minutes | The bank's transfer API is down or slow. Outcomes are re-read every minute; open a ticket with the bank |
 | `goonerspay_refunds_unanswered` by `method` | Above 0 for 10 minutes | §4.17: refunds without an answer for over half an hour. The merchants' money is set aside meanwhile |
+| `goonerspay_pix_list_age_seconds` | Above 600 | §4.8: the PSP's list of received Pix cannot be read. A Pix whose notification is lost stays unseen meanwhile |
+| `goonerspay_pix_found_total` | More than a few an hour | §4.8: notifications are being lost |
+| `goonerspay_pix_charges_overdue` | Above 0 for 10 minutes | §4.18: the PSP does not end charges whose time is over |
+| `goonerspay_pix_returns_unanswered` | Above 0 for 10 minutes | §4.18: a Pix that arrived too late is not back with its payer after half an hour |
+| `goonerspay_pix_late_total` by `cause` | Above its weekly baseline | `canceled`: merchants cancel while customers are paying. `paid_twice`: customers do not see that the first one went through |
 | `goonerspay_payments_interrupted` by `channel` | Above 0 for 10 minutes | §4.17: the job that ends them is not running, or fails |
 | `goonerspay_payments_given_up_total` by `reason` | `connection_lost` above 1% of card sales over an hour; any rise of `processing_error` | §4.17: approved cards that were given back because the terminal had left, or because the platform could not write the sale |
 | `goonerspay_receipts_missing` | Above 0 for 15 minutes | The receipts' signer is down ([signer](hsm.md)). Sales and payouts go on; the receipts are signed when it is back, and a sale without one at 01:00 goes to the next day's statement |
@@ -192,14 +197,16 @@ The back-office (*Chaves e terminais*) lists the keys and revokes them; issuing 
 
 ### 4.7 Pix returned under the MED
 
-When the payer's PSP returns a Pix under the Mecanismo Especial de Devolução (fraud claim `MED_FRAUDE`, operational failure `MED_OPERACIONAL`), the devolução appears on the original Pix and reaches the platform through the webhook or the daily reconciliation. The platform debits the merchant (whatever the balance cannot cover is booked as owed), marks the payment refunded and sends `payment_intent.med_returned`. Operations then reviews the merchant: repeated MED fraud returns are a reason to restrict it (§4.2). The precautionary block (*bloqueio cautelar*) that precedes a MED return happens at the PSP and is not visible through API Pix.
+When the payer's PSP returns a Pix under the Mecanismo Especial de Devolução (fraud claim `MED_FRAUDE`, operational failure `MED_OPERACIONAL`), the devolução appears on the original Pix and reaches the platform through the webhook or, when that is lost, through the daily look at the Pix of the last 100 days. The platform debits the merchant (whatever the balance cannot cover is booked as owed), marks the payment refunded and sends `payment_intent.med_returned`. Operations then reviews the merchant: repeated MED fraud returns are a reason to restrict it (§4.2). The precautionary block (*bloqueio cautelar*) that precedes a MED return happens at the PSP and is not visible through API Pix.
 
 ### 4.8 Pix webhooks not arriving
 
-Payments keep working at the PSP and show as `requires_action` on the platform. Check the listener's certificate and the URL registered with `PUT /webhook/{chave}` (it is re-registered at every start). In the meantime run the reconciliation for today as often as needed: it re-reads every Pix from the PSP and credits the missed ones.
+Every minute the platform reads the PSP's list of received Pix and books those it was not told about, so a customer at the counter waits a minute or two instead of a second. `goonerspay_pix_found_total` counts them. Check the listener's certificate and the URL registered with `PUT /webhook/{chave}` (it is re-registered at every start).
+
+If the list cannot be read either (`goonerspay_pix_list_age_seconds`), the PSP's API is down for the platform: read the reason in the logs (`book Pix without a notification`) and open a ticket. When it is back, the platform catches up with the last seven days by itself, and reconciles the days it missed the next time it is past 06:00. For anything older, run the reconciliation of that day:
 
 ```bash
-platform recon-pix -tenant T -date $(TZ=America/Sao_Paulo date +%F)
+platform recon-pix -tenant T -date YYYY-MM-DD
 ```
 
 ### 4.9 Fraud shield reviews
@@ -331,6 +338,17 @@ If a customer still sees the charge after a week, take the authorization's RRN t
 
 **`goonerspay_payments_interrupted` or `processing_error` is rising.** Servers stop in the middle of sales. Look for restarts and for a deploy that kills a server before its requests end (it needs 15 seconds after `SIGTERM`), and for database errors under `capture`.
 
+### 4.18 Pix that arrived after their payment had ended
+
+A customer can pay a Pix charge in the same second the merchant cancels it, or pay it twice. The platform never gives that money to the merchant: it sends it back to the payer by itself, tells the partner (`payment_intent.late_payment`) and shows it on the payment (`late_payments`). **Do not refund it by hand**, or the customer is paid twice.
+
+- **"I paid and the shop says it was canceled."** Open the payment. `pending`: the bank is returning it. `returned`: it is in the account it came from; the customer's bank shows it as a *devolução*. An empty `late_payments` means that no Pix arrived for this payment: ask the customer for the receipt's end-to-end ID and look for it at the PSP.
+- **`goonerspay_pix_returns_unanswered`.** The PSP does not end the devolução. The platform asks again every minute under the same ID. Read the reason in the logs (`send Pix back`) and open a ticket with the PSP.
+- **`pix_not_returned` in the exception queue.** The payer's bank refused the money, usually because the account was closed, or the PSP refused to send it. It is in suspense. Ask the partner what the customer received:
+  - The customer took the goods: give the money to the merchant with `platform recon-allocate -tenant T -amount N -to liability.merchant_wallet.mer_… -reason "…"`.
+  - Otherwise pay the customer back another way, to an account in the same name and tax ID as the payer's, and allocate the amount to `asset.settlement_bank`.
+- **`goonerspay_pix_charges_overdue`.** The PSP did not say whether a charge whose time is over was paid. Until it does, the payment stays `requires_action`. Read the reason in the logs (`end unpaid Pix charges`); it is usually the PSP's API, or a missing `cob.write` scope.
+
 ## 5. Reconciliation exceptions
 
 The back-office (*Conciliação*) and `platform recon-exceptions` list the open ones. Close each with what was done (*Marcar como resolvida*, or `recon-resolve`); moving money (`recon-allocate`) stays in the command:
@@ -349,12 +367,13 @@ platform recon-resolve -tenant T -id 17 -resolution "allocated to the merchant, 
 | `duplicate_settlement` | A sale, refund or chargeback appears in a second report | Ask the sponsor to claw it back; allocate when it does |
 | `amount_mismatch` | Settled amount differs from the platform's | Partial clearing or a sponsor error. Ask the sponsor, then allocate the difference |
 | `brand_mismatch`, `inconsistent_line` | The line contradicts the platform's records or itself | Fix the converter or ask the sponsor for a corrected report |
-| `unmatched_refund` | The network settled a refund the platform did not send | Ask the sponsor; a refund done in its portal must be debited from the merchant by allocation |
+| `unmatched_refund` | The network settled a refund the platform did not send, or the PSP returned a Pix nobody asked it to | Ask the sponsor or the PSP. A refund done in its portal must be debited from the merchant by allocation: a negative amount to its wallet |
 | `unmatched_chargeback` | A chargeback settled before its notice arrived | Import the notice, then allocate the suspense to `liability.scheme_payable.<brand>` |
 | `unexpected_reversal` | The scheme reversed a chargeback the platform has not seen won | Import the `won` notice, then allocate to `asset.scheme_receivable.<brand>` |
 | `unsettled_capture` | A capture two to seven days old is in no report | Ask the sponsor. Usually a late batch; it clears when the report arrives |
 | `unidentified_pix` | A Pix arrived without a known `txid` (a transfer to the key, a static QR) | Return it with a devolução, or allocate it to the right merchant |
-| `not_at_psp` | The ledger credited a Pix the PSP does not list for the day | Check the `horario` at the PSP (a different day near midnight); otherwise a P1 with the PSP |
+| `not_at_psp` | The ledger credited a Pix the PSP does not know | A P1 with the PSP: the merchant was paid for money nobody can find |
+| `pix_not_returned` | A Pix arrived after its payment had ended, and could not be returned to the payer | §4.18: its money is in suspense |
 | `replay_failed` | Replaying a Pix through the normal path failed | Read the detail; fix and re-run `recon-pix` |
 | `custody_mismatch` | An exchange holds a different amount of an asset than the ledger's custody plus unapplied deposits (platform tenant) | Find the movement: the venue's history against the journals of that asset. A fee the venue charged differently: book it to `expense.venue_fees.<asset>`. A transfer treasury made without a journal: post it. Anything unexplained is a security incident |
 | `unapplied_crypto_deposit` | Crypto arrived that matches no charge, or after its charge expired (platform tenant); its senders were screened clear | Return it to the sender at the same network, or with the customer's agreement settle it at the market and credit the merchant by hand. If the detail says its screening never finished, screen its senders first (§4.12): nothing may be returned unscreened |

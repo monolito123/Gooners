@@ -839,6 +839,8 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		problem(w, r, http.StatusConflict, "payouts-frozen", "Payouts are frozen", err.Error())
 	case errors.Is(err, payments.ErrCancelWindow):
 		problem(w, r, http.StatusConflict, "cancel-window-closed", "The sale can no longer be canceled", err.Error())
+	case errors.Is(err, payments.ErrAlreadyPaid):
+		problem(w, r, http.StatusConflict, "already-paid", "The customer had already paid", err.Error())
 	case errors.Is(err, payments.ErrConflict):
 		problem(w, r, http.StatusConflict, "conflict", "Conflict", err.Error())
 	case errors.Is(err, payments.ErrRefundFailed):

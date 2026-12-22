@@ -453,7 +453,13 @@ func (s *Server) cancelIntent(w http.ResponseWriter, r *http.Request) {
 	if !s.ownIntent(w, r, r.PathValue("id")) {
 		return
 	}
-	pi, err := s.svc.Cancel(r.Context(), from(r.Context()).tenantID, r.PathValue("id"))
+	var in struct {
+		Reason string `json:"reason"`
+	}
+	if r.ContentLength != 0 && !decode(w, r, &in) { // the body is optional
+		return
+	}
+	pi, err := s.svc.Cancel(r.Context(), from(r.Context()).tenantID, r.PathValue("id"), in.Reason)
 	if err != nil {
 		s.fail(w, r, err)
 		return

@@ -492,26 +492,33 @@ func (s *Service) settleCharge(ctx context.Context, venue exchange.Exchange, d e
 
 // ExpireCryptoCharges ends the quotes nobody paid in time: their intents are canceled.
 func (s *Service) ExpireCryptoCharges(ctx context.Context, now time.Time) (int, error) {
-	rows, err := s.pool.Query(ctx, `UPDATE crypto_charges SET status = 'expired' WHERE status = 'pending' AND expires_at < $1 RETURNING payment_intent_id, tenant_id::text`, now)
+	rows, err := s.pool.Query(ctx, `SELECT payment_intent_id, tenant_id::text FROM crypto_charges WHERE status = 'pending' AND expires_at < $1 ORDER BY expires_at LIMIT 1000`, now)
 	if err != nil {
 		return 0, err
 	}
-	type x struct{ pi, tenant string }
-	var xs []x
-	for rows.Next() {
-		var v x
-		if err := rows.Scan(&v.pi, &v.tenant); err == nil {
-			xs = append(xs, v)
-		}
+	type charge struct{ pi, tenant string }
+	due, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (charge, error) {
+		var x charge
+		return x, r.Scan(&x.pi, &x.tenant)
+	})
+	if err != nil {
+		return 0, err
 	}
-	rows.Close()
-	for _, v := range xs {
+	n := 0
+	var failed error
+	for _, x := range due {
 		// Processing: the process that quoted it stopped before showing it.
-		_, _ = s.pool.Exec(ctx, `UPDATE payment_intents SET status = $3, updated_at = now() WHERE tenant_id = $1 AND id = $2 AND status IN ($4, $5)`,
-			v.tenant, v.pi, StatusCanceled, StatusRequiresAction, StatusProcessing)
-		s.notify(ctx, v.tenant, "payment_intent.canceled", map[string]any{"id": v.pi, "reason": "crypto quote expired"})
+		err := s.endUnpaid(ctx, x.tenant, x.pi, "expired", false, StatusRequiresAction, StatusProcessing)
+		if errors.Is(err, ErrConflict) { // the payment ended some other way, and its quote did not
+			_, err = s.pool.Exec(ctx, `UPDATE crypto_charges SET status = 'expired' WHERE payment_intent_id = $1 AND status = 'pending'`, x.pi)
+		}
+		if err != nil {
+			failed = errors.Join(failed, fmt.Errorf("crypto charge of %s: %w", x.pi, err))
+			continue
+		}
+		n++
 	}
-	return len(xs), rows.Err()
+	return n, failed
 }
 
 // SimulateCryptoPayment pays a pending crypto charge from the sandbox's exchange, as the

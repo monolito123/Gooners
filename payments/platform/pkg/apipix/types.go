@@ -7,12 +7,14 @@
 package apipix
 
 import (
+	"cmp"
 	"crypto/rand"
 	"fmt"
 	"math/big"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Calendario of a charge.
@@ -58,10 +60,12 @@ type Loc struct {
 	Criacao  string `json:"criacao,omitempty"`
 }
 
-// Cob statuses.
+// Cob statuses. An expired charge stays ATIVA: its calendario says until when it can be paid.
 const (
-	CobAtiva     = "ATIVA"
-	CobConcluida = "CONCLUIDA"
+	CobAtiva           = "ATIVA"
+	CobConcluida       = "CONCLUIDA"
+	CobRemovidaUsuario = "REMOVIDA_PELO_USUARIO_RECEBEDOR"
+	CobRemovidaPeloPSP = "REMOVIDA_PELO_PSP"
 )
 
 // Cob is an immediate charge as returned by the PSP.
@@ -79,6 +83,15 @@ type Cob struct {
 	InfoAdicionais     []InfoAdicional `json:"infoAdicionais,omitempty"`
 	PixCopiaECola      string          `json:"pixCopiaECola,omitempty"`
 	Pix                []Pix           `json:"pix,omitempty"`
+}
+
+// Expires is when the PSP stops taking a payment for the charge, or zero when it does not say.
+func (c *Cob) Expires() time.Time {
+	made, err := time.Parse(time.RFC3339, c.Calendario.Criacao)
+	if err != nil {
+		return time.Time{}
+	}
+	return made.Add(time.Duration(cmp.Or(c.Calendario.Expiracao, 86400)) * time.Second)
 }
 
 // Pix is a received Pix.

@@ -107,7 +107,7 @@ function stacked(table) {
   return table;
 }
 const pct = (bps) => `${((bps || 0) / 100).toLocaleString('pt-BR', { maximumFractionDigits: 2 })}%`;
-const when = (iso) => (iso ? new Date(iso).toLocaleString('pt-BR') : '');
+const when = (iso) => (iso ? new Date(iso).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' }) : '');
 const brl = (c) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format((c || 0) / 100);
 const merchantLink = (id) => (id ? h('a', { href: `#/merchant/${encodeURIComponent(id)}` }, id) : '');
 
@@ -243,6 +243,7 @@ const reconKind = {
   amount_mismatch: 'Valor diferente', brand_mismatch: 'Bandeira diferente', inconsistent_line: 'Linha incoerente', unmatched_refund: 'Estorno não enviado por nós',
   unmatched_chargeback: 'Chargeback sem aviso', unexpected_reversal: 'Reversão inesperada', unsettled_capture: 'Captura sem liquidação',
   unidentified_pix: 'Pix sem txid conhecido', not_at_psp: 'Pix que o PSP não lista', replay_failed: 'Reprocessamento falhou',
+  pix_not_returned: 'Pix fora de hora que o banco não devolveu',
   custody_mismatch: 'Custódia diferente do razão', unapplied_crypto_deposit: 'Depósito cripto sem cobrança', custody_unreadable: 'Saldos da corretora ilegíveis',
 };
 const reconRun = { card_settlement: 'Liquidação de cartões', pix_daily: 'Pix do dia', custody: 'Custódia' };

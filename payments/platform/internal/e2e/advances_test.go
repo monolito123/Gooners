@@ -408,7 +408,7 @@ func TestInterruptedReleases(t *testing.T) {
 	}
 	exec(`CREATE FUNCTION stop() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'stopped'; END $$`)
 	exec(`CREATE TRIGGER stop BEFORE UPDATE ON authorizations FOR EACH ROW EXECUTE FUNCTION stop()`)
-	if p, err := st.svc.Cancel(ctx, tenant, pi); err != nil || p.Status != "canceled" {
+	if p, err := st.svc.Cancel(ctx, tenant, pi, ""); err != nil || p.Status != "canceled" {
 		t.Fatalf("a cancellation interrupted at the network: %+v %v", p, err)
 	}
 	exec(`DROP TRIGGER stop ON authorizations`)
@@ -416,7 +416,7 @@ func TestInterruptedReleases(t *testing.T) {
 		t.Fatalf("the interrupted cancellation: receivable %s (claimed %t), authorization %s", status, claimed, authorization())
 	}
 	st.verifyLedger("interrupted cancellation")
-	if _, err := st.svc.Cancel(ctx, tenant, pi); !errors.Is(err, payments.ErrConflict) {
+	if _, err := st.svc.Cancel(ctx, tenant, pi, ""); !errors.Is(err, payments.ErrConflict) {
 		t.Fatalf("a second cancellation while the first may be at work: %v", err)
 	}
 	// Meanwhile nothing moves its reserve.
@@ -439,7 +439,7 @@ func TestInterruptedReleases(t *testing.T) {
 	// One refused for lack of money leaves the sale as it was.
 	pi, _ = st.settled(merchant, terminal, 10_000)
 	st.call("POST", "/v1/payouts", map[string]any{"quote_id": st.quote(account, num(st.balance(account)["available"]), 201)["id"]}, 201)
-	if _, err := st.svc.Cancel(ctx, tenant, pi); !errors.Is(err, payments.ErrFunds) {
+	if _, err := st.svc.Cancel(ctx, tenant, pi, ""); !errors.Is(err, payments.ErrFunds) {
 		t.Fatalf("a cancellation the wallet cannot cover: %v", err)
 	}
 	var moving int

@@ -10,17 +10,15 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/monolito123/Gooners/payments/platform/internal/authswitch"
 	"github.com/monolito123/Gooners/payments/platform/internal/carddata"
 	"github.com/monolito123/Gooners/payments/platform/internal/ids"
-	"github.com/monolito123/Gooners/payments/platform/internal/ledger"
 	"github.com/monolito123/Gooners/payments/platform/internal/pricing"
 	"github.com/monolito123/Gooners/payments/platform/internal/risk"
-	"github.com/monolito123/Gooners/payments/platform/internal/webhooks"
-	"github.com/monolito123/Gooners/payments/platform/pkg/apipix"
 	"github.com/monolito123/Gooners/payments/platform/pkg/nostr"
 )
 
@@ -72,35 +70,42 @@ type Intent struct {
 	Metadata       map[string]string `json:"metadata,omitempty"`
 	LatestAttempt  map[string]any    `json:"latest_attempt"`
 	NextAction     map[string]any    `json:"next_action,omitempty"`
-	Receipt        map[string]any    `json:"receipt"`
-	Splits         []Split           `json:"splits,omitempty"`
-	SplitReversal  string            `json:"split_reversal,omitempty"`
-	CreatedAt      string            `json:"created_at"`
-	UpdatedAt      string            `json:"updated_at"`
+	// CancellationReason is the caller's reason, or expired or compliance when nobody canceled it.
+	CancellationReason string `json:"cancellation_reason,omitempty"`
+	// LatePayments are Pix that arrived when nobody was waiting for them, on their way back.
+	LatePayments  []LatePayment  `json:"late_payments,omitempty"`
+	Receipt       map[string]any `json:"receipt"`
+	Splits        []Split        `json:"splits,omitempty"`
+	SplitReversal string         `json:"split_reversal,omitempty"`
+	CreatedAt     string         `json:"created_at"`
+	UpdatedAt     string         `json:"updated_at"`
 
 	splits                                                []storedSplit
 	tenantID, authID, panToken, txid, e2e, brand, funding string
 	installments                                          int
 	installmentType                                       string
 	descriptor, recipient                                 string
-	capturedAt                                            time.Time
+	capturedAt, pixExpiresAt                              time.Time
+	pixOpen                                               bool // the PSP may still take a Pix for it
 }
 
 const intentCols = `id, tenant_id::text, merchant_id, status, amount, amount_captured, amount_refunded, currency, channel, capture_method,
 	installments, installment_type, COALESCE(description, ''), COALESCE(metadata, '{}'::jsonb), COALESCE(auth_id, ''), COALESCE(card_brand, ''),
 	COALESCE(card_last4, ''), COALESCE(card_funding, ''), COALESCE(pan_token, ''), COALESCE(pix_txid, ''), COALESCE(pix_e2e, ''),
 	COALESCE(pix_copia_e_cola, ''), COALESCE(decline_code, ''), COALESCE(receipt_event_id, ''), COALESCE(receipt_claim_url, ''), created_at, updated_at,
-	COALESCE(statement_descriptor, ''), COALESCE(receipt_recipient, ''), COALESCE(splits, 'null'::jsonb), COALESCE(split_reversal, ''), captured_at`
+	COALESCE(statement_descriptor, ''), COALESCE(receipt_recipient, ''), COALESCE(splits, 'null'::jsonb), COALESCE(split_reversal, ''), captured_at,
+	COALESCE(cancellation_reason, ''), pix_open, pix_expires_at`
 
 func scanIntent(row pgx.Row) (*Intent, error) {
 	in := &Intent{Object: "payment_intent", CaptureMethod: "automatic"}
 	var meta, splits []byte
 	var last4, copia, decline, receiptID, claim string
 	var created, updated time.Time
-	var captured *time.Time
+	var captured, expires *time.Time
 	err := row.Scan(&in.ID, &in.tenantID, &in.MerchantID, &in.Status, &in.Amount, &in.AmountCaptured, &in.AmountRefunded, &in.Currency, &in.Channel,
 		&in.CaptureMethod, &in.installments, &in.installmentType, &in.Description, &meta, &in.authID, &in.brand, &last4, &in.funding,
-		&in.panToken, &in.txid, &in.e2e, &copia, &decline, &receiptID, &claim, &created, &updated, &in.descriptor, &in.recipient, &splits, &in.SplitReversal, &captured)
+		&in.panToken, &in.txid, &in.e2e, &copia, &decline, &receiptID, &claim, &created, &updated, &in.descriptor, &in.recipient, &splits, &in.SplitReversal, &captured,
+		&in.CancellationReason, &in.pixOpen, &expires)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -109,6 +114,9 @@ func scanIntent(row pgx.Row) (*Intent, error) {
 	}
 	if captured != nil {
 		in.capturedAt = *captured
+	}
+	if expires != nil {
+		in.pixExpiresAt = *expires
 	}
 	_ = json.Unmarshal(meta, &in.Metadata)
 	_ = json.Unmarshal(splits, &in.splits)
@@ -132,7 +140,7 @@ func scanIntent(row pgx.Row) (*Intent, error) {
 		}
 		in.LatestAttempt = att
 		if in.Status == StatusRequiresAction {
-			in.NextAction = map[string]any{"type": "pix_qr", "txid": in.txid, "br_code": copia}
+			in.NextAction = map[string]any{"type": "pix_qr", "txid": in.txid, "br_code": copia, "expires_at": in.pixExpiresAt.UTC().Format(time.RFC3339)}
 		}
 	}
 	if receiptID != "" {
@@ -211,6 +219,9 @@ func (s *Service) CreateIntent(ctx context.Context, tenantID string, in IntentIn
 // GetIntent loads a payment intent.
 func (s *Service) GetIntent(ctx context.Context, tenantID, id string) (*Intent, error) {
 	in, err := scanIntent(s.pool.QueryRow(ctx, `SELECT `+intentCols+` FROM payment_intents WHERE tenant_id = $1 AND id = $2`, tenantID, id))
+	if err == nil && in.txid != "" && in.Status != StatusRequiresAction {
+		in.LatePayments, err = s.latePayments(ctx, in)
+	}
 	if err == nil && in.Channel == "crypto" {
 		s.cryptoAction(ctx, in) // the address, amount and price the customer pays with
 	}
@@ -481,51 +492,6 @@ func (s *Service) AuthorizeTerminal(ctx context.Context, tenantID string, ta Ter
 	return out, nil
 }
 
-// ---------------------------------------------------------------- Pix
-
-// ConfirmPix creates the immediate charge at the PSP and returns the dynamic BR Code.
-func (s *Service) ConfirmPix(ctx context.Context, tenantID, id string) (*Intent, error) {
-	if s.pix == nil {
-		return nil, fmt.Errorf("%w: Pix PSP", ErrDisabled)
-	}
-	pi, err := s.GetIntent(ctx, tenantID, id)
-	if err != nil {
-		return nil, err
-	}
-	if pi.Channel != "pix" {
-		return nil, invalid("payment intent channel is %s", pi.Channel)
-	}
-	if pi.Status == StatusRequiresAction {
-		return pi, nil // idempotent: the same QR
-	}
-	m, err := s.GetMerchant(ctx, tenantID, pi.MerchantID)
-	if err != nil {
-		return nil, err
-	}
-	if err := requireActive(m); err != nil {
-		return nil, err
-	}
-	if err := s.claim(ctx, tenantID, id, StatusProcessing, StatusRequiresPaymentMethod); err != nil {
-		return nil, err
-	}
-	txid := strings.ReplaceAll(strings.ToLower(pi.ID[3:]), "_", "") + "px" // 26 + 2 = 28 alphanumerics, derived from the intent
-	cob, err := s.pix.CreateCob(ctx, txid, apipix.CobRequest{
-		Calendario: apipix.Calendario{Expiracao: int(s.cfg.PixExpiry.Seconds())}, Valor: apipix.Valor{Original: apipix.FormatValor(pi.Amount)},
-		Chave: s.cfg.PixKey, SolicitacaoPagador: truncate(m.TradeName+" "+pi.Description, 140),
-		InfoAdicionais: []apipix.InfoAdicional{{Nome: "pedido", Valor: pi.ID}},
-	})
-	if err != nil {
-		_ = s.claim(ctx, tenantID, id, StatusRequiresPaymentMethod, StatusProcessing)
-		return nil, err
-	}
-	if _, err := s.pool.Exec(ctx, `UPDATE payment_intents SET status = $3, pix_txid = $4, pix_copia_e_cola = $5, updated_at = now() WHERE tenant_id = $1 AND id = $2`,
-		tenantID, id, StatusRequiresAction, txid, cob.PixCopiaECola); err != nil {
-		return nil, err
-	}
-	s.notify(ctx, tenantID, "payment_intent.requires_action", map[string]any{"id": id, "next_action": "pix_qr"})
-	return s.GetIntent(ctx, tenantID, id)
-}
-
 var terminalSTAN = regexp.MustCompile(`^[0-9]{6}$`)
 
 // platformSTAN is the terminal-STAN idempotency key of a platform-initiated message: "R" and
@@ -546,181 +512,8 @@ func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n-- // never half an accented letter
+	}
 	return s[:n]
 }
-
-// OnPix handles one webhook item from the PSP. It never trusts the webhook body: the Pix is
-// re-read with GET /pix/{e2eid} before any money moves. Safe to call repeatedly.
-func (s *Service) OnPix(ctx context.Context, hint apipix.Pix) error {
-	if s.pix == nil {
-		return ErrDisabled
-	}
-	p, err := s.pix.GetPix(ctx, hint.EndToEndID)
-	if err != nil {
-		return err
-	}
-	var tenantID, id string
-	err = s.pool.QueryRow(ctx, `SELECT tenant_id::text, id FROM payment_intents WHERE pix_txid = $1`, p.TxID).Scan(&tenantID, &id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		s.log.Warn("pix for unknown txid", "txid", p.TxID, "e2e", p.EndToEndID)
-		return nil // not ours; acknowledge so the PSP stops retrying
-	}
-	if err != nil {
-		return err // the PSP sends it again
-	}
-	pi, err := s.GetIntent(ctx, tenantID, id)
-	if err != nil {
-		return err
-	}
-	if pi.Status == StatusRequiresAction {
-		if err := s.receivePix(ctx, pi, p); err != nil {
-			return err
-		}
-		if pi, err = s.GetIntent(ctx, tenantID, id); err != nil {
-			return err
-		}
-	}
-	// What was returned of it comes after the Pix itself, also when both arrive together.
-	return s.applyDevolucoes(ctx, pi, p)
-}
-
-// receivePix credits a Pix to the merchant whose charge it paid.
-func (s *Service) receivePix(ctx context.Context, pi *Intent, p *apipix.Pix) error {
-	tenantID := pi.tenantID
-	amount, err := apipix.ParseValor(p.Valor)
-	if err != nil {
-		return err
-	}
-	if amount != pi.Amount {
-		s.log.Error("pix amount differs from the charge", "payment_intent", pi.ID, "paid", amount, "expected", pi.Amount)
-	}
-	m, err := s.GetMerchant(ctx, tenantID, pi.MerchantID)
-	if err != nil {
-		return err
-	}
-	fee := pricing.PixFee(m.Plan, amount)
-	ps := pixReceived(m.ID, amount, fee)
-	if len(pi.splits) > 0 {
-		if amount == pi.Amount {
-			others, _ := splitShares(m.ID, pi.splits, amount, fee)
-			ps = append(ps, splitPostings(ledger.MerchantWallet, m.ID, others)...)
-		} else {
-			s.log.Error("a split Pix paid another amount: the merchant of record keeps it all", "payment_intent", pi.ID, "paid", amount, "expected", pi.Amount)
-		}
-	}
-	receipt := receiptInput{Method: map[string]any{"type": "pix", "end_to_end_id": p.EndToEndID}, At: s.cfg.Now()}
-	posted, err := s.postAlso(ctx, tenantID, "pix:"+p.EndToEndID, "pix_received", pi.ID, ps, func(ctx context.Context, tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `UPDATE payment_intents SET status = $3, amount_captured = $4, pix_e2e = $5, fee = $7, settlement_mode = 'instant', captured_at = $8, receipt_input = $9, updated_at = now()
-			WHERE tenant_id = $1 AND id = $2 AND status = $6`,
-			tenantID, pi.ID, StatusCaptured, amount, p.EndToEndID, StatusRequiresAction, fee, receipt.At, s.receiptJSON(receipt))
-		if err != nil {
-			return err
-		}
-		if tag.RowsAffected() == 0 {
-			return fmt.Errorf("%w: the payment changed meanwhile", ErrConflict)
-		}
-		return webhooks.Enqueue(ctx, tx, tenantID, "payment_intent.captured", capturedEvent(pi, amount))
-	})
-	if err != nil || !posted {
-		return err
-	}
-	mPixReceived.Inc()
-	pi.e2e = p.EndToEndID
-	s.issueReceipt(ctx, tenantID, pi, m, receipt)
-	return nil
-}
-
-// applyDevolucoes settles Pix refunds whose final status arrived with the webhook, and
-// applies returns the payer's PSP made under the MED.
-func (s *Service) applyDevolucoes(ctx context.Context, pi *Intent, p *apipix.Pix) error {
-	for _, d := range p.Devolucoes {
-		if d.Status != apipix.DevolucaoDevolvido && d.Status != apipix.DevolucaoNaoRealizado {
-			continue
-		}
-		if d.Natureza == apipix.NaturezaMEDFraude || d.Natureza == apipix.NaturezaMEDOperacional {
-			if d.Status == apipix.DevolucaoDevolvido {
-				if err := s.applyMED(ctx, pi, p.EndToEndID, d); err != nil {
-					return err
-				}
-			}
-			continue
-		}
-		r, err := s.refundBy(ctx, `tenant_id = $1 AND payment_intent_id = $2 AND devolucao_id = $3`, pi.tenantID, pi.ID, d.ID)
-		if errors.Is(err, ErrNotFound) {
-			// Made outside the platform (in the bank's own screens): the daily reconciliation
-			// raises it, since the merchant was not debited for it.
-			s.log.Error("a devolução nobody here asked for", "payment_intent", pi.ID, "e2e", p.EndToEndID, "devolucao", d.ID, "status", d.Status)
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		if r.Status != refundPending {
-			continue
-		}
-		if err := s.applyDevolucao(ctx, r, &d); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// applyMED debits the merchant for a Pix the payer's PSP returned under the Mecanismo
-// Especial de Devolução. The money already left the platform's account, so whatever the
-// merchant's balance cannot cover is booked as owed (and recovered by RecoverShortfalls).
-func (s *Service) applyMED(ctx context.Context, pi *Intent, e2e string, d apipix.Devolucao) error {
-	amount, err := apipix.ParseValor(d.Valor)
-	if err != nil {
-		return err
-	}
-	key := "med:" + e2e + ":" + d.ID
-	var done bool
-	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM journals WHERE tenant_id = $1 AND idempotency_key = $2)`, pi.tenantID, key).Scan(&done); err != nil || done {
-		return err
-	}
-	var posted bool
-	for attempt := 0; ; attempt++ {
-		avail, err := s.ledger.Balance(ctx, pi.tenantID, ledger.MerchantWallet(pi.MerchantID))
-		if err != nil {
-			return err
-		}
-		w := min(max(avail, 0), amount)
-		ps := []ledger.Posting{}
-		if w > 0 {
-			ps = append(ps, ledger.Posting{Account: ledger.MerchantWallet(pi.MerchantID), Direction: ledger.Debit, Amount: w},
-				ledger.Posting{Account: ledger.AccSafeguardingReserve, Direction: ledger.Credit, Amount: w})
-		}
-		if r := amount - w; r > 0 {
-			ps = append(ps, ledger.Posting{Account: ledger.MerchantRecoverable(pi.MerchantID), Direction: ledger.Debit, Amount: r},
-				ledger.Posting{Account: ledger.AccSettlementBank, Direction: ledger.Credit, Amount: r})
-		}
-		posted, err = s.postAlso(ctx, pi.tenantID, key, "pix_med_return", pi.ID, ps, func(ctx context.Context, tx pgx.Tx) error {
-			if err := adjust(ctx, tx, adjustment{tenant: pi.tenantID, merchant: pi.MerchantID, paymentIntent: pi.ID, kind: adjMEDReturn, subject: key,
-				amount: amount, reason: medReasons[d.Natureza], at: s.cfg.Now()}); err != nil {
-				return err
-			}
-			if err := recountRefunded(ctx, tx, pi.tenantID, pi.ID); err != nil {
-				return err
-			}
-			return webhooks.Enqueue(ctx, tx, pi.tenantID, "payment_intent.med_returned", map[string]any{"id": pi.ID, "object": "payment_intent", "amount": amount, "natureza": d.Natureza, "devolucao_id": d.ID})
-		})
-		if errors.Is(err, ledger.ErrIdempotencyConflict) {
-			break // posted by a concurrent delivery, with the balance it saw
-		}
-		if err == nil {
-			break
-		}
-		if !errors.Is(err, ErrFunds) || attempt == 2 {
-			return err
-		}
-	}
-	if !posted {
-		return nil // by a concurrent delivery
-	}
-	mMED.Inc(d.Natureza)
-	s.log.Warn("pix returned under MED", "payment_intent", pi.ID, "e2e", e2e, "natureza", d.Natureza, "amount", amount)
-	return nil
-}
-
-// medReasons are the reasons a Pix returned under the MED carries.
-var medReasons = map[string]string{apipix.NaturezaMEDFraude: "fraud", apipix.NaturezaMEDOperacional: "operational"}

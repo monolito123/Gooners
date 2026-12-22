@@ -242,6 +242,8 @@ stateDiagram-v2
   requires_confirmation --> requires_action: 3DS challenge / Pix QR shown / tap pending
   requires_confirmation --> processing: confirm
   requires_action --> processing: action completed
+  requires_action --> captured: Pix received
+  requires_action --> canceled: cancel, or nobody paid in time
   processing --> authorized: approved, capture_method = manual
   processing --> captured: approved, capture_method = automatic
   processing --> failed: declined, authentication failed, or given up (4.5)
@@ -416,7 +418,24 @@ Confirming with `"payment_method_type": "pix"` returns a dynamic BR Code. Its pa
 }
 ```
 
-The `br_code` above has a valid CRC16 (checked by `npm run check`, §12). Payment arrives as a Pix settlement notification and moves the intent to `captured`.
+The `br_code` above has a valid CRC16 (checked by `npm run check`, §12). Payment arrives as a Pix settlement notification and moves the intent to `captured`. When a notification is lost, the platform finds the Pix in the bank's own list, usually within two minutes.
+
+**How a charge ends without a sale.** The bank decides whether a charge was paid, so the platform ends it there first:
+
+- *Nobody pays by `expires_at`*: within about a minute the payment is `canceled`, with `cancellation_reason: "expired"`. A customer who paid at the last second is not turned away: the payment is `captured` instead.
+- *The merchant cancels* (§4.6): the charge can no longer be paid. If the customer had just paid, the answer is `409 already_paid` and the payment is `captured`. If the bank does not answer within five seconds, the payment is canceled all the same, and the charge is ended at the bank as soon as it answers.
+
+**A Pix that arrives after the end** (its payment was under way when the charge was canceled, or the customer paid twice) never reaches the merchant's wallet. The platform sends it back to whoever paid, by itself. The payment shows it, and `payment_intent.late_payment` tells you when it arrives:
+
+```json
+{
+  "late_payments": [
+    { "end_to_end_id": "E18236120202610291812s0a7f3c9b21", "amount": 12990, "cause": "canceled", "status": "returned", "received_at": "2026-10-29T18:12:03Z" }
+  ]
+}
+```
+
+`cause` is `canceled` or `paid_twice`. `status` is `pending`, `returned` or `failed`. Do not refund it again: the money is already on its way. If the bank cannot return it, for instance because the payer's account was closed, operations settles it with you.
 
 ### 4.5 `POST /v1/terminal/authorizations` (card-present, CDE)
 
@@ -511,7 +530,7 @@ The example's block is real: PIN 1234 for the Visa test card ending in 0119, und
 | Endpoint | Body | Effect |
 |----------|------|--------|
 | `POST /v1/payment-intents/{id}/capture` | `{ "amount": 11990 }` (≤ authorized; optional) | Queues the clearing record. The uncaptured remainder is released by a partial reversal |
-| `POST /v1/payment-intents/{id}/cancel` | `{ "reason": "requested_by_customer" }` | On the day of the sale, in Brasília: a full reversal (0400), and what the sale already paid the merchant leaves the wallet again. From the next day on the network has cleared it: `409 cancel_window_closed`, refund it instead |
+| `POST /v1/payment-intents/{id}/cancel` | `{ "reason": "requested_by_customer" }` | On the day of the sale, in Brasília: a full reversal (0400), and what the sale already paid the merchant leaves the wallet again. From the next day on the network has cleared it: `409 cancel_window_closed`, refund it instead. A payment nobody paid yet is given up; a Pix charge that was just paid answers `409 already_paid` (§4.4) |
 | `POST /v1/refunds` | below | Online refund authorization + credit clearing record (card) or a Pix return (*devolução*) |
 
 ```json
@@ -545,7 +564,7 @@ A refund takes the money from the merchant first and gives it to the customer se
 3. When it refuses, every centavo goes back to the wallets it came from, and the answer is `422 refund_failed`. The refund stays on record as `failed`, with its `failure_reason`.
 4. Without an answer the refund stays `pending`. The platform asks again every minute about the same refund, so the customer is paid once, and `refund.succeeded` or `refund.failed` says how it ended.
 
-Without `amount`, everything that is left is refunded: what was captured, less earlier refunds, less what the payer's bank took back under the MED, less a chargeback that was accepted or lost. While a dispute is open a refund answers `409`, because the chargeback already returns the money. `reason` is `requested_by_customer`, `duplicate`, `fraudulent` or `product_not_received`.
+Without `amount`, everything that is left is refunded: what was captured, less earlier refunds, less what the payer's bank took back under the MED, less a chargeback that was accepted or lost. While a dispute is open a refund answers `409`, because the chargeback already returns the money. `reason` is `requested_by_customer`, `duplicate`, `fraudulent` or `product_not_received`. A cancellation's `reason` is optional: `requested_by_customer`, `duplicate`, `fraudulent` or `abandoned`, shown on the payment as `cancellation_reason`.
 
 ### 4.7 Payment methods (vault, CDE)
 
@@ -1196,7 +1215,8 @@ Receivers must reject timestamps more than 5 minutes old, compare signatures in 
 | Event | When |
 |-------|------|
 | `payment_intent.requires_action` | 3DS challenge, Pix QR shown |
-| `payment_intent.authorized` / `.captured` / `.failed` / `.canceled` | State transitions (§4.1) |
+| `payment_intent.authorized` / `.captured` / `.failed` / `.canceled` | State transitions (§4.1). `.canceled` carries the `reason`, when there is one: the caller's, `expired` or `compliance` |
+| `payment_intent.late_payment` | A Pix arrived after its payment had ended, and goes back to the payer: `amount`, `end_to_end_id` and `cause` (`canceled`, `paid_twice`) (§4.4) |
 | `refund.succeeded` / `.failed` | Refund outcome |
 | `dispute.opened` / `.evidence_due_soon` / `.won` / `.lost` | Dispute lifecycle ([01 §7](01-acquiring-engine.md#7-disputes-and-chargebacks)) |
 | `payout.paid` / `.failed` / `.returned` | Payout outcome |

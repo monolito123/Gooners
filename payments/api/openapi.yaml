@@ -423,7 +423,9 @@ paths:
         Undoes a captured card sale on the day it was made, in Brasília, or gives up a payment
         nobody paid. From the next day on the network has cleared the sale and the answer is
         `409` with code `cancel_window_closed`: refund it instead. A captured Pix is refunded,
-        never canceled (docs/02 §4.6).
+        never canceled. Canceling a Pix charge ends it at the bank too; `409` with code
+        `already_paid` says that the customer had paid it: the payment is captured
+        (docs/02 §4.4, §4.6).
       parameters:
         - $ref: "#/components/parameters/ApiVersion"
         - $ref: "#/components/parameters/IdempotencyKey"
@@ -3211,6 +3213,7 @@ components:
             br_code:
               type: string
             expires_at:
+              description: Until when the charge can be paid. Nobody paid it by then → `canceled`, with `cancellation_reason` `expired`.
               $ref: "#/components/schemas/Timestamp"
         - type: object
           description: >
@@ -3347,6 +3350,17 @@ components:
           enum: [pro_rata, primary_only]
         next_action:
           $ref: "#/components/schemas/NextAction"
+        cancellation_reason:
+          type: string
+          description: >-
+            Of a canceled payment: the reason given with the cancellation, or `expired` (nobody
+            paid in time) or `compliance` (a held crypto deposit was blocked).
+          enum: [requested_by_customer, duplicate, fraudulent, abandoned, expired, compliance]
+        late_payments:
+          type: array
+          description: Pix that arrived after the payment had ended. They go back to whoever sent them (docs/02 §4.4).
+          items:
+            $ref: "#/components/schemas/LatePayment"
         latest_attempt:
           oneOf:
             - $ref: "#/components/schemas/Attempt"
@@ -3361,6 +3375,26 @@ components:
           $ref: "#/components/schemas/Timestamp"
         metadata:
           $ref: "#/components/schemas/Metadata"
+
+    LatePayment:
+      type: object
+      required: [end_to_end_id, amount, cause, status, received_at]
+      properties:
+        end_to_end_id:
+          type: string
+        amount:
+          $ref: "#/components/schemas/MinorUnits"
+        cause:
+          type: string
+          enum: [canceled, paid_twice]
+        status:
+          type: string
+          description: >-
+            `pending`: on its way back. `returned`: the customer has it. `failed`: the bank could
+            not return it (a closed account, for instance), and operations settles it.
+          enum: [pending, returned, failed]
+        received_at:
+          $ref: "#/components/schemas/Timestamp"
 
     TerminalAuthorizationRequest:
       type: object

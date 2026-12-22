@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -29,6 +30,8 @@ type Config struct {
 	// TLS must carry the client certificate the PSP issued or registered for this client.
 	TLS     *tls.Config
 	Timeout time.Duration
+	// Backoff is the wait before a failed request is sent again, doubled each time (400 ms).
+	Backoff time.Duration
 	Logger  *slog.Logger
 	// HTTPClient overrides the client built from TLS (tests).
 	HTTPClient *http.Client
@@ -48,6 +51,9 @@ type Client struct {
 func New(cfg Config) *Client {
 	if cfg.Timeout == 0 {
 		cfg.Timeout = 15 * time.Second
+	}
+	if cfg.Backoff == 0 {
+		cfg.Backoff = 400 * time.Millisecond
 	}
 	if cfg.TokenAuth == "" {
 		cfg.TokenAuth = "basic"
@@ -142,8 +148,8 @@ func (c *Client) invalidateToken() {
 	c.mu.Unlock()
 }
 
-// do sends a JSON request. PUT and GET are idempotent in API Pix, so they are retried on
-// 429 and 5xx with backoff; a 401 refreshes the token once.
+// do sends a JSON request. PUT, GET and the PATCH that removes a charge can be repeated in API
+// Pix, so they are retried on 429 and 5xx with backoff; a 401 refreshes the token once.
 func (c *Client) do(ctx context.Context, method, path string, in, out any, ok ...int) error {
 	var payload []byte
 	if in != nil {
@@ -160,7 +166,7 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any, ok ..
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
-			case <-time.After(time.Duration(200*(1<<attempt)) * time.Millisecond):
+			case <-time.After(c.cfg.Backoff << (attempt - 1)):
 			}
 		}
 		tok, err := c.accessToken(ctx)
@@ -216,7 +222,8 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any, ok ..
 
 func esc(s string) string { return url.PathEscape(s) }
 
-// CreateCob creates (or replaces, while ATIVA) an immediate charge: PUT /cob/{txid}.
+// CreateCob creates an immediate charge: PUT /cob/{txid}. A PSP may refuse a txid that exists
+// (IsRefused), also when an earlier attempt whose answer was lost made it: GetCob tells.
 func (c *Client) CreateCob(ctx context.Context, txid string, req CobRequest) (*Cob, error) {
 	if !ValidTxID(txid) {
 		return nil, fmt.Errorf("apipix: txid %q must be 26-35 alphanumerics", txid)
@@ -235,6 +242,16 @@ func (c *Client) CreateCob(ctx context.Context, txid string, req CobRequest) (*C
 func (c *Client) GetCob(ctx context.Context, txid string) (*Cob, error) {
 	var out Cob
 	if err := c.do(ctx, http.MethodGet, "/cob/"+esc(txid), nil, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// RemoveCob takes an ATIVA charge back, so that it can no longer be paid: PATCH /cob/{txid}. The
+// PSP refuses it (IsRefused) when the charge was paid or removed before: GetCob tells which.
+func (c *Client) RemoveCob(ctx context.Context, txid string) (*Cob, error) {
+	var out Cob
+	if err := c.do(ctx, http.MethodPatch, "/cob/"+esc(txid), map[string]string{"status": CobRemovidaUsuario}, &out, http.StatusOK); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -265,12 +282,22 @@ func (c *Client) Devolver(ctx context.Context, e2eid, id string, req DevolucaoRe
 	return &out, nil
 }
 
-// ListPix pages through GET /pix for Pix received in [inicio, fim) and returns them all.
-// Daily reconciliation uses it to find Pix whose webhook never arrived.
+// ListPix pages through GET /pix for Pix received in [inicio, fim) and returns them all. It
+// finds Pix whose webhook never arrived.
 func (c *Client) ListPix(ctx context.Context, inicio, fim time.Time) ([]Pix, error) {
+	return c.listPix(ctx, inicio, fim, nil)
+}
+
+// ListReturned is ListPix for the Pix of which something was returned, whoever returned it.
+func (c *Client) ListReturned(ctx context.Context, inicio, fim time.Time) ([]Pix, error) {
+	return c.listPix(ctx, inicio, fim, url.Values{"devolucaoPresente": {"true"}})
+}
+
+func (c *Client) listPix(ctx context.Context, inicio, fim time.Time, filter url.Values) ([]Pix, error) {
 	var all []Pix
 	for page := 0; ; page++ {
 		q := url.Values{}
+		maps.Copy(q, filter)
 		q.Set("inicio", inicio.UTC().Format(time.RFC3339))
 		q.Set("fim", fim.UTC().Format(time.RFC3339))
 		q.Set("paginacao.paginaAtual", fmt.Sprint(page))
