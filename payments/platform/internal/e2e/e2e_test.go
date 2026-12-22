@@ -449,8 +449,13 @@ func TestEndToEnd(t *testing.T) {
 
 	// ---- 2. decline ----
 	_, pi2 := st.call("POST", "/v1/payment-intents", map[string]any{"merchant_id": merchant, "amount": 4551, "channel": "card_present"}, 201)
-	if r := st.tap(pi2["id"].(string), terminal, "5555555555554444", "A0000000041010", "debit"); r["status"] != "declined" || r["decline_code"] != "insufficient_funds" {
-		t.Fatalf("decline: %v", r)
+	no := st.tap(pi2["id"].(string), terminal, "5555555555554444", "A0000000041010", "debit")
+	if no["status"] != "declined" || no["decline_code"] != "insufficient_funds" {
+		t.Fatalf("decline: %v", no)
+	}
+	// A phone that missed the answer reads the same words on the payment.
+	if a := st.intent(pi2["id"].(string))["latest_attempt"].(map[string]any); a["decline_code"] != "insufficient_funds" || a["customer_message"] != no["customer_message"] || a["customer_message"] == "" {
+		t.Fatalf("the payment says %v, the answer said %v", a, no["customer_message"])
 	}
 
 	// ---- 3. timeout → reversal through store-and-forward ----

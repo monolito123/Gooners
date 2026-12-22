@@ -3297,6 +3297,11 @@ components:
               $ref: "#/components/schemas/Timestamp"
         decline_code:
           $ref: "#/components/schemas/DeclineCode"
+        customer_message:
+          type: string
+          description: |
+            What to tell the customer about a failed payment, in Portuguese, for a terminal that
+            never got its answer.
 
     ReceiptRef:
       type: object

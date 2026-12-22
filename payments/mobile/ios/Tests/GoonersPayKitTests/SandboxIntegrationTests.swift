@@ -145,7 +145,7 @@ final class SandboxIntegrationTests: XCTestCase {
         XCTAssertEqual(checkout.state, .choosingMethod(Money(1_500), methods: [.pix], cardsOff: true))
         checkout.choose(.pix)
         let shown = try await until(checkout) { if case .pixQR = $0 { true } else { $0.isFinal } }
-        guard case let .pixQR(_, waiting, _) = shown else { return XCTFail("\(shown)") }
+        guard case let .pixQR(_, waiting, _, _) = shown else { return XCTFail("\(shown)") }
         XCTAssertFalse(shown.idle)
 
         // The app itself is stopped while the customer pays: this sale ends as any other, the next does not start.
@@ -308,10 +308,13 @@ final class SandboxIntegrationTests: XCTestCase {
         checkout.charge()
         checkout.pix()
         let qr = try await settled()
-        guard case let .pixQR(_, _, brCode) = qr else { return XCTFail("\(qr)") }
+        guard case let .pixQR(_, takenAway, brCode, _) = qr else { return XCTFail("\(qr)") }
         let decoded = try BrCode.decode(brCode)
         XCTAssertTrue(decoded.dynamic && decoded.url != nil && (decoded.amount == nil || decoded.amount == "23.90"))
         checkout.nextSale()
+        for _ in 0..<100 where !checkout.openSales.list.isEmpty { try await Task.sleep(for: .milliseconds(100)) }
+        let canceled = try await authed.intent(takenAway) // taken away, so canceled at the platform
+        XCTAssertEqual(canceled.status, "canceled")
 
         // Crypto paid from a sanctioned wallet: held for compliance, neither approved nor declined.
         let crypto = CheckoutController(api: { authed }, reader: { reader }, stan: Counter(), pixPoll: .milliseconds(200), journal: { journal },
@@ -321,7 +324,7 @@ final class SandboxIntegrationTests: XCTestCase {
         crypto.crypto()
         var charge: CryptoCharge?
         for _ in 0..<100 where charge == nil {
-            if case let .cryptoQR(_, c) = crypto.state { charge = c } else { try await Task.sleep(for: .milliseconds(100)) }
+            if case let .cryptoQR(_, c, _) = crypto.state { charge = c } else { try await Task.sleep(for: .milliseconds(100)) }
         }
         let held = try await authed.simulateCryptoPayment(try XCTUnwrap(charge).intentID, from: "TSanctionedTestAddressForSandbox12")
         XCTAssertEqual(held.status, "processing")

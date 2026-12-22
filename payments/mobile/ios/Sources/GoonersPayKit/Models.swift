@@ -138,9 +138,9 @@ struct CryptoConfirm: Codable, Sendable {
     var network: String
 }
 
+/// A refund of whatever was not refunded yet.
 struct RefundCreate: Codable, Sendable {
     var paymentIntentId: String
-    var amount: Int64
 }
 
 public struct Refund: Codable, Sendable, Equatable {
@@ -156,6 +156,14 @@ public struct PaymentIntent: Codable, Sendable, Equatable {
     public var merchantId: String
     public var nextAction: NextAction?
     public var receipt: ReceiptView?
+    public var latestAttempt: Attempt?
+}
+
+/// The card of a payment and, when it failed, why.
+public struct Attempt: Codable, Sendable, Equatable {
+    public var card: CardView?
+    public var declineCode: String?
+    public var customerMessage: String?
 }
 
 public struct Sred: Codable, Sendable, Equatable {

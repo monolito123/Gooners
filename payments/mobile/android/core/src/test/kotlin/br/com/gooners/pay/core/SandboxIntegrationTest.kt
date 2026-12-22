@@ -308,6 +308,8 @@ class SandboxIntegrationTest {
         val decoded = BrCode.decode((qr as CheckoutState.PixQr).brCode)
         assertTrue(decoded.dynamic && decoded.url != null && (decoded.amount == null || decoded.amount == "23.90"))
         controller.nextSale()
+        withTimeout(10_000) { controller.openSales.list.first { it.isEmpty() } } // taken away, so canceled at the platform
+        assertEquals("canceled", authed.intent(qr.intentId).status)
 
         // The journal: signed with the key unwrapped for login, uploaded in order, linked from the sale.
         journal.signPending(device)

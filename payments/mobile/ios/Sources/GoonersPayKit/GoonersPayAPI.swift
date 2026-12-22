@@ -30,6 +30,9 @@ public struct APIError: Error, Sendable, CustomStringConvertible {
 
     /// Operations turned card sales off in this version of the app or of its reader (AppVersion).
     public var cardsOff: Bool { status == 403 && problem?.code == "card_version_blocked" }
+
+    /// The platform is still working on this same request, sent before.
+    public var inProgress: Bool { status == 409 && problem?.code == "idempotency_in_progress" }
 }
 
 /// Refuses redirects (a session token must never follow a 3xx to another host) and, with
@@ -98,6 +101,7 @@ public final class GoonersPayAPI: Sendable {
     static let encoder: JSONEncoder = {
         let e = JSONEncoder()
         e.keyEncodingStrategy = .convertToSnakeCase
+        e.outputFormatting = .sortedKeys // the same request is the same bytes, which its Idempotency-Key covers
         return e
     }()
 
@@ -107,6 +111,11 @@ public final class GoonersPayAPI: Sendable {
         return d
     }()
 
+    static let idempotencyKey = "Idempotency-Key"
+
+    /// Refusals that say nothing of an earlier attempt: a session to renew, a version stopped, a wait.
+    private static let noAnswer: Set<Int> = [401, 403, 408, 429]
+
     /// Sends a request to the platform or, with `link`, to the terminal host.
     func send<T: Decodable>(_ method: String, _ path: String, body: Data?, headers: [String: String], via link: TerminalLink? = nil) async throws -> T {
         guard let url = URL(string: (link?.url ?? baseURL) + path) else { throw URLError(.badURL) }
@@ -114,7 +123,7 @@ public final class GoonersPayAPI: Sendable {
         req.httpMethod = method
         req.httpBody = body
         if body != nil { req.setValue("application/json", forHTTPHeaderField: "Content-Type") }
-        if method == "POST" { req.setValue(UUID().uuidString.lowercased(), forHTTPHeaderField: "Idempotency-Key") }
+        if method == "POST" { req.setValue(UUID().uuidString.lowercased(), forHTTPHeaderField: Self.idempotencyKey) } // unless headers has one
         for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
         if let version { req.setValue(await version.running(), forHTTPHeaderField: AppVersion.header) }
         let (data, response) = if let link { try await link.transport(req) } else { try await session.data(for: req) }
@@ -195,8 +204,11 @@ public final class GoonersPayAPI: Sendable {
             expiresAt = now() + session.expiresIn
         }
 
+        /// The session is good: a call now does not ask for the device key, nor for the face that unlocks it.
+        public var live: Bool { now() < expiresAt - 30 }
+
         private func current() async throws -> Session {
-            if now() < expiresAt - 30 { return session }
+            if live { return session }
             if let r = renewing { return try await r.value } // one login, however many calls wait for it
             let (api, deviceKey, dpop, deviceID, signer, onKey) = (api, deviceKey, dpop, session.deviceId, signer, onKey)
             let task = Task<Session, Error> {
@@ -243,8 +255,32 @@ public final class GoonersPayAPI: Sendable {
             return ["Authorization": "DPoP \(s.sessionToken)", "DPoP": proof]
         }
 
-        private func call<T: Decodable>(_ method: String, _ path: String, body: Data? = nil) async throws -> T {
-            try await withSession { s in try await api.send(method, path, body: body, headers: credentials(s, method, path)) }
+        private func call<T: Decodable>(_ method: String, _ path: String, body: Data? = nil, headers: [String: String] = [:]) async throws -> T {
+            try await withSession { s in
+                try await api.send(method, path, body: body, headers: headers.merging(credentials(s, method, path)) { _, auth in auth })
+            }
+        }
+
+        /// The key of each `once` that has no answer yet, by its path and body.
+        private var unanswered: [String: String] = [:]
+
+        /// A POST that moves money. While its answer is missing, asking again is the same request
+        /// to the platform, under the same Idempotency-Key: it is done once (docs/02 §1.4).
+        private func once<T: Decodable>(_ path: String, body: Data? = nil) async throws -> T {
+            let request = path + "\n" + String(decoding: body ?? Data(), as: UTF8.self)
+            let key = unanswered[request] ?? UUID().uuidString.lowercased()
+            unanswered[request] = key
+            var answered = false
+            defer { if answered, unanswered[request] == key { unanswered[request] = nil } }
+            do {
+                let out: T = try await call("POST", path, body: body, headers: [GoonersPayAPI.idempotencyKey: key])
+                answered = true
+                return out
+            } catch let e as APIError {
+                // A refusal is an answer, unless it is about the phone or the moment and not the request.
+                answered = (400..<500).contains(e.status) && !GoonersPayAPI.noAnswer.contains(e.status) && !e.inProgress
+                throw e
+            }
         }
 
         private func encode<B: Encodable>(_ b: B) throws -> Data { try GoonersPayAPI.encoder.encode(b) }
@@ -258,18 +294,18 @@ public final class GoonersPayAPI: Sendable {
         public func intent(_ id: String) async throws -> PaymentIntent { try await call("GET", "/v1/payment-intents/\(id)") }
 
         public func confirmPix(_ id: String) async throws -> PaymentIntent {
-            try await call("POST", "/v1/payment-intents/\(id)/confirm", body: Data(#"{"payment_method_type":"pix"}"#.utf8))
+            try await once("/v1/payment-intents/\(id)/confirm", body: Data(#"{"payment_method_type":"pix"}"#.utf8))
         }
 
-        public func cancel(_ id: String) async throws -> PaymentIntent { try await call("POST", "/v1/payment-intents/\(id)/cancel") }
+        public func cancel(_ id: String) async throws -> PaymentIntent { try await once("/v1/payment-intents/\(id)/cancel") }
 
         public func confirmCrypto(_ id: String, asset: String, network: String) async throws -> PaymentIntent {
-            try await call("POST", "/v1/payment-intents/\(id)/confirm", body: encode(CryptoConfirm(asset: asset, network: network)))
+            try await once("/v1/payment-intents/\(id)/confirm", body: encode(CryptoConfirm(asset: asset, network: network)))
         }
 
-        /// Gives a captured Pix or crypto sale back to the payer ("Cancelar venda").
-        public func refund(_ intentID: String, amount: Int64) async throws -> Refund {
-            try await call("POST", "/v1/refunds", body: encode(RefundCreate(paymentIntentId: intentID, amount: amount)))
+        /// Gives a captured sale back to the payer, all that is left of it ("Cancelar venda").
+        public func refund(_ intentID: String) async throws -> Refund {
+            try await once("/v1/refunds", body: encode(RefundCreate(paymentIntentId: intentID)))
         }
 
         /// The sandbox only: the customer's transfer arrives.
@@ -290,7 +326,7 @@ public final class GoonersPayAPI: Sendable {
             try await call("POST", "/v1/conversions", body: encode(req))
         }
 
-        public func executeConversion(_ id: String) async throws -> Conversion { try await call("POST", "/v1/conversions/\(id)/execute") }
+        public func executeConversion(_ id: String) async throws -> Conversion { try await once("/v1/conversions/\(id)/execute") }
 
         public func authorize(_ req: TerminalAuthorization) async throws -> TerminalResult {
             let (api, signer, path, body) = (api, signer, "/v1/terminal/authorizations", try encode(req))
@@ -335,7 +371,7 @@ public final class GoonersPayAPI: Sendable {
         }
 
         public func payout(quoteID: String) async throws -> Payout {
-            try await call("POST", "/v1/payouts", body: encode(PayoutRequest(quoteId: quoteID)))
+            try await once("/v1/payouts", body: encode(PayoutRequest(quoteId: quoteID)))
         }
 
         public func uploadJournal(_ entries: [NostrEvent]) async throws -> JournalStatus {

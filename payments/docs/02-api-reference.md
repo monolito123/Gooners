@@ -487,7 +487,18 @@ Sent by the MPoC SDK inside the merchant app to `terminal.goonerspay.example` ov
 
 `status` is `approved`, `declined` (with `decline_code`), `pin_required` (re-present with PIN on glass), or `timeout` (the platform has already queued a reversal; the app asks for another tap).
 
-**A terminal that leaves before the answer.** When the terminal's connection closes before the platform answers, nobody at the counter saw an approval. The platform then gives the payment up: an approval is reversed at the network, and the payment fails with `decline_code: "connection_lost"`. What a stopped server left halfway ends the same way within three minutes, with `processing_error`. A sale that was already captured stands. So after a lost answer, read the payment intent: `captured` is a sale, `failed` took nothing from the customer, and `processing` is not decided yet. Whatever proxies the platform must close or reset its own request at once when the client disconnects; otherwise a sale nobody saw stands until someone cancels it.
+**A terminal that leaves before the answer.** When the terminal's connection closes before the platform answers, nobody at the counter saw an approval. The platform then gives the payment up: an approval is reversed at the network, and the payment fails with `decline_code: "connection_lost"`. What a stopped server left halfway ends the same way within three minutes, with `processing_error`. A sale that was already captured stands.
+
+So after a lost answer, or an error, read the payment intent before anybody taps again:
+
+| `status` | What became of the tap |
+|---|---|
+| `captured` | A sale. The receipt is in the payment |
+| `failed` | Nothing was taken from the customer. `latest_attempt` has the `decline_code` and the same `customer_message` the lost answer had |
+| `processing` | Not decided yet: read it again |
+| `requires_payment_method` | The tap never arrived. Cancel the payment, so that a request still on its way cannot charge anybody |
+
+Both apps do this ([05 §2.3](05-mobile.md#23-checkout-state-machine)). Whatever proxies the platform must close or reset its own request at once when the client disconnects; otherwise a sale nobody saw stands until someone cancels it.
 
 **Card data formats.** `sred.format` says how the reader encrypted the card:
 

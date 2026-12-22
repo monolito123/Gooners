@@ -533,7 +533,7 @@ func TestTerminalThatHungUp(t *testing.T) {
 		}
 		for range 100 {
 			if p := st.intent(str(pi["id"])); p["status"] == "failed" {
-				if a := p["latest_attempt"].(map[string]any); a["decline_code"] != "connection_lost" {
+				if a := p["latest_attempt"].(map[string]any); a["decline_code"] != "connection_lost" || !strings.Contains(str(a["customer_message"]), "nada foi cobrado") {
 					t.Fatalf("the payment nobody heard about: %v", p)
 				}
 				return str(pi["id"])

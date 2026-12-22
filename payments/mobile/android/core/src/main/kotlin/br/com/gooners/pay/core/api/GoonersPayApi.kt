@@ -22,6 +22,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /** An error answer from the platform (RFC 9457 Problem Details). */
@@ -35,6 +36,9 @@ class ApiException(val status: Int, val problem: Problem?) :
 
     /** Operations turned card sales off in this version of the app or of its reader ([AppVersion]). */
     val cardsOff: Boolean get() = status == 403 && problem?.code == "card_version_blocked"
+
+    /** The platform is still working on this same request, sent before. */
+    val inProgress: Boolean get() = status == 409 && problem?.code == "idempotency_in_progress"
 }
 
 /** Seconds since the epoch; replaced in tests. */
@@ -93,7 +97,7 @@ class GoonersPayApi(
         val rb = Request.Builder().url(base + path).method(method, payload)
         headers.forEach { (k, v) -> rb.header(k, v) }
         version?.let { rb.header(AppVersion.HEADER, it.header) }
-        if (method == "POST") rb.header("Idempotency-Key", UUID.randomUUID().toString())
+        if (method == "POST" && IDEMPOTENCY_KEY !in headers) rb.header(IDEMPOTENCY_KEY, UUID.randomUUID().toString())
         client.newCall(rb.build()).execute().use { resp ->
             val text = resp.body.string()
             if (!resp.isSuccessful) {
@@ -147,10 +151,13 @@ class GoonersPayApi(
         private val mutex = Mutex()
         @Volatile var session: Session = initial
             private set
-        private var expiresAt = clock.now() + initial.expiresIn
+        @Volatile private var expiresAt = clock.now() + initial.expiresIn
+
+        /** The session is good: a call now does not ask for the device key, nor for the finger that unlocks it. */
+        val live: Boolean get() = clock.now() < expiresAt - 30
 
         private suspend fun current(): Session = mutex.withLock {
-            if (clock.now() >= expiresAt - 30) {
+            if (!live) {
                 val key = deviceKey()
                 try {
                     session = login(key, dpop, session.deviceId)
@@ -179,6 +186,25 @@ class GoonersPayApi(
             }
         }
 
+        /** The key of each [once] that has no answer yet, by its path and body. */
+        private val unanswered = ConcurrentHashMap<String, String>()
+
+        /**
+         * A POST that moves money. While its answer is missing, asking again is the same request
+         * to the platform, under the same Idempotency-Key: it is done once (docs/02 §1.4).
+         */
+        private suspend fun <T> once(path: String, body: String?, out: KSerializer<T>): T {
+            val request = path + "\n" + body.orEmpty()
+            val key = unanswered.computeIfAbsent(request) { UUID.randomUUID().toString() }
+            return try {
+                call("POST", path, body, out, mapOf(IDEMPOTENCY_KEY to key))
+            } catch (e: ApiException) {
+                // A refusal is an answer, unless it is about the phone or the moment and not the request.
+                if (e.status in 400..499 && e.status !in NO_ANSWER && !e.inProgress) unanswered.remove(request, key)
+                throw e
+            }.also { unanswered.remove(request, key) }
+        }
+
         suspend fun merchant(): Merchant = call("GET", "/v1/merchants/${session.merchantId}", null, Merchant.serializer())
 
         suspend fun createIntent(req: IntentCreate): PaymentIntent =
@@ -186,16 +212,16 @@ class GoonersPayApi(
 
         suspend fun intent(id: String): PaymentIntent = call("GET", "/v1/payment-intents/$id", null, PaymentIntent.serializer())
 
-        suspend fun confirmPix(id: String): PaymentIntent = call("POST", "/v1/payment-intents/$id/confirm", """{"payment_method_type":"pix"}""", PaymentIntent.serializer())
+        suspend fun confirmPix(id: String): PaymentIntent = once("/v1/payment-intents/$id/confirm", """{"payment_method_type":"pix"}""", PaymentIntent.serializer())
 
-        suspend fun cancel(id: String): PaymentIntent = call("POST", "/v1/payment-intents/$id/cancel", null, PaymentIntent.serializer())
+        suspend fun cancel(id: String): PaymentIntent = once("/v1/payment-intents/$id/cancel", null, PaymentIntent.serializer())
 
         suspend fun confirmCrypto(id: String, asset: String, network: String): PaymentIntent =
-            call("POST", "/v1/payment-intents/$id/confirm", json.encodeToString(CryptoConfirm.serializer(), CryptoConfirm(asset, network)), PaymentIntent.serializer())
+            once("/v1/payment-intents/$id/confirm", json.encodeToString(CryptoConfirm.serializer(), CryptoConfirm(asset, network)), PaymentIntent.serializer())
 
-        /** Gives a captured Pix or crypto sale back to the payer ("Cancelar venda"). */
-        suspend fun refund(intentId: String, amount: Long): Refund =
-            call("POST", "/v1/refunds", json.encodeToString(RefundCreate.serializer(), RefundCreate(intentId, amount)), Refund.serializer())
+        /** Gives a captured sale back to the payer, all that is left of it ("Cancelar venda"). */
+        suspend fun refund(intentId: String): Refund =
+            once("/v1/refunds", json.encodeToString(RefundCreate.serializer(), RefundCreate(intentId)), Refund.serializer())
 
         /** The sandbox only: the customer's transfer arrives. */
         suspend fun simulateCryptoPayment(id: String): PaymentIntent = call("POST", "/v1/sandbox/crypto/payments/$id", null, PaymentIntent.serializer())
@@ -209,7 +235,7 @@ class GoonersPayApi(
         suspend fun quoteConversion(req: ConversionRequest): Conversion =
             call("POST", "/v1/conversions", json.encodeToString(ConversionRequest.serializer(), req), Conversion.serializer())
 
-        suspend fun executeConversion(id: String): Conversion = call("POST", "/v1/conversions/$id/execute", null, Conversion.serializer())
+        suspend fun executeConversion(id: String): Conversion = once("/v1/conversions/$id/execute", null, Conversion.serializer())
 
         /**
          * A card sale. With Play Integrity, the token is requested over this exact body and
@@ -250,7 +276,7 @@ class GoonersPayApi(
         suspend fun quote(amount: Long, destination: PixDestination): Quote =
             call("POST", "/v1/payouts/quotes", json.encodeToString(QuoteRequest.serializer(), QuoteRequest(session.accountId, amount, destination = destination)), Quote.serializer())
 
-        suspend fun payout(quoteId: String): Payout = call("POST", "/v1/payouts", json.encodeToString(PayoutRequest.serializer(), PayoutRequest(quoteId)), Payout.serializer())
+        suspend fun payout(quoteId: String): Payout = once("/v1/payouts", json.encodeToString(PayoutRequest.serializer(), PayoutRequest(quoteId)), Payout.serializer())
 
         suspend fun uploadJournal(entries: List<Event>): JournalStatus =
             call("POST", "/v1/terminal/journal", json.encodeToString(JournalUpload.serializer(), JournalUpload(entries)), JournalStatus.serializer())
@@ -288,6 +314,11 @@ class GoonersPayApi(
     }
 
     companion object {
+        private const val IDEMPOTENCY_KEY = "Idempotency-Key"
+
+        /** Refusals that say nothing of an earlier attempt: a session to renew, a version stopped, a wait. */
+        private val NO_ANSWER = setOf(401, 403, 408, 429)
+
         /**
          * The app's HTTP client. [pins] are "sha256/<base64 SPKI hash>" values for [host]: the
          * platform's current key and a backup, so a user-installed or mis-issued certificate

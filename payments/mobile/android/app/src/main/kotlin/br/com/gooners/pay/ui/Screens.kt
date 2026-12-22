@@ -118,6 +118,7 @@ import br.com.gooners.pay.Tab as AppTab
 import br.com.gooners.pay.core.Money
 import br.com.gooners.pay.core.auth.DeviceList
 import br.com.gooners.pay.core.checkout.CheckoutState
+import br.com.gooners.pay.core.checkout.OpenSale
 import br.com.gooners.pay.core.nostr.Bech32
 import br.com.gooners.pay.core.sandbox.EmvApplication
 import br.com.gooners.pay.core.sandbox.SandboxCardReader
@@ -376,6 +377,8 @@ private fun ChargeTab(vm: MainViewModel) {
     FillColumn {
         when (val s = state) {
             is CheckoutState.Entering -> {
+                val open by co.openSales.list.collectAsStateWithLifecycle()
+                open.filter { it.showsOnKeypad }.forEach { OpenSaleCard(it, co) }
                 Amount(s.amount)
                 if (s.amount.isZero) QuickAmounts(co::set)
                 Spacer(Modifier.weight(1f))
@@ -404,6 +407,11 @@ private fun ChargeTab(vm: MainViewModel) {
                 }
                 TextButton(co::back, Modifier.fillMaxWidth(), border = controlBorder) { Text("Voltar") }
             }
+            is CheckoutState.Preparing -> {
+                Waiting(s.amount, "Preparando a venda…", null)
+                Spacer(Modifier.weight(1f))
+                TextButton(co::back, Modifier.fillMaxWidth(), border = controlBorder) { Text("Cancelar") }
+            }
             is CheckoutState.WaitingForCard -> {
                 Amount(s.amount)
                 Spacer(Modifier.height(24.dp))
@@ -419,12 +427,19 @@ private fun ChargeTab(vm: MainViewModel) {
                 LaunchedEffect(Unit) { vm.feedback.cardDetected(view) }
                 Waiting(s.amount, "Autorizando…", "Não remova o cartão ainda.")
             }
+            is CheckoutState.Checking -> {
+                Waiting(s.amount, "Conferindo a venda…", if (s.unanswered) Wording.UNANSWERED else Wording.CHECKING)
+                Spacer(Modifier.weight(1f))
+                if (s.unanswered) {
+                    PrimaryButton("Conferir agora", onClick = co.openSales::checkNow)
+                    TextButton(co::nextSale, Modifier.fillMaxWidth(), border = controlBorder) { Text("Nova venda") }
+                }
+            }
             is CheckoutState.PixQr -> {
                 Amount(s.amount)
                 Hint("Peça ao cliente para ler o QR com o app do banco.")
                 QrCode(s.brCode, "QR Code Pix de ${s.amount.spoken()}")
-                Text("Aguardando o pagamento. A tela muda sozinha quando cair.", textAlign = TextAlign.Center,
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                Awaiting("Aguardando o pagamento. A tela muda sozinha quando cair.", s.offline, co)
                 Spacer(Modifier.weight(1f))
                 TextButton(co::back, Modifier.fillMaxWidth(), border = controlBorder) { Text("Cancelar") }
             }
@@ -436,8 +451,7 @@ private fun ChargeTab(vm: MainViewModel) {
                 QrCode(s.uri, "QR Code da cobrança em ${s.asset}")
                 s.memo?.let { Text("Memo: $it", fontFamily = FontFamily.Monospace) }
                 Countdown(s.expiresAt)
-                Text("Aguardando a transferência. Você recebe em reais.", textAlign = TextAlign.Center,
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                Awaiting("Aguardando a transferência. Você recebe em reais.", s.offline, co)
                 Spacer(Modifier.weight(1f))
                 if (BuildConfig.DEBUG) SecondaryButton("Simular pagamento (sandbox)") { vm.simulateCrypto(s.intentId) }
                 TextButton(co::back, Modifier.fillMaxWidth(), border = controlBorder) { Text("Cancelar") }
@@ -466,6 +480,26 @@ private fun ChargeTab(vm: MainViewModel) {
             }
         }
     }
+}
+
+/** A sale that went on without the cashier: nobody knows yet how it ended, or it ended while they were selling (docs/05 §2.3). */
+@Composable
+private fun OpenSaleCard(s: OpenSale, co: CheckoutController) = SectionCard {
+    Text(s.title(Brasilia), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+    Text(s.words, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+    when {
+        s.end is CheckoutState.Approved -> SecondaryButton("Ver venda") { co.see(s) }
+        s.end != null -> TextButton({ co.see(s) }, Modifier.fillMaxWidth(), border = controlBorder) { Text("OK") }
+        s.isCard -> TextButton(co.openSales::checkNow, Modifier.fillMaxWidth(), border = controlBorder) { Text("Conferir agora") }
+        else -> TextButton({ co.openSales.giveUp(s.intentId) }, Modifier.fillMaxWidth(), border = controlBorder) { Text("Cancelar cobrança") }
+    }
+}
+
+/** Under a QR code: waiting for the customer or, without a connection, what that means. */
+@Composable
+private fun Awaiting(text: String, offline: Boolean, co: CheckoutController) {
+    Text(if (offline) Wording.QR_OFFLINE else text, textAlign = TextAlign.Center, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+    if (offline) SecondaryButton("Conferir agora", onClick = co.openSales::checkNow)
 }
 
 /** Cobrar: a tap opens the method sheet; a long press repeats the last method, one tap in all. */

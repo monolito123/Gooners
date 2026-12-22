@@ -48,6 +48,25 @@ var responseCodes = map[string]Decline{
 	"R1": {"stop_recurring", "1", RetryNever, false, genericMessage},
 }
 
+// messages are the customer's words by decline code, for the codes that say more than no.
+var messages = func() map[string]string {
+	m := map[string]string{}
+	for _, d := range responseCodes {
+		if d.CustomerMessage != genericMessage {
+			m[d.Code] = d.CustomerMessage
+		}
+	}
+	return m
+}()
+
+// CustomerMessage is what a decline_code of the public API tells the customer.
+func CustomerMessage(code string) string {
+	if m, ok := messages[code]; ok {
+		return m
+	}
+	return genericMessage
+}
+
 // Classify maps an ISO 8583 response code to a decline. ok is true for an approval.
 func Classify(rc string) (d Decline, ok bool) {
 	if rc == "00" || rc == "10" || rc == "11" {

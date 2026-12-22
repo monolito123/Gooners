@@ -71,6 +71,46 @@ object Wording {
     const val CARDS_OFF = "O cartão está desligado nesta versão do app, por segurança. Receba por Pix e atualize o app para voltar a aceitar cartão."
     const val CARDS_OFF_SALE = "O cartão foi desligado nesta versão do app, por segurança. Nenhum valor foi cobrado. Receba por Pix e atualize o app."
 
+    /** A sale whose answer never came (docs/05 §2.3): first a check, then the truth that nobody knows yet. */
+    const val CHECKING = "A resposta não chegou. O app está conferindo se a venda passou."
+    const val UNANSWERED = "Ainda não se sabe se esta venda passou. Não cobre de novo sem conferir. O app continua tentando e avisa no teclado."
+    const val NOT_SENT = "A venda não chegou à goonersPAY. Nenhum valor foi cobrado. Tente de novo."
+
+    /** Under a QR code while there is no connection. */
+    const val QR_OFFLINE = "Sem resposta da goonersPAY. O cliente pode pagar mesmo assim; a tela muda quando a conexão voltar."
+
+    /** What the keypad says of a sale that went on without the cashier; result is its own message, when it has one. */
+    fun openSale(card: Boolean, givenUp: Boolean, approved: Boolean, result: String?): String = when {
+        approved && givenUp -> "O cliente pagou depois de você cancelar. Veja a venda para ficar com ela ou devolver o valor."
+        approved -> "A venda foi aprovada."
+        result != null -> result
+        card -> "Ainda sem resposta. O app continua conferindo se a venda passou."
+        else -> "O QR Code continua valendo. O app avisa aqui se o cliente pagar."
+    }
+
+    /** Why the platform took no card for a sale. */
+    fun saleRefused(code: String?, detail: String?): String = when {
+        code == "merchant_not_active" -> "A loja não pode vender agora. Nenhum valor foi cobrado. Fale com o suporte."
+        "frozen for a risk review" in detail.orEmpty() -> "Este terminal está parado para uma análise de segurança. Nenhum valor foi cobrado. Receba por Pix e fale com o suporte."
+        code == "integrity_refused" || code == "assertion_invalid" -> "Este aparelho não passou na verificação de segurança. Nenhum valor foi cobrado. Receba por Pix e atualize o app pela loja oficial."
+        else -> "A goonersPAY não autorizou agora. Nenhum valor foi cobrado. Tente de novo ou use Pix."
+    }
+
+    /** "Cancelar venda" (docs/06 §5): what became of it. */
+    const val CANCELLED = "Venda cancelada. O cliente não será cobrado."
+    const val RETURNED_PIX = "Venda cancelada. O valor volta ao cliente por Pix."
+    const val RETURNED_CARD = "A venda já era de outro dia, então foi estornada. O valor volta ao cartão do cliente."
+
+    /** Why "Cancelar venda" did not work. status is 0 when no answer came. */
+    fun notCancelled(status: Int, code: String?): String = when {
+        status == 0 || status >= 500 || status == 429 || code == "idempotency_in_progress" ->
+            "Sem resposta da goonersPAY. Ainda não se sabe se a venda foi cancelada. Tente de novo: ela não é desfeita duas vezes."
+        code == "app_update_required" -> "Esta versão do app foi desligada por segurança. A venda continua valendo. Atualize o app para cancelar."
+        code == "insufficient_funds" -> "O saldo da loja não cobre a devolução. A venda continua valendo. Tente de novo quando entrar dinheiro."
+        code == "refund_failed" -> "O banco recusou a devolução. A venda continua valendo. Tente de novo mais tarde ou fale com o suporte."
+        else -> "Esta venda não pode ser cancelada pelo app. Ela continua valendo. Fale com o suporte."
+    }
+
     /** Money waits after the merchant's root key changed, or while it is replaced (docs/03 §4.4). */
     private fun frozen(detail: String, zone: ZoneId): String {
         val until = Regex("until (\\S+Z)").find(detail)?.let { runCatching { Instant.parse(it.groupValues[1]) }.getOrNull() }
@@ -85,16 +125,18 @@ object Wording {
         return when {
             "payouts are frozen" in d -> frozen(d, zone)
             status == 409 && "root key" in d -> "A chave da loja está sendo trocada. Até lá, só entram aparelhos com o código que o suporte entrega ao dono."
-            status == 0 -> "Sem conexão com a goonersPAY. Nada foi enviado. Confira a internet e tente de novo."
+            status == 0 -> "Sem resposta da goonersPAY. Confira a internet e tente de novo: o mesmo pedido não é feito duas vezes."
             status == 401 -> "A sessão deste aparelho terminou. Nada mudou. Abra o app de novo."
             status == 403 -> "Este aparelho não pode fazer isso. Peça ao dono da loja."
             status == 410 -> "A cotação expirou. O preço anterior não vale mais: peça outra."
             "within the merchant's limit" in d -> "O valor passa do que pode ser antecipado agora. Nada foi cobrado. Use um valor menor ou espere a data das vendas."
             "insufficient funds" in d || "holds less than" in d -> "Saldo insuficiente. Nada foi cobrado. Use um valor menor."
+            "already used" in d -> "Este pedido já foi feito. Confira o extrato em Dinheiro antes de repetir."
+            "still in progress" in d -> "Este pedido ainda está em andamento. Espere um instante e confira."
             status == 422 -> "Algo no pedido não confere: $d"
             status == 409 -> "Não foi possível agora: $d"
-            status == 503 -> "Um parceiro não respondeu. Nenhum dinheiro saiu. Tente de novo em instantes."
-            else -> "A goonersPAY não concluiu o pedido. Nada foi cobrado. Tente de novo. (HTTP $status)"
+            status == 503 -> "Um parceiro não respondeu. Tente de novo em instantes: o mesmo pedido não é feito duas vezes."
+            else -> "A goonersPAY não concluiu o pedido. Tente de novo: o mesmo pedido não é feito duas vezes. (HTTP $status)"
         }
     }
 }

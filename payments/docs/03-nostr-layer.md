@@ -389,6 +389,8 @@ Every terminal keeps an append-only journal of security-relevant events (session
 
 The example in [`nostr/examples/7714-terminal-journal.json`](../nostr/examples/7714-terminal-journal.json) is entry 412, the `auth_result` for the receipt in §3.3. The receipt's `e` tag points to it.
 
+An `auth_result` says `approved`, `declined`, `timeout`, `canceled` (nobody was charged: the card never reached the platform, or a QR code was taken away) or `under_review` (a crypto payment held for a check). When the answer to a sale was lost, the entry is written once the platform has said what became of it, so the journal records no guess.
+
 What this gives:
 
 - **Tamper evidence**: removing or changing an entry breaks the chain at the next one. Two different entries with the same `seq` are a signed proof of a fork (a cloned app, or a manipulated device).

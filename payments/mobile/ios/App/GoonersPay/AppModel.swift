@@ -137,7 +137,8 @@ final class AppModel {
             risk: RiskMonitor(posture: IOSPosture()),
             memory: StoredMethods(settings),
             cryptoOffer: { settings.acceptsCrypto ? CryptoChoice() : nil },
-            version: version
+            version: version,
+            sales: StoredSales()
         )
     }
 
@@ -304,6 +305,7 @@ final class AppModel {
         settings.deviceID = session.deviceId
         settings.merchantID = session.merchantId
         try learnRoot(session.rootNpub)
+        checkout.openSales.nudge() // what became of the sales that had no answer when the app closed
         syncJournal()
     }
 
@@ -669,6 +671,7 @@ final class AppModel {
         box.journal.journal = nil
         journalStore.delete()
         checkout.nextSale()
+        checkout.openSales.clear()
         vault.wipe()
         settings.clear()
         devices = []

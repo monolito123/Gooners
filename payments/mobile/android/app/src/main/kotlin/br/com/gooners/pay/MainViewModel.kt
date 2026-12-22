@@ -131,6 +131,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         memory = settings.methods,
         cryptoOffer = { if (settings.acceptsCrypto) CryptoChoice() else null },
         version = c.version,
+        sales = settings.sales,
     )
 
     /** Operations stopped this version of the app: the update screen, once no sale is under way (docs/05 §2.4). */
@@ -251,6 +252,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         settings.deviceId = session.deviceId
         settings.merchantId = session.merchantId
         learnRoot(session.rootNpub)
+        checkout.openSales.nudge() // what became of the sales that had no answer when the app closed
         syncJournal()
     }
 
@@ -574,6 +576,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         journal = null
         c.journalStore.delete()
         c.vault.wipe()
+        checkout.nextSale()
+        checkout.openSales.clear()
         settings.clear()
         _devices.value = emptyList()
         _money.value = MoneyState()

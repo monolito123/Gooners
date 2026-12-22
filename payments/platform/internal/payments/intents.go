@@ -130,6 +130,9 @@ func scanIntent(row pgx.Row) (*Intent, error) {
 		}
 		if decline != "" {
 			att["decline_code"] = decline
+			if in.Status == StatusFailed {
+				att["customer_message"] = failureMessage(decline)
+			}
 		}
 		in.LatestAttempt = att
 	}
@@ -379,8 +382,7 @@ func (s *Service) AuthorizeTerminal(ctx context.Context, tenantID string, ta Ter
 	cardView := map[string]any{"brand": brand, "last4": stored.Last4, "funding": funding}
 	if act := ra.act(); act.Declines() || (act.StepsUp() && card.PINBlockHex == "") {
 		card = carddata.Card{}
-		out := &TerminalResult{PaymentIntentID: pi.ID, Status: "declined", DeclineCode: "risk_declined", Card: cardView,
-			CustomerMessage: "Venda não autorizada. Use outro meio de pagamento."}
+		out := &TerminalResult{PaymentIntentID: pi.ID, Status: "declined", DeclineCode: declineRisk, Card: cardView, CustomerMessage: failureMessage(declineRisk)}
 		if !act.Declines() {
 			out.Status, out.DeclineCode, out.CustomerMessage = "pin_required", "authentication_required", "Por segurança, este cartão precisa da senha."
 		}
@@ -400,8 +402,7 @@ func (s *Service) AuthorizeTerminal(ctx context.Context, tenantID string, ta Ter
 	}
 
 	gone := func() bool { return ta.Gone != nil && ta.Gone() }
-	lost := &TerminalResult{PaymentIntentID: pi.ID, Status: "declined", DeclineCode: declineConnectionLost, Card: cardView,
-		CustomerMessage: "A conexão caiu e nada foi cobrado. Tente de novo."}
+	lost := &TerminalResult{PaymentIntentID: pi.ID, Status: "declined", DeclineCode: declineConnectionLost, Card: cardView, CustomerMessage: failureMessage(declineConnectionLost)}
 	if gone() {
 		card = carddata.Card{}
 		fail(declineConnectionLost)
@@ -475,7 +476,7 @@ func (s *Service) AuthorizeTerminal(ctx context.Context, tenantID string, ta Ter
 	if errors.Is(err, errGivenUp) {
 		s.riskOutcome(ctx, ra, "risk_processing_error")
 		mAuthorizations.Inc("given_up")
-		out.Status, out.DeclineCode, out.CustomerMessage, out.IssuerResponse = "declined", declineProcessing, "Não foi possível concluir a venda e nada foi cobrado. Tente de novo.", nil
+		out.Status, out.DeclineCode, out.CustomerMessage, out.IssuerResponse = "declined", declineProcessing, failureMessage(declineProcessing), nil
 		return out, nil
 	}
 	if err != nil {

@@ -51,7 +51,10 @@ class MoneyTest {
         assertTrue(w.saleNote(1200, true)!!.contains("sem tarifa de antecipação"))
         assertTrue(w.calm(422, "insufficient funds: available 0 plus the 5000 that can be advanced within the merchant's limit is less than 9000").contains("antecipado agora"))
         assertTrue(w.calm(422, "insufficient funds: the wallet holds less than 10").startsWith("Saldo insuficiente."))
-        assertTrue(w.calm(0, null).contains("Nada foi enviado"))
+        assertEquals("Sem resposta da goonersPAY. Confira a internet e tente de novo: o mesmo pedido não é feito duas vezes.", w.calm(0, null))
+        assertTrue(w.calm(503, "x").contains("não é feito duas vezes"))
+        assertTrue(w.calm(409, "conflict: quote not found or already used").startsWith("Este pedido já foi feito."))
+        assertTrue(w.calm(409, "A request with this key is still in progress").startsWith("Este pedido ainda está em andamento."))
         assertEquals("Os saques voltam em 23/12 às 09:15. A chave da loja foi trocada, e o dinheiro espera um dia por segurança. As vendas continuam.",
             w.calm(409, "payouts are frozen until 2026-12-23T12:15:00Z: the merchant's root key changed", ZoneId.of("America/Sao_Paulo")))
         assertTrue(w.calm(409, "payouts are frozen while the merchant's root key is replaced").startsWith("Os saques estão parados"))

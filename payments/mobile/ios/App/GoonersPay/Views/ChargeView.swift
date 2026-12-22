@@ -25,6 +25,7 @@ struct ChargeView: View {
     private func content(_ co: CheckoutController) -> some View {
         switch co.state {
         case let .entering(amount, last):
+            ForEach(co.openSales.list.filter(\.showsOnKeypad)) { OpenSaleCard(sale: $0, checkout: co) }
             AmountText(amount: amount)
             if amount.isZero { QuickAmounts { co.set($0) } }
             Spacer()
@@ -32,6 +33,9 @@ struct ChargeView: View {
             ChargeButton(enabled: !amount.isZero, repeating: last, charge: co.charge, repeatLast: co.repeatLast)
         case let .choosingMethod(amount, methods, cardsOff):
             MethodSheet(amount: amount, methods: methods, cardsOff: cardsOff, sandboxReader: model.sandboxReader, choose: { co.choose($0, installments: $1) }, back: co.back)
+        case let .preparing(amount):
+            Waiting(amount: amount, title: "Preparando a venda…", detail: nil)
+            Button("Cancelar") { co.back() }.quietAction()
         case let .waitingForCard(amount, readerName, pin):
             AmountText(amount: amount)
             Spacer().frame(height: 24)
@@ -47,14 +51,20 @@ struct ChargeView: View {
         case let .authorizing(amount):
             Waiting(amount: amount, title: "Autorizando…", detail: "Não remova o cartão ainda.")
             CardDetected() // a light tick when the card is read (docs/06 §7)
-        case let .pixQR(amount, _, brCode):
+        case let .checking(amount, unanswered):
+            Waiting(amount: amount, title: "Conferindo a venda…", detail: unanswered ? Wording.unanswered : Wording.checking)
+            if unanswered {
+                Button("Conferir agora") { co.openSales.checkNow() }.buttonStyle(.primary)
+                Button("Nova venda") { co.nextSale() }.quietAction()
+            }
+        case let .pixQR(amount, _, brCode, offline):
             AmountText(amount: amount)
             Text("Peça ao cliente para ler o QR com o app do banco.").foregroundStyle(Theme.textSecondary)
             QRCodeView(text: brCode, label: "QR Code Pix de \(amount.spoken())")
-            ProgressView("Aguardando o pagamento. A tela muda sozinha quando cair.")
+            Awaiting(text: "Aguardando o pagamento. A tela muda sozinha quando cair.", offline: offline, checkNow: co.openSales.checkNow)
             Spacer()
             Button("Cancelar") { co.back() }.quietAction()
-        case let .cryptoQR(amount, c):
+        case let .cryptoQR(amount, c, offline):
             AmountText(amount: amount)
             Text("Peça ao cliente para ler com a carteira dele e enviar exatamente:").foregroundStyle(Theme.textSecondary).multilineTextAlignment(.center)
             Text("\(c.units.replacingOccurrences(of: ".", with: ",")) \(c.asset)").font(.title2.bold()).monospaced()
@@ -63,7 +73,7 @@ struct ChargeView: View {
             QRCodeView(text: c.uri, label: "QR Code da cobrança em \(c.asset)")
             if let memo = c.memo { Text("Memo: \(memo)").monospaced() }
             Countdown(expiresAt: c.expiresAt)
-            ProgressView("Aguardando a transferência. Você recebe em reais.")
+            Awaiting(text: "Aguardando a transferência. Você recebe em reais.", offline: offline, checkNow: co.openSales.checkNow)
             Spacer()
             if model.isSandbox { Button("Simular pagamento (sandbox)") { model.simulateCrypto(c.intentID) }.buttonStyle(.secondary) }
             Button("Cancelar") { co.back() }.quietAction()
@@ -97,7 +107,48 @@ struct ChargeView: View {
         case let .declined(_, message): AccessibilityNotification.Announcement("Não aprovado. \(message)").post()
         case let .cancelled(_, _, message, _): AccessibilityNotification.Announcement(message).post()
         case let .reviewing(_, message): AccessibilityNotification.Announcement("Pagamento em verificação. \(message)").post()
+        case let .checking(_, unanswered): AccessibilityNotification.Announcement(unanswered ? Wording.unanswered : Wording.checking).post()
+        case .pixQR(_, _, _, offline: true), .cryptoQR(_, _, offline: true): AccessibilityNotification.Announcement(Wording.qrOffline).post()
         default: break
+        }
+    }
+}
+
+/// A sale that went on without the cashier: nobody knows yet how it ended, or it ended while
+/// they were selling (docs/05 §3.3).
+private struct OpenSaleCard: View {
+    let sale: OpenSale
+    let checkout: CheckoutController
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.sm) {
+            Text(sale.title()).font(.subheadline.weight(.semibold))
+            Text(sale.words)
+            switch sale.end {
+            case .approved?: Button("Ver venda") { checkout.see(sale) }.buttonStyle(.secondary)
+            case .some: Button("OK") { checkout.see(sale) }.quietAction()
+            case nil where sale.isCard: Button("Conferir agora") { checkout.openSales.checkNow() }.quietAction()
+            case nil: Button("Cancelar cobrança") { checkout.openSales.giveUp(sale.intentID) }.quietAction()
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .card()
+        .onChange(of: sale.words) { _, words in AccessibilityNotification.Announcement(words).post() }
+    }
+}
+
+/// Under a QR code: waiting for the customer or, without a connection, what that means.
+private struct Awaiting: View {
+    let text: String
+    let offline: Bool
+    let checkNow: @MainActor () -> Void
+
+    var body: some View {
+        if offline {
+            Text(Wording.qrOffline).multilineTextAlignment(.center)
+            Button("Conferir agora") { checkNow() }.buttonStyle(.secondary)
+        } else {
+            ProgressView(text)
         }
     }
 }
@@ -410,7 +461,7 @@ private struct Waiting: View {
         Spacer().frame(height: 32)
         ProgressView().controlSize(.large)
         Text(title).font(.title2)
-        if let detail { Text(detail).foregroundStyle(Theme.textSecondary) }
+        if let detail { Text(detail).foregroundStyle(Theme.textSecondary).multilineTextAlignment(.center) }
         Spacer()
     }
 }

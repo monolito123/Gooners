@@ -117,8 +117,9 @@ data class CryptoConfirm(
     @SerialName("payment_method_type") val paymentMethodType: String = "crypto",
 )
 
+/** A refund of whatever was not refunded yet. */
 @Serializable
-data class RefundCreate(@SerialName("payment_intent_id") val paymentIntentId: String, val amount: Long)
+data class RefundCreate(@SerialName("payment_intent_id") val paymentIntentId: String)
 
 @Serializable
 data class Refund(val id: String, val status: String, val amount: Long)
@@ -133,6 +134,15 @@ data class PaymentIntent(
     val channel: String = "",
     @SerialName("next_action") val nextAction: NextAction? = null,
     val receipt: ReceiptView? = null,
+    @SerialName("latest_attempt") val latestAttempt: Attempt? = null,
+)
+
+/** The card of a payment and, when it failed, why. */
+@Serializable
+data class Attempt(
+    val card: CardView? = null,
+    @SerialName("decline_code") val declineCode: String? = null,
+    @SerialName("customer_message") val customerMessage: String? = null,
 )
 
 @Serializable

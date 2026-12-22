@@ -1,3 +1,4 @@
+import java.time.Duration
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 // The platform-independent core: money, Nostr (NIP-01, BIP-340, NIP-19), NIP-98, DPoP, the
@@ -30,6 +31,7 @@ dependencies {
 }
 
 tasks.test {
+    timeout = Duration.ofMinutes(5) // they take seconds: a test that waits for ever fails instead
     systemProperty("conformance.vectors", rootProject.file("../conformance/vectors.json").absolutePath)
     systemProperty("nostr.examples", rootProject.file("../../nostr/examples").absolutePath)
     systemProperty("api.reference", rootProject.file("../../docs/02-api-reference.md").absolutePath)

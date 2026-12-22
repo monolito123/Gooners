@@ -30,11 +30,26 @@ import (
 // left by a process that stopped. No request runs this long (api.requestBudget).
 const interruptedAfter = 2 * time.Minute
 
-// Why a payment was given up, as its decline code.
+// Why a payment failed here rather than at the bank, as its decline code.
 const (
 	declineProcessing     = "processing_error"
 	declineConnectionLost = "connection_lost"
+	declineRisk           = "risk_declined"
 )
+
+// failureMessage is what a failed payment's decline code tells the customer, for the terminal's
+// answer and for a phone that never got it and reads the payment instead (docs/02 §4.5).
+func failureMessage(code string) string {
+	switch code {
+	case declineConnectionLost:
+		return "A conexão caiu e nada foi cobrado. Tente de novo."
+	case declineProcessing:
+		return "Não foi possível concluir a venda e nada foi cobrado. Tente de novo."
+	case declineRisk:
+		return "Venda não autorizada. Use outro meio de pagamento."
+	}
+	return authswitch.CustomerMessage(code)
+}
 
 // cardSale is an approved card about to be captured.
 type cardSale struct {

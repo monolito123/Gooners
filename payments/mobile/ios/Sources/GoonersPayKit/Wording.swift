@@ -82,6 +82,51 @@ public enum Wording {
     public static let cardsOff = "O cartão está desligado nesta versão do app, por segurança. Receba por Pix e atualize o app para voltar a aceitar cartão."
     public static let cardsOffSale = "O cartão foi desligado nesta versão do app, por segurança. Nenhum valor foi cobrado. Receba por Pix e atualize o app."
 
+    /// A sale whose answer never came (docs/05 §3.3): first a check, then the truth that nobody knows yet.
+    public static let checking = "A resposta não chegou. O app está conferindo se a venda passou."
+    public static let unanswered = "Ainda não se sabe se esta venda passou. Não cobre de novo sem conferir. O app continua tentando e avisa no teclado."
+    public static let notSent = "A venda não chegou à goonersPAY. Nenhum valor foi cobrado. Tente de novo."
+
+    /// Under a QR code while there is no connection.
+    public static let qrOffline = "Sem resposta da goonersPAY. O cliente pode pagar mesmo assim; a tela muda quando a conexão voltar."
+
+    /// What the keypad says of a sale that went on without the cashier; result is its own message, when it has one.
+    public static func openSale(card: Bool, givenUp: Bool, approved: Bool, result: String?) -> String {
+        if approved { return givenUp ? "O cliente pagou depois de você cancelar. Veja a venda para ficar com ela ou devolver o valor." : "A venda foi aprovada." }
+        if let result { return result }
+        return card ? "Ainda sem resposta. O app continua conferindo se a venda passou." : "O QR Code continua valendo. O app avisa aqui se o cliente pagar."
+    }
+
+    /// Why the platform took no card for a sale.
+    public static func saleRefused(code: String?, detail: String?) -> String {
+        if code == "merchant_not_active" { return "A loja não pode vender agora. Nenhum valor foi cobrado. Fale com o suporte." }
+        if (detail ?? "").contains("frozen for a risk review") {
+            return "Este terminal está parado para uma análise de segurança. Nenhum valor foi cobrado. Receba por Pix e fale com o suporte."
+        }
+        if code == "integrity_refused" || code == "assertion_invalid" {
+            return "Este aparelho não passou na verificação de segurança. Nenhum valor foi cobrado. Receba por Pix e atualize o app pela loja oficial."
+        }
+        return "A goonersPAY não autorizou agora. Nenhum valor foi cobrado. Tente de novo ou use Pix."
+    }
+
+    /// "Cancelar venda" (docs/06 §5): what became of it.
+    public static let cancelled = "Venda cancelada. O cliente não será cobrado."
+    public static let returnedPix = "Venda cancelada. O valor volta ao cliente por Pix."
+    public static let returnedCard = "A venda já era de outro dia, então foi estornada. O valor volta ao cartão do cliente."
+
+    /// Why "Cancelar venda" did not work. status is 0 when no answer came.
+    public static func notCancelled(status: Int, code: String?) -> String {
+        if status == 0 || status >= 500 || status == 429 || code == "idempotency_in_progress" {
+            return "Sem resposta da goonersPAY. Ainda não se sabe se a venda foi cancelada. Tente de novo: ela não é desfeita duas vezes."
+        }
+        switch code {
+        case "app_update_required": return "Esta versão do app foi desligada por segurança. A venda continua valendo. Atualize o app para cancelar."
+        case "insufficient_funds": return "O saldo da loja não cobre a devolução. A venda continua valendo. Tente de novo quando entrar dinheiro."
+        case "refund_failed": return "O banco recusou a devolução. A venda continua valendo. Tente de novo mais tarde ou fale com o suporte."
+        default: return "Esta venda não pode ser cancelada pelo app. Ela continua valendo. Fale com o suporte."
+        }
+    }
+
     /// Money waits after the merchant's root key changed, or while it is replaced (docs/03 §4.4).
     private static func frozen(_ detail: String, _ zone: TimeZone) -> String {
         guard let r = detail.range(of: "until "), let word = detail[r.upperBound...].split(separator: " ").first,
@@ -103,7 +148,7 @@ public enum Wording {
             return "A chave da loja está sendo trocada. Até lá, só entram aparelhos com o código que o suporte entrega ao dono."
         }
         switch status {
-        case 0: return "Sem conexão com a goonersPAY. Nada foi enviado. Confira a internet e tente de novo."
+        case 0: return "Sem resposta da goonersPAY. Confira a internet e tente de novo: o mesmo pedido não é feito duas vezes."
         case 401: return "A sessão deste aparelho terminou. Nada mudou. Abra o app de novo."
         case 403: return "Este aparelho não pode fazer isso. Peça ao dono da loja."
         case 410: return "A cotação expirou. O preço anterior não vale mais: peça outra."
@@ -113,11 +158,13 @@ public enum Wording {
             return "O valor passa do que pode ser antecipado agora. Nada foi cobrado. Use um valor menor ou espere a data das vendas."
         }
         if d.contains("insufficient funds") || d.contains("holds less than") { return "Saldo insuficiente. Nada foi cobrado. Use um valor menor." }
+        if d.contains("already used") { return "Este pedido já foi feito. Confira o extrato em Dinheiro antes de repetir." }
+        if d.contains("still in progress") { return "Este pedido ainda está em andamento. Espere um instante e confira." }
         switch status {
         case 422: return "Algo no pedido não confere: \(d)"
         case 409: return "Não foi possível agora: \(d)"
-        case 503: return "Um parceiro não respondeu. Nenhum dinheiro saiu. Tente de novo em instantes."
-        default: return "A goonersPAY não concluiu o pedido. Nada foi cobrado. Tente de novo. (HTTP \(status))"
+        case 503: return "Um parceiro não respondeu. Tente de novo em instantes: o mesmo pedido não é feito duas vezes."
+        default: return "A goonersPAY não concluiu o pedido. Tente de novo: o mesmo pedido não é feito duas vezes. (HTTP \(status))"
         }
     }
 }

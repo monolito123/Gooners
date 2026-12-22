@@ -5,6 +5,7 @@ import androidx.core.content.edit
 import br.com.gooners.pay.core.auth.DeviceList
 import br.com.gooners.pay.core.checkout.MethodMemory
 import br.com.gooners.pay.core.checkout.PayMethod
+import br.com.gooners.pay.core.checkout.SaleMemory
 import br.com.gooners.pay.core.checkout.StanSource
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -82,6 +83,13 @@ class Settings(context: Context) {
     var acceptsCrypto: Boolean
         get() = prefs.getBoolean("accepts_crypto", false)
         set(v) = prefs.edit { putBoolean("accepts_crypto", v) }
+
+    /** The sales without an end yet, on disk before a card is sent (docs/05 §2.3). */
+    val sales = object : SaleMemory {
+        override var text: String
+            get() = prefs.getString("open_sales", "").orEmpty()
+            set(v) = prefs.edit(commit = true) { putString("open_sales", v) }
+    }
 
     /** The terminal's trace numbers, 000001..999999, kept across restarts. */
     val stan = StanSource {
