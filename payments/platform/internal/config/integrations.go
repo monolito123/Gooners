@@ -248,6 +248,13 @@ func (c *Config) Integrations() []Integration {
 			t.State, t.Detail = Off, "the roots are dated by the platform's signature alone"
 		}
 		add(t)
+		o := Integration{Name: "Timestamp anchoring (OpenTimestamps)", For: "dating each daily transparency root in Bitcoin's blocks", Settings: []string{"OTS_CALENDARS", "OTS_EXPLORER"}}
+		if len(c.OTSCalendars) > 0 {
+			o.State, o.Detail = Live, strings.Join(c.OTSCalendars, ", ")+"; blocks from "+c.OTSExplorer
+		} else {
+			o.State, o.Detail = Off, "no date that stands without trusting an authority"
+		}
+		add(o)
 	}
 	// Who runs the operator commands, as the company's identity provider says.
 	{

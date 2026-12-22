@@ -1732,6 +1732,31 @@ paths:
                           type: string
                           contentEncoding: base64
                           description: The TimeStampToken (CMS SignedData), DER.
+                  opentimestamps:
+                    type: object
+                    description: |
+                      An OpenTimestamps proof over the same id: Bitcoin's date for the root, which no
+                      authority vouches for. Check it with the reference client (ots verify -d <event
+                      id> root.ots) and a Bitcoin node. Absent until a calendar answers.
+                    required: [proof]
+                    properties:
+                      proof:
+                        type: string
+                        contentEncoding: base64
+                        description: The .ots file. Before Bitcoin confirms, it holds the calendars' promises.
+                      block:
+                        type: object
+                        description: The Bitcoin block that dates the root, once six blocks deep (a few hours).
+                        required: [height, hash, time]
+                        properties:
+                          height:
+                            type: integer
+                          hash:
+                            type: string
+                          time:
+                            type: string
+                            format: date-time
+                            description: As the miner set it, good to about two hours.
         "4XX":
           $ref: "#/components/responses/Problem"
         default:

@@ -363,7 +363,14 @@ Each root event ID (a SHA-256) is time-stamped by **RFC 3161 time-stamping autho
 openssl ts -verify -digest <event id> -in token.der -token_in -CAfile authority-root.pem
 ```
 
-**OpenTimestamps**, which would anchor the roots in Bitcoin without any trusted party, is not built. The roots are mirrored to at least two public relays that the platform does not operate, so any later fork is visible to anyone.
+**OpenTimestamps** dates the same event ID in Bitcoin, so the date stands without trusting any authority. The calendars in `OTS_CALENDARS` promise to put the ID in a Bitcoin transaction. The platform asks hourly, and once a block confirms a promise it checks the whole path: the hashes from the event ID to the block's Merkle root, the block header's proof of work (read from `OTS_EXPLORER`, best your own node's), and six blocks of depth. The proof is served as `opentimestamps`, at first with the promises, then with the block. Anyone checks it with the reference client and a Bitcoin node:
+
+```bash
+curl -s https://api.goonerspay.example/v1/transparency/2026-10-29 | jq -r .opentimestamps.proof | base64 -d > root.ots
+ots verify -d <event id> root.ots
+```
+
+A stamp dates a root's content, not its signature, so stamps alone would not show a second root signed for the same day. Publication does. (NIP-03 would publish the proofs as kind 1040 events, but it is now marked "unrecommended", so the platform does not.) The roots are mirrored to at least two public relays that the platform does not operate, so any later fork is visible to anyone.
 
 ---
 

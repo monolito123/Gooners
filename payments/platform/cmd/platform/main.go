@@ -84,6 +84,7 @@ import (
 	"github.com/monolito123/Gooners/payments/platform/internal/kyb"
 	"github.com/monolito123/Gooners/payments/platform/internal/ledger"
 	"github.com/monolito123/Gooners/payments/platform/internal/metrics"
+	"github.com/monolito123/Gooners/payments/platform/internal/ots"
 	"github.com/monolito123/Gooners/payments/platform/internal/payments"
 	"github.com/monolito123/Gooners/payments/platform/internal/pixout"
 	"github.com/monolito123/Gooners/payments/platform/internal/receipts"
@@ -493,6 +494,9 @@ func serve(ctx context.Context) error {
 		for _, u := range c.TSAURLs {
 			deps.Timestamps = append(deps.Timestamps, &tsa.Client{URL: u, Roots: roots})
 		}
+	}
+	if len(c.OTSCalendars) > 0 {
+		deps.OpenTimestamps = &ots.Client{Calendars: c.OTSCalendars, Explorer: c.OTSExplorer}
 	}
 	switch c.KYBRegistry {
 	case "brasilapi":

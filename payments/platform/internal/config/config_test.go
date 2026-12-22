@@ -320,6 +320,19 @@ func TestTerminalCASettings(t *testing.T) {
 	}
 }
 
+// OpenTimestamps calendars are of no use without the blocks to check them against.
+func TestOpenTimestampsSettings(t *testing.T) {
+	c := base()
+	c.OTSCalendars = []string{"https://calendar.example"}
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "OTS_EXPLORER") {
+		t.Fatalf("calendars without an explorer: %v", err)
+	}
+	c.OTSExplorer = "https://explorer.example/api"
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // The network's PIN key goes where the readers' BDK is: in memory beside an in-memory BDK, or in
 // the payment HSM beside the HSM's BDK.
 func TestPINKeyFollowsTheBDK(t *testing.T) {

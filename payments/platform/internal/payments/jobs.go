@@ -83,6 +83,14 @@ func (s *Service) RunPeriodic(ctx context.Context, holder string) {
 	} else if n > 0 {
 		s.log.Info("roots time-stamped", "count", n)
 	}
+	if !renew() {
+		return
+	}
+	if n, err := s.AnchorRootsInBitcoin(ctx); err != nil {
+		s.log.Error("roots in Bitcoin", "err", err)
+	} else if n > 0 {
+		s.log.Info("roots confirmed by Bitcoin", "count", n)
+	}
 	// New merchants' KYB checks (docs/04 §2.5).
 	if n, err := s.CheckKYB(ctx); err != nil {
 		s.log.Error("kyb checks", "err", err)

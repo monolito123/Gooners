@@ -44,7 +44,7 @@ The sandbox runs every point on a simulator or a stand-in, which is why the whol
 | 17 | App release settings (API URL, pins, platform keys) and the stores | Shipping the apps | Built | Required |
 | 18 | Nostr relays | Customer receipts, merchant copies, the public root | Built (client, and `relaysim` for the sandbox); production relays to run or contract | Required |
 | 19 | Receipt claim page and NIP-05 file | Opening the receipt QR | Built (served by the platform at `/c` and `/.well-known/nostr.json`) | Required |
-| 20 | Timestamp anchoring (RFC 3161: an ICP-Brasil TSA, DigiCert, Sectigo; OpenTimestamps) | Dating the daily roots independently | Built (RFC 3161); Missing (OpenTimestamps) | Optional |
+| 20 | Timestamp anchoring (RFC 3161: an ICP-Brasil TSA, DigiCert, Sectigo; OpenTimestamps) | Dating the daily roots independently | Built | Optional |
 | 21 | Partners' webhook endpoints | Event delivery | Built | Per partner |
 | 22 | Partner token service (`/oauth2/token`, mTLS) | Certificate-bound partner tokens | Built | Optional (API keys remain) |
 | 23 | Prometheus and alerting | The runbook's alerts | Built (metrics) | Operationally required |
@@ -271,7 +271,9 @@ See [03 §3.2](../docs/03-nostr-layer.md#32-claim-by-qr).
 
 What remains: route a public host to the platform and set `RECEIPT_CLAIM_BASE` to `https://<host>/c`. Production refuses the `goonerspay.example` placeholder. When the platform publishes to relays through private addresses, `RELAYS_PUBLIC` lists the addresses customers' browsers use.
 
-**20. Anchoring the daily roots.** Built for RFC 3161 ([03 §6.6](../docs/03-nostr-layer.md#66-anchoring)). Set `TSA_URLS` to the authorities, comma-separated: an ICP-Brasil ACT for legal value (a contract with it), and public ones as extra witnesses (`http://timestamp.digicert.com`, `http://timestamp.sectigo.com`). Set `TSA_ROOTS` to their root certificates (PEM); without it, the system's roots are used. The periodic job stamps each root over its event ID with every authority and checks the token before keeping it: signature, imprint, nonce, an authority certificate for time stamping, and the chain. It asks again after a failure. The tokens are served with the root. The verifier (`internal/tsa`) was checked against real tokens from DigiCert, Sectigo and FreeTSA. OpenTimestamps is not built.
+**20. Anchoring the daily roots.** Built, by two independent routes ([03 §6.6](../docs/03-nostr-layer.md#66-anchoring)). Set `TSA_URLS` to the authorities, comma-separated: an ICP-Brasil ACT for legal value (a contract with it), and public ones as extra witnesses (`http://timestamp.digicert.com`, `http://timestamp.sectigo.com`). Set `TSA_ROOTS` to their root certificates (PEM); without it, the system's roots are used. The periodic job stamps each root over its event ID with every authority and checks the token before keeping it: signature, imprint, nonce, an authority certificate for time stamping, and the chain. It asks again after a failure. The tokens are served with the root. The verifier (`internal/tsa`) was checked against real tokens from DigiCert, Sectigo and FreeTSA.
+
+Bitcoin dates the same roots through OpenTimestamps, which needs no contract: set `OTS_CALENDARS` (`https://alice.btc.calendar.opentimestamps.org,https://bob.btc.calendar.opentimestamps.org,https://finney.calendar.eternitywall.com`) and `OTS_EXPLORER`, an Esplora API: your own node's, or `https://blockstream.info/api`. One calendar is enough for a proof; more keep it going when one closes. The client (`internal/ots`) was checked against the public calendars, real proofs and Bitcoin's own blocks, and the reference library reads its files.
 
 ## 7. Partners
 
@@ -404,6 +406,6 @@ The code to write, smallest first. Contracts and certifications run alongside ([
 5. **The sponsor's dialect file** (#4) and the converter for its report and chargeback files (#5).
 6. ~~Operator SSO in front of the commands~~ and ~~the back-office~~ (#24): built. ~~The KYB registry check~~ (#25): built. What remains is a provider for individuals' identity, liveness and PEP.
 7. **Card-not-present** (#35): the 3DS server, network tokens, then stored cards. Each starts with a counterparty's contract or certification.
-8. **Later:** OpenTimestamps (#20). These are built: ~~Play Integrity~~ (#14; linking the app to its Cloud project in the Play Console remains), ~~the partner token service~~ (#22), ~~RFC 3161 time stamps~~ (#20), and ~~the WORM audit copies~~ (#33).
+8. **Later.** These are built: ~~Play Integrity~~ (#14; linking the app to its Cloud project in the Play Console remains), ~~the partner token service~~ (#22), ~~the time stamps of the daily roots~~ (#20), and ~~the WORM audit copies~~ (#33).
 
 `platform integrations -strict` passing in the production environment is the sign that everything the settings can show is in place; production's startup check enforces the same list.

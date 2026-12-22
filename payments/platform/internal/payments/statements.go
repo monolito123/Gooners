@@ -72,6 +72,8 @@ type TransparencyRoot struct {
 	CreatedAt string       `json:"created_at"`
 	// Timestamps are RFC 3161 tokens over the event id from independent authorities.
 	Timestamps []RootTimestamp `json:"timestamps"`
+	// OpenTimestamps is Bitcoin's date for the same id.
+	OpenTimestamps *RootProof `json:"opentimestamps,omitempty"`
 }
 
 // settlementMode says how a captured payment reaches the merchant, for its statement line.
@@ -502,6 +504,9 @@ func (s *Service) GetTransparencyRoot(ctx context.Context, date string) (*Transp
 	if err := json.Unmarshal(raw, r.Event); err != nil {
 		return nil, err
 	}
-	r.Timestamps, err = s.rootTimestamps(ctx, day)
+	if r.Timestamps, err = s.rootTimestamps(ctx, day); err != nil {
+		return nil, err
+	}
+	r.OpenTimestamps, err = s.rootProof(ctx, day)
 	return r, err
 }

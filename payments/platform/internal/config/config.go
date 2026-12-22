@@ -201,6 +201,10 @@ type Config struct {
 	// (empty: the system's roots).
 	TSAURLs  []string
 	TSARoots string
+	// OTSCalendars are the OpenTimestamps calendars that date the same roots in Bitcoin, and
+	// OTSExplorer the Esplora API their blocks are read from (your own node's, or a public one).
+	OTSCalendars []string
+	OTSExplorer  string
 	// The audit trail's daily copies (integration point 33): an S3 bucket created with Object
 	// Lock (AWS_REGION), a key prefix, and an endpoint only for S3-compatible stores.
 	AuditExportBucket, AuditExportPrefix, AuditExportEndpoint string
@@ -435,6 +439,12 @@ func Read() (*Config, error) {
 		}
 	}
 	c.TSARoots = os.Getenv("TSA_ROOTS")
+	for _, u := range strings.Split(os.Getenv("OTS_CALENDARS"), ",") {
+		if u = strings.TrimRight(strings.TrimSpace(u), "/"); u != "" {
+			c.OTSCalendars = append(c.OTSCalendars, u)
+		}
+	}
+	c.OTSExplorer = strings.TrimRight(os.Getenv("OTS_EXPLORER"), "/")
 	c.AuditExportBucket, c.AuditExportPrefix, c.AuditExportEndpoint = os.Getenv("AUDIT_EXPORT_BUCKET"), os.Getenv("AUDIT_EXPORT_PREFIX"), os.Getenv("AUDIT_EXPORT_ENDPOINT")
 	c.ReportingName, c.ReportingURL = env("REPORTING_NAME", "goonersPAY"), os.Getenv("REPORTING_URL")
 	c.SenderLookups = map[string]string{}
@@ -624,6 +634,13 @@ func (c *Config) Validate() error {
 		// Time-stamp tokens are signed: plain http (as DigiCert serves it) loses nothing.
 		if !strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "http://") {
 			return fmt.Errorf("config: TSA_URLS: %q is not an http(s) URL", u)
+		}
+	}
+	if len(c.OTSCalendars) > 0 {
+		for _, u := range append([]string{c.OTSExplorer}, c.OTSCalendars...) {
+			if !strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "http://") {
+				return fmt.Errorf("config: OTS_CALENDARS and OTS_EXPLORER go together, as http(s) URLs: %q", u)
+			}
 		}
 	}
 	if c.BootstrapCapital > 0 && c.Env != Sandbox {

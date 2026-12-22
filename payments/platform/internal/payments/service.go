@@ -24,6 +24,7 @@ import (
 	"github.com/monolito123/Gooners/payments/platform/internal/ids"
 	"github.com/monolito123/Gooners/payments/platform/internal/kyb"
 	"github.com/monolito123/Gooners/payments/platform/internal/ledger"
+	"github.com/monolito123/Gooners/payments/platform/internal/ots"
 	"github.com/monolito123/Gooners/payments/platform/internal/pixout"
 	"github.com/monolito123/Gooners/payments/platform/internal/pricing"
 	"github.com/monolito123/Gooners/payments/platform/internal/receipts"
@@ -135,6 +136,7 @@ type Service struct {
 	terminalCA   *terminalpki.CA
 	kyb          kyb.Registry
 	stamps       []*tsa.Client
+	ots          *ots.Client
 	worm         worm.Store
 	play         *attest.PlayIntegrity
 	opened       sync.Map   // tenant/account → true: ledger accounts opened (crypto.go)
@@ -184,6 +186,8 @@ type Deps struct {
 	KYB kyb.Registry
 	// Timestamps are the RFC 3161 authorities that date each daily transparency root.
 	Timestamps []*tsa.Client
+	// OpenTimestamps dates the same roots in Bitcoin's blocks.
+	OpenTimestamps *ots.Client
 	// Audit copies each day's audit rows to WORM storage (S3 Object Lock); nil keeps them in
 	// the database only.
 	Audit worm.Store
@@ -235,7 +239,7 @@ func New(cfg Config, d Deps) *Service {
 	}
 	return &Service{cfg: cfg, pool: d.Pool, ledger: d.Ledger, sw: d.Switch, vault: d.Vault, dec: d.Decryptor, pins: d.PINs,
 		pix: d.Pix, payout: d.Payout, receipts: d.Receipts, publisher: d.Publisher, attest: d.Attestor, transparency: d.Transparency, registrar: d.Registrar, log: d.Logger,
-		exchanges: d.Exchanges, fx: d.FX, broker: d.Broker, screener: d.Screener, senders: d.Senders, travelRule: d.TravelRule, terminalCA: d.TerminalCA, kyb: d.KYB, stamps: d.Timestamps, worm: d.Audit, play: d.PlayIntegrity}
+		exchanges: d.Exchanges, fx: d.FX, broker: d.Broker, screener: d.Screener, senders: d.Senders, travelRule: d.TravelRule, terminalCA: d.TerminalCA, kyb: d.KYB, stamps: d.Timestamps, ots: d.OpenTimestamps, worm: d.Audit, play: d.PlayIntegrity}
 }
 
 // Errors surfaced to the API as problem details.
