@@ -150,17 +150,17 @@ export async function nip44Encrypt(plaintext, ck, nonce = random(32)) {
 
 /**
  * Opens a receipt's gift wrap with the claim key: the wrap (kind 1059, to the claim key),
- * the seal (kind 13) and the receipt it holds, each signature checked, and the receipt signed
- * by the seal's author. signer, when given, is the key the seal must come from.
+ * the seal (kind 13) and the event it holds, each signature checked, and the event signed by
+ * the seal's author. signer, when given, is the key the seal must come from.
  */
-export async function unwrapReceipt(wrap, secretHex, signer) {
+export async function unwrap(wrap, secretHex, signer) {
   const me = publicKey(secretHex);
   if (wrap.kind !== 1059 || !wrap.tags.some((t) => t[0] === 'p' && t[1] === me)) throw new Error('not a gift wrap to this key');
   if (!(await verifyEvent(wrap))) throw new Error("the gift wrap's signature does not verify");
   const seal = JSON.parse(await nip44Decrypt(wrap.content, await conversationKey(secretHex, wrap.pubkey)));
   if (seal.kind !== 13 || !(await verifyEvent(seal))) throw new Error("the seal's signature does not verify");
-  if (signer && seal.pubkey !== signer) throw new Error('the receipt was not sealed by the platform');
-  const receipt = JSON.parse(await nip44Decrypt(seal.content, await conversationKey(secretHex, seal.pubkey)));
-  if (!(await verifyEvent(receipt)) || receipt.pubkey !== seal.pubkey) throw new Error("the receipt's signature does not verify");
-  return { seal, receipt };
+  if (signer && seal.pubkey !== signer) throw new Error('it was not sealed by the platform');
+  const inner = JSON.parse(await nip44Decrypt(seal.content, await conversationKey(secretHex, seal.pubkey)));
+  if (!(await verifyEvent(inner)) || inner.pubkey !== seal.pubkey) throw new Error("the inner event's signature does not verify");
+  return { seal, inner };
 }

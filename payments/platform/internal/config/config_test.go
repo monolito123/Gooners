@@ -89,7 +89,12 @@ func TestProductionRefusesSoftwareKeys(t *testing.T) {
 		{"status list", func(c *Config) { c.AndroidAttestationStatus = "https://android.googleapis.com/attestation/status" }},
 		{"PIX_BASE_URL", func(c *Config) { productionPix(c); c.PayoutBaseURL, c.Relays, c.ClaimBase = "", nil, "" }},
 		{"PAYOUT_BASE_URL", func(c *Config) { c.PayoutBaseURL = "https://psp.example/pagamentos" }},
-		{"RELAYS", func(c *Config) { c.Relays = []string{"wss://relay.goonerspay.com.br"} }},
+		{"RELAYS", func(c *Config) { c.Relays = []string{"relay.goonerspay.com.br"} }},
+		{"RELAYS", func(c *Config) {
+			c.Relays, c.RootMirrors = []string{"wss://relay.goonerspay.com.br"}, []string{"wss://relay.goonerspay.com.br"}
+		}},
+		{"TRANSPARENCY_MIRRORS", func(c *Config) { c.RootMirrors = []string{"ws://relay.example"} }},
+		{"TRANSPARENCY_MIRRORS", func(c *Config) { c.RootMirrors = []string{"wss://relay.example"} }},
 		{"RECEIPT_CLAIM_BASE", func(c *Config) { c.ClaimBase = "https://r.goonerspay.com.br/c" }},
 		{"fraud shield", func(c *Config) { c.RiskMode = "shadow" }},
 	} {

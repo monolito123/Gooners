@@ -28,6 +28,7 @@ type Card struct {
 	PANSequence string `json:"pan_sequence,omitempty"`
 	EMVHex      string `json:"emv,omitempty"`
 	AID         string `json:"aid,omitempty"`
+	Label       string `json:"label,omitempty"` // the application's name on the card, for the receipt
 	// PINBlockHex is the online PIN, when the cardholder entered one: in a development blob, the
 	// clear format 0 block; once decrypted or translated, the block under the network's PIN key.
 	PINBlockHex string `json:"pin_block,omitempty"`

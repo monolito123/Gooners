@@ -92,10 +92,11 @@ func waitTCP(addr string) {
 	fail("nothing listening on %s", addr)
 }
 
-// claimReceipt does what the claim page does: authenticate to the relay as the claim key,
-// wait for the gift wrap to it, and open it.
-func claimReceipt(relayURL, claimHex string) (*nostr.Event, error) {
-	claim, err := nostr.KeysFromHex(claimHex)
+// claim does what the claim page does: authenticate to the relay as the claim key, wait for the
+// gift wraps to it, and open them. It returns the events by kind once there are n.
+func claim(relayURL, claimHex string, n int) (map[int]*nostr.Event, error) {
+	events := map[int]*nostr.Event{}
+	key, err := nostr.KeysFromHex(claimHex)
 	if err != nil {
 		return nil, err
 	}
@@ -123,19 +124,24 @@ func claimReceipt(relayURL, claimHex string) (*nostr.Event, error) {
 			var challenge string
 			_ = json.Unmarshal(f[1], &challenge)
 			auth := &nostr.Event{Kind: 22242, CreatedAt: time.Now().Unix(), Tags: [][]string{{"relay", relayURL}, {"challenge", challenge}}}
-			if err := auth.Sign(claim, nil); err != nil {
+			if err := auth.Sign(key, nil); err != nil {
 				return nil, err
 			}
 			_ = send("AUTH", auth)
 		case "OK":
-			_ = send("REQ", "claim", map[string]any{"kinds": []int{1059}, "#p": []string{claim.PubHex}})
+			_ = send("REQ", "claim", map[string]any{"kinds": []int{1059}, "#p": []string{key.PubHex}})
 		case "EVENT":
 			var wrap nostr.Event
 			if len(f) < 3 || json.Unmarshal(f[2], &wrap) != nil {
 				continue
 			}
-			inner, _, err := nostr.Unwrap(&wrap, claim)
-			return inner, err
+			inner, _, err := nostr.Unwrap(&wrap, key)
+			if err != nil {
+				return nil, err
+			}
+			if events[inner.Kind] = inner; len(events) == n {
+				return events, nil
+			}
 		}
 	}
 }
@@ -388,14 +394,24 @@ func main() {
 		_ = json.NewDecoder(resp.Body).Decode(&nip05)
 		resp.Body.Close()
 	}
-	receipt, err := claimReceipt("ws://"+relayAddr, strings.SplitN(claimURL, "#k=", 2)[1])
+	secret := strings.SplitN(claimURL, "#k=", 2)[1]
+	claimed, err := claim("ws://"+relayAddr, secret, 1)
 	if err != nil {
 		fail("claim the receipt: %v", err)
 	}
+	receipt := claimed[7711]
 	if receipt.ID != rc["nostr_event_id"] || receipt.PubKey != nip05.Names["receipts"] || len(nip05.Relays[receipt.PubKey]) == 0 {
 		fail("claimed receipt %s by %s; NIP-05 %v", receipt.ID, receipt.PubKey, nip05)
 	}
 	ok("the receipt QR opens: the claim key read the wrap from the relay (NIP-42), signed by receipts@ as NIP-05 names it")
+	refund := call("POST", "/v1/refunds", map[string]any{"payment_intent_id": reader["payment_intent_id"], "amount": 1000}, 201)
+	if claimed, err = claim("ws://"+relayAddr, secret, 2); err != nil {
+		fail("claim the refund's note: %v", err)
+	}
+	if note := claimed[7712]; note == nil || note.PubKey != receipt.PubKey || !strings.Contains(note.Content, refund["id"].(string)) || note.Tag("e")[1] != receipt.ID {
+		fail("the refund's note: %+v", note)
+	}
+	ok("R$ 10,00 of that sale refunded: the same QR now shows it too, signed by the signer process")
 
 	pi := call("POST", "/v1/payment-intents", map[string]any{"merchant_id": m["id"], "amount": 2390, "channel": "pix"}, 201)
 	conf := call("POST", "/v1/payment-intents/"+pi["id"].(string)+"/confirm", map[string]any{"payment_method_type": "pix"}, 200)

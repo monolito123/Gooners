@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -284,6 +285,29 @@ func TestStatementCountsEveryChangeOnce(t *testing.T) {
 	}
 	if third, _ := statement(ck.now().Add(48 * time.Hour)); third != nil {
 		t.Fatalf("a day without changes has a statement: %v", third)
+	}
+
+	// The customers' notes and the statements list the same changes.
+	st.sendNostr()
+	var notes, listed []string
+	for _, id := range st.receipted() {
+		_, r := st.call("GET", "/v1/payment-intents/"+id+"/receipt", nil, 200)
+		for _, x := range r["adjustments"].([]any) {
+			var n adjustmentNote
+			if err := json.Unmarshal([]byte(str(x.(map[string]any)["content"])), &n); err != nil {
+				t.Fatal(err)
+			}
+			at, _ := time.Parse(time.RFC3339, n.ProcessedAt)
+			notes = append(notes, fmt.Sprintln(r["receipt"].(map[string]any)["id"], n.Type, n.Amount.Value, at.In(payments.BRT).Format("2006-01-02")))
+		}
+	}
+	for _, a := range append(signed.Adjustments, second.Adjustments...) {
+		listed = append(listed, fmt.Sprintln(a.ReceiptEventID, a.Type, a.Amount, a.Date))
+	}
+	slices.Sort(notes)
+	slices.Sort(listed)
+	if len(notes) != 7 || !slices.Equal(notes, listed) {
+		t.Fatalf("the customers' notes:\n%v\nthe statements:\n%v", notes, listed)
 	}
 
 	// What the statements say the merchant keeps is what the account holds, less the price of being

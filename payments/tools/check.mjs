@@ -8,6 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
+import { eventProblems, isEvent, kinds } from './kind-schemas.mjs';
 import YAML from 'yaml';
 import {
   testKey, verifyEventStrict, unwrap, canonicalJson, verifyInclusion, statementLeafData,
@@ -46,7 +47,6 @@ const exDir = join(root, 'nostr', 'examples');
 const examples = Object.fromEntries(readdirSync(exDir).filter((f) => f.endsWith('.json')).map((f) => [f, JSON.parse(readFileSync(join(exDir, f), 'utf8'))]));
 
 const codeBlocks = (text, lang) => [...text.matchAll(new RegExp('```' + lang + '\\n([\\s\\S]*?)```', 'g'))].map((m) => m[1]);
-const isEvent = (o) => o && typeof o === 'object' && ['id', 'pubkey', 'created_at', 'kind', 'tags', 'content', 'sig'].every((k) => k in o);
 function* walk(o) {
   if (o && typeof o === 'object') {
     yield o;
@@ -112,38 +112,20 @@ for (const [file, value] of Object.entries(examples)) {
 }
 
 // JSON Schemas per kind.
-const ajv = new Ajv2020({ allErrors: true, strict: false });
-addFormats(ajv);
-const schemaDir = join(root, 'nostr', 'schemas');
-const schemaByKind = {};
-for (const f of readdirSync(schemaDir)) {
-  const s = JSON.parse(readFileSync(join(schemaDir, f), 'utf8'));
-  ajv.addSchema(s);
-  const m = f.match(/^kind-(\d+)\./);
-  if (m) schemaByKind[m[1]] = s.$id;
-}
 let validated = 0;
 for (const ev of exampleById.values()) {
-  const id = schemaByKind[ev.kind];
-  if (!id) continue;
-  const validate = ajv.getSchema(id);
-  if (!validate(ev)) bad(`kind ${ev.kind} ${ev.id.slice(0, 12)}…: ${ajv.errorsText(validate.errors)}`);
-  const contentSchema = ajv.getSchema(id + '#/$defs/content');
-  if (contentSchema) {
-    const content = JSON.parse(ev.content);
-    if (!contentSchema(content)) bad(`kind ${ev.kind} content: ${ajv.errorsText(contentSchema.errors)}`);
-    if (canonicalJson(content) !== ev.content) bad(`kind ${ev.kind} ${ev.id.slice(0, 12)}…: content is not canonical JSON`);
-  }
+  if (!kinds.includes(String(ev.kind))) continue;
+  for (const p of eventProblems(ev)) bad(`kind ${ev.kind} ${ev.id.slice(0, 12)}…: ${p}`);
   validated++;
 }
 const kindsWithExamples = new Set([...exampleById.values()].map((e) => String(e.kind)));
-for (const k of Object.keys(schemaByKind)) if (!kindsWithExamples.has(k)) bad(`schema for kind ${k} has no example`);
+for (const k of kinds) if (!kindsWithExamples.has(k)) bad(`schema for kind ${k} has no example`);
 ok(`${validated} events validated against their kind schema; contents are canonical JSON`);
 
 // The kind registry in 03 must list exactly the kinds that have schemas.
 const reg = docs.find((d) => d.rel.endsWith('03-nostr-layer.md')).text;
 const registryKinds = [...reg.matchAll(/^\| \*\*(\d+)\*\* \|/gm)].map((m) => m[1]).sort();
-check(JSON.stringify(registryKinds) === JSON.stringify(Object.keys(schemaByKind).sort()), `kind registry in 03 §2.1 matches the ${registryKinds.length} schemas`);
+check(JSON.stringify(registryKinds) === JSON.stringify(kinds), `kind registry in 03 §2.1 matches the ${registryKinds.length} schemas`);
 
 // ---------------------------------------------------------------- 3. Settlement and transparency
 section('3. Settlement statement, Merkle proofs, transparency chain');
@@ -578,8 +560,11 @@ if (existsSync(consoleFormat)) {
       words('mobile/android/core/src/main/kotlin/br/com/gooners/pay/core/wording/Wording.kt', /val adjustments = mapOf\(([\s\S]*?)\n {4}\)/, /"(\w+)" to "([^"]*)"/g),
       words('mobile/ios/Sources/GoonersPayKit/Wording.swift', /let adjustments: \[String: String\] = \[([\s\S]*?)\n {4}\]/, /"(\w+)": "([^"]*)"/g),
     ];
-    const types = JSON.parse(readFileSync(join(schemaDir, 'kind-7713.settlement-statement.schema.json'), 'utf8')).$defs.content.properties.adjustments.items.properties.type.enum;
-    check(same(w, k) && same(w, s) && same(Object.keys(w), [...types].sort()), 'the console and both apps have the same words for every adjustment a statement can list');
+    const content = (file) => JSON.parse(readFileSync(join(root, 'nostr', 'schemas', file), 'utf8')).$defs.content.properties;
+    const types = [...content('kind-7713.settlement-statement.schema.json').adjustments.items.properties.type.enum].sort();
+    check(same(w, k) && same(w, s) && same(Object.keys(w), types), 'the console and both apps have the same words for every adjustment a statement can list');
+    const claim = words('platform/internal/console/static/claim/claim.js', /const CHANGES = \{([\s\S]*?)\n\};/, /(\w+): '([^']*)'/g);
+    check(same(Object.keys(claim), types) && same([...content('kind-7712.adjustment.schema.json').type.enum].sort(), types), 'each of them has a signed note (kind 7712), and the receipt page has words for it');
   }
   check(same(f.ticks(0), [0, 10000]) && same(f.ticks(50), [0, 100]) && same(f.ticks(12000), [0, 5000, 10000, 15000]) && same(f.ticks(1000000), [0, 500000, 1000000])
     && same(f.ticks(1200000), [0, 500000, 1000000, 1500000]) && same(f.axis(24), [0, 6, 12, 18, 23]) && same(f.axis(7), [0, 1, 2, 3, 4, 5, 6]) && same(f.axis(30), [0, 6, 12, 18, 24, 29]),
@@ -634,10 +619,10 @@ if (existsSync(claimCrypto)) {
   const nt44 = await import('nostr-tools/nip44');
   const ex = examples['1059-receipt-giftwrap.json'];
   const k = ex.claim_url.split('#k=')[1];
-  const opened = await cn.unwrapReceipt(ex.wrap, k, K['platform-receipts']).catch((e) => ({ error: e.message }));
-  check(!opened.error && opened.seal.id === ex.seal.id && opened.receipt.kind === 7711 && opened.receipt.pubkey === K['platform-receipts'],
+  const opened = await cn.unwrap(ex.wrap, k, K['platform-receipts']).catch((e) => ({ error: e.message }));
+  check(!opened.error && opened.seal.id === ex.seal.id && opened.inner.kind === 7711 && opened.inner.pubkey === K['platform-receipts'],
     'the claim page opens the example gift wrap with its claim key: wrap, seal and receipt signatures, signed by the receipts key' + (opened.error ? ': ' + opened.error : ''));
-  const refused = async (wrap, signer) => cn.unwrapReceipt(wrap, k, signer).then(() => false, () => true);
+  const refused = async (wrap, signer) => cn.unwrap(wrap, k, signer).then(() => false, () => true);
   check(await refused({ ...ex.wrap, content: ex.wrap.content.slice(0, 40) + (ex.wrap.content[40] === 'A' ? 'B' : 'A') + ex.wrap.content.slice(41) }, K['platform-receipts']) &&
     await refused(ex.wrap, K['platform-transparency']), 'it refuses an altered wrap and a receipt sealed by another key');
   const sk = pure.generateSecretKey();

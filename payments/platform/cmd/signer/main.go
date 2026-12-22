@@ -14,7 +14,7 @@
 //	SIGNER_TLS_CERT, SIGNER_TLS_KEY        the service's certificate
 //	SIGNER_CLIENT_CA                       the CA of the platform's client certificate (required)
 //	SIGNER_ALLOWED_CLIENTS                 optional: SHA-256 fingerprints of the allowed client certificates
-//	SIGNER_KINDS                           what each key signs (default receipts=7711,13,7713;transparency=7715)
+//	SIGNER_KINDS                           what each key signs (default receipts=7711,7712,13,7713;transparency=7715)
 package main
 
 import (

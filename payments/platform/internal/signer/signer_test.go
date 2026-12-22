@@ -76,7 +76,11 @@ func TestRemoteSignerSignsWhatTheKeyWould(t *testing.T) {
 	}
 	// The merchant opens its copy with its own key: the seal was encrypted with the
 	// conversation key the signer derived.
-	inner, _, err := nostr.Unwrap(issued.MerchantWrap, merchant)
+	_, wrap, err := nostr.Wrap(issued.Receipt, remote, merchant.PubHex, nostr.WrapOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inner, _, err := nostr.Unwrap(wrap, merchant)
 	if err != nil || inner.ID != issued.Receipt.ID {
 		t.Fatalf("unwrap: %v", err)
 	}

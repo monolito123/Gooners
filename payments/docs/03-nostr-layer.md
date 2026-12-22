@@ -28,10 +28,10 @@ The platform treats every relay the way the SMA messenger does ([`messenger/docs
 |------|----------------|------|-----------|-----------|--------------|
 | **7710** | regular | Payment request | Authorized merchant device | Public, or gift-wrapped to one customer | Customer (QR, link, DM) |
 | **7711** | regular | Payment receipt | Platform receipts key | Gift-wrapped (kind 1059) | One-time claim key; merchant root key; customer npub if known |
-| **7712** | regular | Payment adjustment (refund, reversal, chargeback outcome) | Platform receipts key | Gift-wrapped | Same as the receipt it references |
+| **7712** | regular | Payment adjustment: money of a sale that went back to its customer, or came back from them | Platform receipts key | Gift-wrapped | Same as the receipt it references |
 | **7713** | regular | Daily settlement statement | Platform receipts key | Gift-wrapped | Merchant root key and each device |
 | **7714** | regular | Terminal journal entry (hash-chained) | Merchant device | Gift-wrapped | Platform inbox key and merchant root key |
-| **7715** | regular | Settlement transparency root | Platform transparency key | **Public** | Platform relays + at least two independent public relays |
+| **7715** | regular | Settlement transparency root | Platform transparency key | **Public** | Platform relays + the public relays in `TRANSPARENCY_MIRRORS`, at least two |
 | **17710** | replaceable | Device authorization list | Merchant **root** key | Public | Platform relays |
 | **17711** | replaceable | Merchant payment profile | Merchant root key | Public | Platform relays, merchant's NIP-65 relays |
 | **27710** | ephemeral | Remote charge / checkout status | Merchant device | Gift-wrapped as kind **21059** | Another device of the same merchant |
@@ -48,7 +48,7 @@ The platform treats every relay the way the SMA messenger does ([`messenger/docs
 1. **`content` is canonical JSON** (sorted keys, no whitespace, integers only), so any implementation reproduces the bytes. Every payload has `"v": 1`.
 2. **Money is an object**: `{ "value": 12990, "currency": "BRL", "exponent": 2 }`.
 3. **Public events carry no personal data in tags or content**, beyond what the merchant publishes about itself (trade name, CNPJ, city). CNPJ data is public in Brazil. CPF data never appears.
-4. **The `merchant` tag** names the merchant's root pubkey on every merchant-scoped event, so a client can resolve the device authorization list (§4.2).
+4. **The `merchant` tag** names the merchant's root pubkey on every merchant-scoped event, so a client can resolve the device authorization list (§4.2). A merchant that has no root key yet has no such tag.
 5. **Schemas**: one JSON Schema per kind in [`nostr/schemas/`](../nostr/schemas). For kinds with JSON content, the parsed content is checked against `$defs/content`. The receipt schema explicitly rejects any `pan`, `number` or `track2` field.
 
 ### 2.3 Why inner events are signed
@@ -109,7 +109,7 @@ The customer does not need an app, an account, a phone number or an e-mail addre
 
 - **Discovery.** The page reads `/.well-known/nostr.json` (NIP-05) on the same host. It names the receipts key (`receipts@<host>`) and the relays (`RELAYS_PUBLIC`, by default `RELAYS`).
 - **Opening the receipt.** It answers the relay's NIP-42 challenge with the claim key, then opens the wrap and the seal with NIP-44 v2. It checks the wrap's, the seal's and the receipt's signatures, and that the receipts key signed them.
-- **Showing it.** It shows the receipt in Portuguese, with "imprimir ou salvar em PDF" and the signed receipt as a download.
+- **Showing it.** It shows the receipt in Portuguese, with "imprimir ou salvar em PDF" and the signed receipt as a download. Whatever changed the sale since ([§3.5](#35-what-changes-a-sale-kind-7712)) is listed under the amount, with what the customer paid in the end. The page goes on listening while it is open, so a refund given at the counter appears on it within seconds.
 - **Security.** Its policy allows scripts and connections only to its own origin and the named relays. The key never leaves the fragment.
 - **Tests.**
   - Its crypto (`static/claim/nostr.js`) is held to the example below and to nostr-tools by `npm run check`.
@@ -141,7 +141,7 @@ The sealed and wrapped forms are in [`nostr/examples/1059-receipt-giftwrap.json`
 
 1. Unwrap the 1059 with the claim key and check the wrap's signature. Decrypt the seal and check that its signature is by `pubkey` P.
 2. Decrypt the inner event. Check that its `pubkey` equals the seal's (anti-impersonation), and check its `id` and `sig`.
-3. Check that P is the platform receipts key published at `https://goonerspay.example/.well-known/nostr.json?name=_receipts`, cached and pinned in the merchant app.
+3. Check that P is the platform receipts key published at `https://goonerspay.example/.well-known/nostr.json?name=receipts`, cached and pinned in the merchant app.
 4. Validate the content against [`kind-7711.receipt.schema.json`](../nostr/schemas/kind-7711.receipt.schema.json).
 5. Optionally, fetch the inclusion proof ([§6.5](#65-verification)) once the day's statement is published.
 
@@ -149,7 +149,40 @@ The sealed and wrapped forms are in [`nostr/examples/1059-receipt-giftwrap.json`
 
 A receipt carries what an EMV receipt must show (merchant, amount, date, last four digits, application label, AID, authorization code, terminal ID). It never carries the PAN, the track data, the cardholder name or the customer's CPF, unless the customer asks for a CPF on the receipt for tax purposes, in which case the CPF goes only in the copy wrapped to the customer's own key. These rules come from LGPD data minimization and PCI DSS v4.0.1 requirement 3.4 (PAN display masking).
 
-The receipt is a **payment voucher** (*comprovante de pagamento*), not a fiscal document. The merchant's NFC-e (consumer electronic invoice) remains the merchant's obligation. When the merchant's ERP issues it, its access key can be attached in a later 7712 adjustment of type `fiscal_link` (reserved).
+The receipt is a **payment voucher** (*comprovante de pagamento*), not a fiscal document. The merchant's NFC-e (consumer electronic invoice) remains the merchant's obligation. When the merchant's ERP issues it, its access key can be attached in a later 7712 adjustment of type `fiscal_link` (reserved: not in the schema yet).
+
+### 3.5 What changes a sale (kind 7712)
+
+A receipt never changes: it says what happened at the counter. When money of the sale goes back later, or comes back, the receipts key signs a kind 7712 that names the receipt:
+
+| `type` | What happened |
+|--------|---------------|
+| `refund` | The merchant refunded all of it or a part. `refund_id` is the refund's |
+| `reversal` | The sale was canceled on its day |
+| `med_return` | The payer's bank took a Pix back under the MED |
+| `chargeback` | The cardholder disputed the sale, and the money went back to the issuer |
+| `chargeback_reversed` | The merchant won the dispute, and the money came back |
+
+```json
+{
+  "id": "b41534591191987727a04f4cb1366bdeeb1e25e9a54693b7612a4fffb1efe986",
+  "pubkey": "efdc9ee499d020d1fd772e619bf637377a9384624aaf4830e3b2740f84ff15f6",
+  "created_at": 1793302930,
+  "kind": 7712,
+  "tags": [
+    ["merchant", "f8a0ec16b67563d55336c381b5703960ef8b379c1e1a6ad2824efd26f1cfbfb0"],
+    ["e", "b7ca94f3f94a6ab17c0812e0110636c8b55617a08271e188579296e4e26ac9f0", "wss://relay.goonerspay.example", "receipt"]
+  ],
+  "content": "{\"adjustment_id\":\"adj_01JBMQ0A9S8D7F6G5H4J3K2M1P\",\"amount\":{\"currency\":\"BRL\",\"exponent\":2,\"value\":10000},\"payment_intent_id\":\"pi_01JBK8V6B5N4M3Q2W1E0R9T8Y7\",\"processed_at\":\"2026-10-29T19:42:10Z\",\"reason\":\"requested_by_customer\",\"refund_id\":\"re_01JBMQ0A9S8D7F6G5H4J3K2M1N\",\"type\":\"refund\",\"v\":1}",
+  "sig": "f1974a6875e19c41156da67eb3148785078d8ee3a932651f9d4ca2262b3add8f2ce4a5681f2bdfae2f1867acbb3ac26ce7359c86837c35cd80afb0856a568f0b"
+}
+```
+
+- **It goes to everyone who got the receipt**: the claim key (until the receipt's own copy expires), the merchant's root key, and the customer's own key when the sale named one. The customer opens the same QR code and sees both.
+- **It is signed within seconds** of the money moving, and only once the sale's receipt is signed, so the note always has a receipt to name. `processed_at` is when the money moved.
+- **The same list is on the merchant's daily statement** ([§6.2](#62-formulas)), under the same five types.
+- **`reason` is what the merchant gave.** One is left out: a refund for `fraudulent` says nothing about it, because the customer reads the note too.
+- `GET /v1/payment-intents/{id}/receipt` returns the signed receipt and its adjustments to the partner and to the merchant's phones.
 
 ---
 
@@ -281,7 +314,7 @@ The statement body lists every sale in `lines`, and every time money went back t
 
 Every sale and every adjustment is on exactly one statement: its day's, or the next one when it was not ready by then. A sale is ready once its receipt is signed, and what went back of it waits for it.
 
-A relay event holds 64 KiB at most, and a gift wrap encrypts its content twice, so a day of more than about 270 sales does not fit in one. That statement is in the log like any other; the merchant reads it from the API (`GET /v1/settlements/{id}/statement`) instead of the relay.
+A relay event holds 64 KiB at most, and a gift wrap encrypts its content twice, so a day of more than about 180 sales does not fit in one. That statement is in the log like any other; the merchant reads it from the API (`GET /v1/settlements/{id}/statement`) instead of the relay.
 
 ### 6.3 What it proves and what it does not
 
@@ -377,7 +410,7 @@ curl -s https://api.goonerspay.example/v1/transparency/2026-10-29 | jq -r .opent
 ots verify -d <event id> root.ots
 ```
 
-A stamp dates a root's content, not its signature, so stamps alone would not show a second root signed for the same day. Publication does. (NIP-03 would publish the proofs as kind 1040 events, but it is now marked "unrecommended", so the platform does not.) The roots are mirrored to at least two public relays that the platform does not operate, so any later fork is visible to anyone.
+A stamp dates a root's content, not its signature, so stamps alone would not show a second root signed for the same day. Publication does. (NIP-03 would publish the proofs as kind 1040 events, but it is now marked "unrecommended", so the platform does not.) Each root is also published to the relays in `TRANSPARENCY_MIRRORS`: name at least two public ones that somebody else runs, so that any later fork is visible to anyone. A mirror that is down gets the root when it is back (§8.3).
 
 ---
 
@@ -441,7 +474,7 @@ strfry is chosen because it is a mature C++ relay with LMDB storage, built-in ne
 | Policy | Rule |
 |--------|------|
 | Accepted kinds | Top level: 1059, 21059, 10002, 10050, 7710, 7715, 17710, 17711, 37710. Kinds 13, 14 and 7711–7714 are accepted only *inside* gift wraps; published bare, they are rejected so private data cannot leak by mistake |
-| Writes | Platform signers: any accepted kind. Authorized merchant devices: 7710, 37710, 17710/17711 (root), 1059/21059 addressed to platform or merchant keys. Anyone else: rejected |
+| Writes | From the platform's own network (`RELAYS`): any accepted kind. A gift wrap is signed by a one-time key, so its author cannot tell the platform from anyone else. On the public address (`RELAYS_PUBLIC`): authorized merchant devices may write 7710, 37710, 17710/17711 (root) and 1059/21059 addressed to platform or merchant keys. Anyone else: rejected |
 | Reads of 1059 / 21059 | Only by a NIP-42-authenticated client whose pubkey equals the wrap's `p` tag. The claim page authenticates *as* the claim key |
 | Public reads | 7715, 17710, 17711, 37710, 7710 (public requests) |
 | Limits | 64 KiB per event; per-pubkey rate limits; per-IP connection limits; NIP-13 proof of work required for unauthenticated publishing to the public mirror |
@@ -449,7 +482,15 @@ strfry is chosen because it is a mature C++ relay with LMDB storage, built-in ne
 
 ### 8.3 Durability model
 
-Relays are a **cache with signatures**, not storage of record. Every event the platform signs is first written to the archive via the event stream, then published. If every relay lost its data, the platform could republish everything from the archive, and every signature would still verify. Conversely, data found only on a relay and not in the ledger has no financial effect. The ledger always wins.
+Relays are a **cache with signatures**, not storage of record. Every event the platform signs is first written to the archive, then published. If every relay lost its data, the platform could republish everything from the archive, and every signature would still verify. Conversely, data found only on a relay and not in the ledger has no financial effect. The ledger always wins.
+
+**As built.** The archive is the table `nostr_events`, written in the same transaction as what the event documents: a sale and its receipt, a closed day with its statements and root. In that transaction one row per copy goes into a queue (`nostr_deliveries`): the claim key's, the root key's, each phone's, each mirror's.
+
+- **Sending.** A receipt leaves at once, everything else within a second. A copy is delivered when two of the platform's relays have answered `OK true` (one, when there is only one, or for a relay outside the platform).
+- **Trying again.** After 5 s, 30 s, 2 min, 10 min, 1 h, then every 3 h for 72 hours. The wrap is stored before it is first sent, so every attempt sends the same event and a relay that has it already changes nothing. A server that stops loses nothing: another one goes on.
+- **No holding up.** Relays the platform does not run are served by a loop of their own, so a mirror that hangs delays no receipt.
+- **Giving up.** After 72 hours, once the copy has expired, or at once when no relay could take it (it is larger than 64 KiB).
+- **Republishing.** `platform nostr-republish -since …` sends a period's events again to everybody who gets one, from the archive ([runbook §4.20](../integration/operations-runbook.md#420-relays-that-were-down-or-lost-events)).
 
 ### 8.4 Capacity
 
@@ -462,7 +503,7 @@ At 1 million card transactions a day: about 6 events per transaction (two receip
 | Pair | Mechanism | Detects |
 |------|-----------|---------|
 | Relay ↔ relay | Negentropy set reconciliation (NIP-77), continuous | Events missing on one relay |
-| Ledger ↔ relays | Every outbox event has an expected event ID. A sweeper checks that every expected ID is on at least two relays within 60 s | Lost publishes |
+| Ledger ↔ relays | Every copy of every signed event waits in the queue until enough relays have accepted it (§8.3). `goonerspay_nostr_late` counts those still waiting after 60 s | Lost publishes |
 | Device ↔ platform | Ephemeral 27711 / 27712 exchange ([`nostr/examples/27711-reconciliation.json`](../nostr/examples/27711-reconciliation.json)): the device sends its journal head (`seq`, ID) and receipt count, and the platform answers `consistent`, `device_behind` (with missing receipt IDs), `platform_behind` (asks for journal entries) or `fork_detected` | Missing receipts, unpublished journals, cloned devices |
 | Statement ↔ device journal | The merchant app compares each daily statement's lines with its own journal `auth_result` entries | Omitted or invented transactions |
 

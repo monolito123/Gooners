@@ -50,6 +50,7 @@ var opsCommands = map[string]func(context.Context, []string) error{
 	"recon-resolve":       reconResolve,
 	"recon-allocate":      reconAllocate,
 	"recon-custody":       reconCustody,
+	"nostr-republish":     nostrRepublish,
 	"outcomes":            outcomes,
 	"outcome-decide":      outcomeDecide,
 	"deposit-decide":      depositDecide,
@@ -703,6 +704,47 @@ func withPlatform(ctx context.Context, f func(*payments.Service) error) error {
 		}
 		return f(payments.New(payments.Config{Env: c.Env, PlatformDocument: c.PlatformDocument, ReportingName: c.ReportingName, ReportingURL: c.ReportingURL},
 			payments.Deps{Pool: pool, Ledger: ledger.New(pool, log), Exchanges: ex, FX: currencyProvider(c), Logger: log}))
+	})
+}
+
+// nostrRepublish has the running platform send again what it signed in a period: relays lost it, or
+// were down for longer than a copy is retried (runbook §4.20).
+func nostrRepublish(ctx context.Context, args []string) error {
+	var since, until string
+	var kind int
+	o, err := newPlatformOps("nostr-republish", args, func(fs *flag.FlagSet) {
+		fs.StringVar(&since, "since", "", "signed from this moment on (RFC 3339, or a Brasília date)")
+		fs.StringVar(&until, "until", "", "signed before this moment (now when absent)")
+		fs.IntVar(&kind, "kind", 0, "one kind only: 7711 receipts, 7712 adjustments, 7713 statements, 7715 roots")
+	})
+	if err != nil {
+		return err
+	}
+	moment := func(v string) (time.Time, error) {
+		if t, err := time.ParseInLocation("2006-01-02", v, payments.BRT); err == nil {
+			return t, nil
+		}
+		return time.Parse(time.RFC3339, v)
+	}
+	from, err := moment(since)
+	if err != nil {
+		return fmt.Errorf("-since: %w", err)
+	}
+	to := time.Now()
+	if until != "" {
+		if to, err = moment(until); err != nil {
+			return fmt.Errorf("-until: %w", err)
+		}
+	}
+	if err := o.requireActor(ctx); err != nil {
+		return err
+	}
+	return withService(ctx, func(svc *payments.Service) error {
+		n, err := svc.Republish(ctx, from, to, kind, *o.reason, "ops:"+*o.actor)
+		if err != nil {
+			return err
+		}
+		return printJSON(map[string]int64{"copies": n})
 	})
 }
 

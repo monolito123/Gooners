@@ -53,7 +53,7 @@ func TestDUKPTStandardExamples(t *testing.T) {
 // data in its fields, only DE 55's objects in the EMV data, track 2 with its separator.
 func TestDUKPTCardData(t *testing.T) {
 	bdk := mustHex("0123456789ABCDEFFEDCBA9876543210")
-	tlv := mustHex("5A0847617390010101195F24032912315F340101" + "4F07A0000000031010" +
+	tlv := mustHex("5A0847617390010101195F24032912315F340101" + "4F07A0000000031010" + "500C56495341204352454449544F" +
 		"57114761739001010119D2912201114380448F" + // track 2 equivalent, F-padded
 		"9F2608A1B2C3D4E5F607089F2701809F3704C0FFEE119F3602001C9A032611089C0100" + "5F2002544F") // 5F20: the name never reaches DE 55
 	ksn := "FFFF9876543210E00007"
@@ -65,11 +65,11 @@ func TestDUKPTCardData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.PAN != "4761739001010119" || c.Expiry != "2912" || c.PANSequence != "01" || c.AID != "A0000000031010" ||
+	if c.PAN != "4761739001010119" || c.Expiry != "2912" || c.PANSequence != "01" || c.AID != "A0000000031010" || c.Label != "VISA CREDITO" ||
 		c.Track2 != "4761739001010119=2912201114380448" {
 		t.Fatalf("%+v", c)
 	}
-	if strings.Contains(c.EMVHex, "4761739001010119") || strings.Contains(c.EMVHex, "5F20") || !strings.Contains(c.EMVHex, "9F2608A1B2C3D4E5F607") {
+	if strings.Contains(c.EMVHex, "4761739001010119") || strings.Contains(c.EMVHex, "5F20") || strings.Contains(c.EMVHex, "500C") || !strings.Contains(c.EMVHex, "9F2608A1B2C3D4E5F607") {
 		t.Fatalf("DE 55 data %s", c.EMVHex)
 	}
 	// Another counter's key does not open it; another format is refused.

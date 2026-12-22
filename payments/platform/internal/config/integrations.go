@@ -376,6 +376,13 @@ func (c *Config) Integrations() []Integration {
 			i.State, i.Detail = Live, strings.Join(c.Relays, ", ")
 		}
 		add(i)
+		mr := Integration{Name: "Transparency mirrors", For: "the daily root on public relays that somebody else runs (docs/03 §6.6)", Settings: []string{"TRANSPARENCY_MIRRORS"}}
+		if len(c.RootMirrors) == 0 {
+			mr.State, mr.Detail = Off, "the daily root is on the platform's own relays only: name at least two public ones"
+		} else {
+			mr.State, mr.Detail = Live, strings.Join(c.RootMirrors, ", ")
+		}
+		add(mr)
 		cp := Integration{Name: "Receipt claim page", For: "the static page the receipt QR opens (docs/03 §3.2)", Settings: []string{"RECEIPT_CLAIM_BASE"}, Production: true}
 		if strings.HasPrefix(c.ClaimBase, "https://") && !strings.Contains(c.ClaimBase, "goonerspay.example") {
 			cp.State, cp.Detail = Live, c.ClaimBase

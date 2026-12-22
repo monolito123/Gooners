@@ -49,6 +49,9 @@ func TestDigitalAssetsInternationalAndB3(t *testing.T) {
 	if got := wallet() - start; got != 98_50 {
 		t.Fatalf("the wallet got %d, want R$ 100,00 less the 1,5%% fee", got)
 	}
+	if _, r := st.call("GET", "/v1/payment-intents/"+cp["id"].(string)+"/receipt", nil, 200); !strings.Contains(str(r["receipt"].(map[string]any)["content"]), `"asset":"USDT"`) {
+		t.Fatalf("its signed receipt: %v", r)
+	}
 	st.call("POST", "/v1/sandbox/crypto/payments/"+cp["id"].(string), nil, 404)                          // nothing pending any more
 	st.call("POST", "/v1/refunds", map[string]any{"payment_intent_id": cp["id"], "amount": 100_00}, 409) // returned in crypto, by hand
 

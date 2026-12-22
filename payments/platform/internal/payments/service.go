@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"sync"
 	"time"
 
@@ -57,9 +58,11 @@ type Config struct {
 	Programmes  []risk.Programme
 	// RebindHold is how long money may not leave a merchant after its root key was replaced
 	// (docs/03 §4.4). Default 24 hours.
-	RebindHold  time.Duration
-	RelayURL    string
-	NIP05Domain string
+	RebindHold time.Duration
+	RelayURL   string
+	// RootMirrors are public relays the platform does not run, which get the daily public
+	// roots too (docs/03 §6.6).
+	RootMirrors []string
 	// TerminalURL is the terminal listener's address (https), sent with each certificate.
 	TerminalURL string
 	Now         func() time.Time
@@ -139,8 +142,10 @@ type Service struct {
 	ots          *ots.Client
 	worm         worm.Store
 	play         *attest.PlayIntegrity
-	opened       sync.Map   // tenant/account → true: ledger accounts opened (crypto.go)
-	blocks       blockCache // app versions stopped (versions.go)
+	outside      *http.Client  // to addresses somebody else gave: public ones only, outside the sandbox
+	nostrDue     chan struct{} // something was queued for the relays (nostr.go)
+	opened       sync.Map      // tenant/account → true: ledger accounts opened (crypto.go)
+	blocks       blockCache    // app versions stopped (versions.go)
 }
 
 // Deps are the service's collaborators. Pix, Payout, Receipts and Publisher are optional.
@@ -237,9 +242,11 @@ func New(cfg Config, d Deps) *Service {
 	if cfg.TravelRuleRetention <= 0 {
 		cfg.TravelRuleRetention = 10 * 365 * 24 * time.Hour
 	}
-	return &Service{cfg: cfg, pool: d.Pool, ledger: d.Ledger, sw: d.Switch, vault: d.Vault, dec: d.Decryptor, pins: d.PINs,
+	s := &Service{cfg: cfg, pool: d.Pool, ledger: d.Ledger, sw: d.Switch, vault: d.Vault, dec: d.Decryptor, pins: d.PINs,
 		pix: d.Pix, payout: d.Payout, receipts: d.Receipts, publisher: d.Publisher, attest: d.Attestor, transparency: d.Transparency, registrar: d.Registrar, log: d.Logger,
-		exchanges: d.Exchanges, fx: d.FX, broker: d.Broker, screener: d.Screener, senders: d.Senders, travelRule: d.TravelRule, terminalCA: d.TerminalCA, kyb: d.KYB, stamps: d.Timestamps, ots: d.OpenTimestamps, worm: d.Audit, play: d.PlayIntegrity}
+		exchanges: d.Exchanges, fx: d.FX, broker: d.Broker, screener: d.Screener, senders: d.Senders, travelRule: d.TravelRule, terminalCA: d.TerminalCA, kyb: d.KYB, stamps: d.Timestamps, ots: d.OpenTimestamps, worm: d.Audit, play: d.PlayIntegrity, nostrDue: make(chan struct{}, 1)}
+	s.outside = s.WebhookPolicy().Client(10 * time.Second)
+	return s
 }
 
 // Errors surfaced to the API as problem details.

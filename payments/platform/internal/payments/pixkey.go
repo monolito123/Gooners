@@ -67,6 +67,14 @@ func ValidCNPJ(s string) bool {
 		mod11(s[:12], []int{5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2}) == s[12] && mod11(s[:13], []int{6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2}) == s[13]
 }
 
+// formatCNPJ writes a CNPJ as people read it; anything else gives "".
+func formatCNPJ(d string) string {
+	if !ValidCNPJ(d) {
+		return ""
+	}
+	return d[:2] + "." + d[2:5] + "." + d[5:8] + "/" + d[8:12] + "-" + d[12:]
+}
+
 func mod11(s string, weights []int) byte {
 	sum := 0
 	for i, w := range weights {

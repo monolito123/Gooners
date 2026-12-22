@@ -579,6 +579,8 @@ A refund takes the money from the merchant first and gives it to the customer se
 
 Without `amount`, everything that is left is refunded: what was captured, less earlier refunds, less what the payer's bank took back under the MED, less a chargeback that was accepted or lost. While a dispute is open a refund answers `409`, because the chargeback already returns the money. `reason` is `requested_by_customer`, `duplicate`, `fraudulent` or `product_not_received`. A cancellation's `reason` is optional: `requested_by_customer`, `duplicate`, `fraudulent` or `abandoned`, shown on the payment as `cancellation_reason`.
 
+Every refund, same-day cancellation, MED return, chargeback and won chargeback is also signed by the platform as a note on the sale's receipt, which the customer sees behind the same QR code ([03 §3.5](03-nostr-layer.md#35-what-changes-a-sale-kind-7712)). `GET /v1/payment-intents/{id}/receipt` returns the signed receipt and those notes.
+
 ### 4.7 Payment methods (vault, CDE)
 
 **Not built: it belongs to card-not-present.** A stored card is only ever charged without the card in hand, so this endpoint comes with the card-not-present stack and not before it: an EMVCo-certified 3DS server and the directory servers' enrollment through the sponsor ([01 §4](01-acquiring-engine.md#4-emv-3-d-secure-card-not-present)), network-token requestor onboarding with Visa (VTS) and Mastercard (MDES) ([01 §5](01-acquiring-engine.md#5-tokenization-vts-and-mdes)), hosted fields that keep card numbers off merchants' servers, and the sponsor's approval for online sales. Each is a contract or a certification with a counterparty, not code this repository can finish alone. Until then the vault host does not route it (`404`) and `confirm` with a card answers `501`. The vault itself is built and in use: card-present sales store their card numbers in it, encrypted with data keys the KMS key wraps, for refunds and the fraud shield's card fingerprints.
@@ -1221,8 +1223,8 @@ Receivers must reject timestamps more than 5 minutes old, compare signatures in 
 ### 10.2 Semantics
 
 - **At least once.** Receivers deduplicate on `webhook-id`.
-- **Ordered per object.** Events for one object (say one payment intent) are delivered in sequence. A failed delivery blocks later events *for that object only*.
-- **Retries**: 5 s, 30 s, 2 min, 10 min, 1 h, then every 3 h for 3 days. After that the endpoint is disabled and the partner is alerted. `POST /v1/webhook-endpoints/{id}/replay` replays a time range.
+- **Not ordered.** Events are sent in the order they happen, but one that fails is retried later without holding up the ones after it, so `refund.succeeded` can arrive before `payment_intent.captured`. Rely on the state in the payload and on its `created_at`, or fetch the object.
+- **Retries**: 5 s, 30 s, 2 min, 10 min, 1 h, then every 3 h for 3 days. After that this delivery is given up, and the endpoint goes on getting new events. `POST /v1/webhook-endpoints/{id}/replay` sends a time range again.
 - **Thin by default.** Payloads carry the object's current state. Sensitive objects (disputes, KYB) carry only the ID and are fetched with an authenticated `GET`.
 - **Nostr mirror.** Merchants can also receive the same events as NIP-17 encrypted messages on their relays ([03 §5](03-nostr-layer.md#5-merchant-notifications)), which needs no public HTTPS endpoint.
 
@@ -1701,6 +1703,7 @@ An invalid payload or an address that is not the platform's answers `{"status": 
 | GET | `/v1/transparency/{date}` | api | none (public) | Yes | The day's kind 7715 root |
 | GET | `/.well-known/nostr.json` | api | none (public, any origin) | Yes | NIP-05: the receipts and transparency keys and the relays; the receipt claim page (`/c`) checks receipts against it |
 | POST · GET | `/v1/terminal/journal` | api | app session | Yes | The device's kind 7714 journal; answers `missing` ranges and forks |
+| GET | `/v1/payment-intents/{id}/receipt` | api | `payments:read` or the merchant's session | Yes | The signed receipt (kind 7711) and what changed the sale since (kind 7712) |
 | GET | `/v1/payment-intents/{id}/journal` | api | `payments:read` | Yes | The devices' signed entries about a payment |
 | POST | `/v1/webhook-endpoints` · `/{id}/replay` · `/{id}/rotate-secret` | api | `webhooks:write` | Key | Rotation keeps the old secret signing for an overlap |
 | GET · DELETE | `/v1/webhook-endpoints` · `/{id}` | api | `webhooks:write` | Yes | List and read (never secrets); DELETE stops an endpoint for good, audited |

@@ -398,6 +398,18 @@ func (s *Server) getIntent(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, pi)
 }
 
+func (s *Server) signedReceipt(w http.ResponseWriter, r *http.Request) {
+	if !s.ownIntent(w, r, r.PathValue("id")) {
+		return
+	}
+	out, err := s.svc.GetReceipt(r.Context(), from(r.Context()).tenantID, r.PathValue("id"))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
 func (s *Server) confirmIntent(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		PaymentMethodType string `json:"payment_method_type"`

@@ -171,6 +171,11 @@ func (s *Service) RunPeriodic(ctx context.Context, holder string) {
 		} else if n > 0 {
 			s.log.Info("risk assessments past retention deleted", "count", n)
 		}
+		if n, err := s.PurgeNostrDeliveries(ctx, now); err != nil {
+			s.log.Error("purge nostr deliveries", "err", err)
+		} else if n > 0 {
+			s.log.Info("old nostr deliveries deleted", "count", n)
+		}
 		if c, err := s.VerifyAuditChain(ctx); err != nil {
 			s.log.Error("verify the audit trail", "err", err)
 		} else if c.OK() {
@@ -300,7 +305,7 @@ var (
 	mDisputes       = metrics.Default.Counter("goonerspay_disputes_opened_total", "Chargebacks received.", "scheme")
 	mMED            = metrics.Default.Counter("goonerspay_pix_med_returns_total", "Pix returned under the MED.", "natureza")
 	mGivenUp        = metrics.Default.Counter("goonerspay_payments_given_up_total", "Approved cards that did not become a sale and were reversed, by reason.", "reason")
-	mUnwrapped      = metrics.Default.Counter("goonerspay_statements_not_wrapped_total", "Statements too large to be sent over Nostr; the merchant reads them from the API.")
+	mTooLarge       = metrics.Default.Counter("goonerspay_nostr_too_large_total", "Copies of statements too large for relays; the merchant reads those from the API.")
 	mAdvanceLimited = metrics.Default.Counter("goonerspay_advances_limited_total", "Instant releases and payout advances a merchant's exposure limit stopped.", "flow")
 )
 
@@ -350,8 +355,15 @@ func (s *Service) RegisterMetrics(r *metrics.Registry) {
 	grouped("goonerspay_payments_interrupted", "Payments left halfway for over 5 minutes, by channel. The periodic jobs end them, so this stays at zero.", "channel",
 		`SELECT channel, count(*) FROM payment_intents p WHERE status = 'processing' AND updated_at < now() - interval '5 minutes'
 			AND NOT EXISTS (SELECT 1 FROM crypto_charges c WHERE c.payment_intent_id = p.id) GROUP BY channel`)
-	count("goonerspay_receipts_missing", "Sales captured over 5 minutes ago whose receipt is not signed yet.",
-		`SELECT count(*) FROM payment_intents WHERE receipt_input IS NOT NULL AND captured_at < now() - interval '5 minutes'`)
+	count("goonerspay_receipts_missing", "Sales of over 5 minutes ago without a signed receipt, and changes to sales without their signed note.",
+		`SELECT (SELECT count(*) FROM payment_intents WHERE receipt_input IS NOT NULL AND captured_at < now() - interval '5 minutes')
+			+ (SELECT count(*) FROM adjustments a JOIN payment_intents p ON p.id = a.payment_intent_id
+				WHERE a.event_id IS NULL AND a.occurred_at < now() - interval '5 minutes' AND p.receipt_event_id IS NOT NULL)`)
+	grouped("goonerspay_nostr_late", "Copies of signed events that have not reached enough relays for over a minute, by whose relays: the platform's, or ones somebody named.", "relays",
+		`SELECT CASE WHEN relays = '{}' THEN 'platform' ELSE 'named' END, count(*) FROM nostr_deliveries
+			WHERE delivered_at IS NULL AND abandoned_at IS NULL AND queued_at < now() - interval '1 minute' GROUP BY 1`)
+	grouped("goonerspay_nostr_abandoned", "Copies of signed events that were given up in the last 7 days, by whose relays. platform nostr-republish sends them again.", "relays",
+		`SELECT CASE WHEN relays = '{}' THEN 'platform' ELSE 'named' END, count(*) FROM nostr_deliveries WHERE abandoned_at > now() - interval '7 days' GROUP BY 1`)
 	grouped("goonerspay_disputes_open", "Open disputes by status.", "status",
 		`SELECT status, count(*) FROM disputes WHERE status IN ('evidence_required', 'represented', 'pre_arbitration') GROUP BY status`)
 	grouped("goonerspay_recon_exceptions_open", "Unresolved reconciliation exceptions by kind.", "kind",

@@ -68,8 +68,16 @@ func TestGiftWrapsAreReadOnlyByTheirRecipient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := (&receipts.Publisher{Relays: []string{url}}).Publish(context.Background(), issued.ClaimWrap, issued.MerchantWrap); err != nil {
-		t.Fatalf("publish: %v", err)
+	_, claimWrap, err := nostr.Wrap(issued.Receipt, signerKey, issued.ClaimKey, nostr.WrapOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, merchantWrap, err := nostr.Wrap(issued.Receipt, signerKey, merchant.PubHex, nostr.WrapOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if errs := (&receipts.Publisher{Relays: []string{url}}).Publish(context.Background(), claimWrap, merchantWrap); errs[0] != nil || errs[1] != nil {
+		t.Fatalf("publish: %v", errs)
 	}
 	claimHex := strings.SplitN(issued.ClaimURL, "#k=", 2)[1]
 	claim, _ := nostr.KeysFromHex(claimHex)
@@ -93,7 +101,7 @@ func TestGiftWrapsAreReadOnlyByTheirRecipient(t *testing.T) {
 	if f := c.next(); f[0] != "OK" || f[2] != true {
 		t.Fatalf("auth: %v", f)
 	}
-	if !r.Claimed(issued.ClaimWrap.ID).IsZero() {
+	if !r.Claimed(claimWrap.ID).IsZero() {
 		t.Fatal("claimed before it was read")
 	}
 	c.send("REQ", "r2", filter)
@@ -111,7 +119,7 @@ func TestGiftWrapsAreReadOnlyByTheirRecipient(t *testing.T) {
 	if f := c.next(); f[0] != "EOSE" {
 		t.Fatalf("%v", f)
 	}
-	if r.Claimed(issued.ClaimWrap.ID).IsZero() {
+	if r.Claimed(claimWrap.ID).IsZero() {
 		t.Fatal("the claim was not recorded")
 	}
 	// The merchant's copy is not the claim key's to read.

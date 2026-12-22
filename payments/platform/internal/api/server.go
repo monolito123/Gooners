@@ -179,6 +179,7 @@ func (s *Server) Handler() http.Handler {
 	route("POST /v1/payment-intents", "payments:write", true, s.createIntent)
 	route("GET /v1/payment-intents", "payments:read", false, s.listIntents)
 	route("GET /v1/payment-intents/{id}", "payments:read", false, s.getIntent)
+	route("GET /v1/payment-intents/{id}/receipt", "payments:read", false, s.signedReceipt)
 	route("POST /v1/payment-intents/{id}/confirm", "payments:write", true, s.confirmIntent)
 	route("POST /v1/payment-intents/{id}/capture", "payments:write", true, s.captureIntent)
 	route("POST /v1/payment-intents/{id}/cancel", "payments:write", true, s.cancelIntent)

@@ -1,5 +1,5 @@
 {
-  "id": "05e6328f867c6cefd3c2bbc8f880bc7713dc63f4f68dd49f825659993cd96cdd",
+  "id": "b41534591191987727a04f4cb1366bdeeb1e25e9a54693b7612a4fffb1efe986",
   "pubkey": "efdc9ee499d020d1fd772e619bf637377a9384624aaf4830e3b2740f84ff15f6",
   "created_at": 1793302930,
   "kind": 7712,
@@ -15,6 +15,6 @@
       "receipt"
     ]
   ],
-  "content": "{\"amount\":{\"currency\":\"BRL\",\"exponent\":2,\"value\":10000},\"payment_intent_id\":\"pi_01JBK8V6B5N4M3Q2W1E0R9T8Y7\",\"processed_at\":\"2026-10-29T19:42:10Z\",\"reason\":\"requested_by_customer\",\"refund_id\":\"re_01JBMQ0A9S8D7F6G5H4J3K2M1N\",\"type\":\"refund\",\"v\":1}",
-  "sig": "34a034ea1ae116c1e664465902229fedbba7f21f29131d4912f6d086dee630a47ca29bb28e231dc45d0044e5f6c78d31c5d09f8c0c50483129c47d810349060d"
+  "content": "{\"adjustment_id\":\"adj_01JBMQ0A9S8D7F6G5H4J3K2M1P\",\"amount\":{\"currency\":\"BRL\",\"exponent\":2,\"value\":10000},\"payment_intent_id\":\"pi_01JBK8V6B5N4M3Q2W1E0R9T8Y7\",\"processed_at\":\"2026-10-29T19:42:10Z\",\"reason\":\"requested_by_customer\",\"refund_id\":\"re_01JBMQ0A9S8D7F6G5H4J3K2M1N\",\"type\":\"refund\",\"v\":1}",
+  "sig": "f1974a6875e19c41156da67eb3148785078d8ee3a932651f9d4ca2262b3add8f2ce4a5681f2bdfae2f1867acbb3ac26ce7359c86837c35cd80afb0856a568f0b"
 }

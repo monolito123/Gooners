@@ -13,6 +13,7 @@ import (
 
 	"github.com/monolito123/Gooners/payments/platform/internal/ids"
 	"github.com/monolito123/Gooners/payments/platform/internal/transparency"
+	"github.com/monolito123/Gooners/payments/platform/internal/webhooks"
 	"github.com/monolito123/Gooners/payments/platform/pkg/nostr"
 )
 
@@ -142,7 +143,7 @@ type statementDraft struct {
 
 // CloseDay builds every merchant's statement for the Brasília business day of day, the
 // day's padded log and its signed root chained to the previous one, stores them in one
-// transaction and publishes them. Closing a day twice returns the stored root. Every sale and
+// transaction and queues them for the relays (nostr.go). Closing a day twice returns the stored root. Every sale and
 // every adjustment is listed by exactly one statement: its day's, or, when it was not ready by
 // then, the next one's.
 func (s *Service) CloseDay(ctx context.Context, day time.Time) (*TransparencyRoot, error) {
@@ -225,6 +226,13 @@ func (s *Service) CloseDay(ctx context.Context, day time.Time) (*TransparencyRoo
 			start, rootEv.ID, hex.EncodeToString(log.Root), len(log.Leaves), prev, rootJSON); err != nil {
 			return err
 		}
+		roots := []addressee{{role: forEverybody}}
+		for _, m := range s.cfg.RootMirrors {
+			roots = append(roots, addressee{role: forEverybody, relays: []string{m}})
+		}
+		if err := s.keepEvent(ctx, tx, rootEv, "", "", "", roots); err != nil {
+			return err
+		}
 		for _, x := range out {
 			t := x.dr.body["totals"].(map[string]any)
 			evJSON, _ := json.Marshal(x.ev)
@@ -238,6 +246,17 @@ func (s *Service) CloseDay(ctx context.Context, day time.Time) (*TransparencyRoo
 				x.id, x.dr.tenant, x.dr.merchant, start, x.dr.st.Currency, t["gross"], t["fees"], t["refunds"], t["chargebacks"], t["net"],
 				len(x.dr.st.Lines), receiptIDs, x.dr.body["receipts_root"], x.dr.commitment, x.dr.salt, x.index,
 				transparency.HexPath(transparency.AuditPath(x.index, log.Leaves)), x.ev.ID, evJSON); err != nil {
+				return err
+			}
+			copies := []addressee{{role: forMerchant, key: x.dr.rootPub}}
+			for _, d := range x.dr.devices {
+				copies = append(copies, addressee{role: forDevice, key: d})
+			}
+			if err := s.keepEvent(ctx, tx, x.ev, x.dr.tenant, x.dr.merchant, "", copies); err != nil {
+				return err
+			}
+			if err := webhooks.Enqueue(ctx, tx, x.dr.tenant, "settlement.published", map[string]any{"id": x.id, "object": "settlement", "merchant_id": x.dr.merchant,
+				"date": date, "net": t["net"], "statement_event_id": x.ev.ID, "root_event_id": rootEv.ID}); err != nil {
 				return err
 			}
 			// Each sale and adjustment is on one statement only.
@@ -260,35 +279,7 @@ func (s *Service) CloseDay(ctx context.Context, day time.Time) (*TransparencyRoo
 		return nil, err
 	}
 
-	// Publish the public root and gift-wrap each statement to the merchant's root key and devices.
-	events := []*nostr.Event{rootEv}
-	for _, x := range out {
-		for _, pub := range append([]string{x.dr.rootPub}, x.dr.devices...) {
-			if pub == "" {
-				continue
-			}
-			_, w, err := nostr.Wrap(x.ev, s.receipts.Author, pub, nostr.WrapOptions{})
-			if err != nil {
-				// A day of more than some 270 sales does not fit in a gift wrap (docs/03 §6.2):
-				// the merchant reads it from the API.
-				mUnwrapped.Inc()
-				s.log.Warn("a statement is not sent over Nostr", "settlement", x.id, "lines", len(x.dr.st.Lines), "err", err)
-				break
-			}
-			events = append(events, w)
-		}
-		s.notify(ctx, x.dr.tenant, "settlement.published", map[string]any{"id": x.id, "object": "settlement", "merchant_id": x.dr.merchant,
-			"date": date, "net": x.dr.body["totals"].(map[string]any)["net"], "statement_event_id": x.ev.ID, "root_event_id": rootEv.ID})
-	}
-	if s.publisher != nil {
-		go func() {
-			c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-			defer cancel()
-			if _, err := s.publisher.Publish(c, events...); err != nil {
-				s.log.Warn("publish statements", "date", date, "err", err)
-			}
-		}()
-	}
+	s.wakeNostr()
 	s.log.Info("day closed", "date", date, "statements", len(out), "tree_size", len(log.Leaves), "root_event", rootEv.ID)
 	return s.GetTransparencyRoot(ctx, date)
 }

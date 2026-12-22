@@ -510,7 +510,7 @@ A write commits when three of five replicas acknowledge. Two are always availabl
 | One scheme circuit or carrier | — | Second carrier, then second site | Yes |
 | Cloudflare edge | Merchant API ingress | Apps and SDKs fall back to direct regional hostnames behind AWS Global Accelerator, published in the signed app config | Yes |
 | Kafka | Async effects pause | The outbox buffers in the database. Webhooks and receipts are delayed, money is not | Yes |
-| Relays | Receipts delayed | Republish from the archive when relays return ([03 §8.3](03-nostr-layer.md#83-durability-model)) | Yes |
+| Relays | Receipts delayed | Copies wait in a queue and go out when relays return; what was given up is republished from the archive ([03 §8.3](03-nostr-layer.md#83-durability-model)) | Yes |
 | Sponsor acquirer (Phase 1) | Card acceptance | Phase 1: none (single route; Pix stays up). Phase 2: route to direct adapters | Phase 2: yes |
 
 ### 5.3 Proving it

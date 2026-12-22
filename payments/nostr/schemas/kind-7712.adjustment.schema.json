@@ -1,13 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://spec.goonerspay.example/nostr/schemas/kind-7712.adjustment.schema.json",
-  "title": "Kind 7712: payment adjustment (refund, reversal, chargeback outcome) referencing a receipt",
+  "title": "Kind 7712: payment adjustment (what went back of a sale, or came back) referencing its receipt",
   "allOf": [{ "$ref": "common.schema.json#/$defs/event" }],
   "properties": {
     "kind": { "const": 7712 },
     "tags": {
       "allOf": [
-        { "$ref": "common.schema.json#/$defs/merchantTag" },
+        { "$ref": "common.schema.json#/$defs/merchantTagIfRooted" },
         { "contains": { "type": "array", "prefixItems": [{ "const": "e" }, { "$ref": "common.schema.json#/$defs/hex32" }] } }
       ]
     }
@@ -15,10 +15,12 @@
   "$defs": {
     "content": {
       "type": "object",
-      "required": ["v", "type", "payment_intent_id", "amount", "processed_at"],
+      "required": ["v", "adjustment_id", "type", "payment_intent_id", "amount", "processed_at"],
+      "additionalProperties": false,
       "properties": {
         "v": { "const": 1 },
-        "type": { "enum": ["refund", "reversal", "chargeback", "chargeback_reversed"] },
+        "adjustment_id": { "type": "string", "pattern": "^adj_[0-9A-Z]{26,27}$" },
+        "type": { "enum": ["refund", "reversal", "med_return", "chargeback", "chargeback_reversed"] },
         "refund_id": { "$ref": "common.schema.json#/$defs/ulid" },
         "payment_intent_id": { "$ref": "common.schema.json#/$defs/ulid" },
         "amount": { "$ref": "common.schema.json#/$defs/money" },

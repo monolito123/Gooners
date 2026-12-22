@@ -5,7 +5,7 @@
   "allOf": [{ "$ref": "common.schema.json#/$defs/event" }],
   "properties": {
     "kind": { "const": 7711 },
-    "tags": { "$ref": "common.schema.json#/$defs/merchantTag" }
+    "tags": { "$ref": "common.schema.json#/$defs/merchantTagIfRooted" }
   },
   "$defs": {
     "content": {
@@ -33,7 +33,7 @@
           "type": "object",
           "required": ["type"],
           "properties": {
-            "type": { "enum": ["card", "pix"] },
+            "type": { "enum": ["card", "pix", "crypto"] },
             "brand": { "enum": ["visa", "mastercard", "elo", "amex", "hipercard"] },
             "funding": { "enum": ["credit", "debit", "prepaid"] },
             "last4": { "type": "string", "pattern": "^[0-9]{4}$" },
@@ -41,7 +41,10 @@
             "aid": { "type": "string", "pattern": "^[0-9A-F]{10,32}$" },
             "entry_mode": { "enum": ["contactless", "chip", "ecommerce", "credential_on_file"] },
             "cvm": { "enum": ["no_cvm", "online_pin", "consumer_device_cvm", "signature"] },
-            "end_to_end_id": { "type": "string", "pattern": "^E[0-9]{8}[0-9]{12}[A-Za-z0-9]{11}$" }
+            "end_to_end_id": { "type": "string", "pattern": "^E[0-9]{8}[0-9]{12}[A-Za-z0-9]{11}$" },
+            "asset": { "type": "string" },
+            "network": { "type": "string" },
+            "txid": { "type": "string" }
           },
           "not": { "anyOf": [{ "required": ["pan"] }, { "required": ["number"] }, { "required": ["track2"] }] }
         },
@@ -62,6 +65,7 @@
           "properties": { "count": { "type": "integer", "minimum": 1 }, "type": { "enum": ["none", "merchant", "issuer"] } }
         },
         "settlement_date": { "type": "string", "format": "date" },
+        "paid_at": { "type": "string", "format": "date-time", "description": "When the sale was paid, on a receipt signed days later" },
         "fiscal_note": { "type": "string" }
       }
     }

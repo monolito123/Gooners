@@ -61,7 +61,7 @@ The software path translates TDES blocks with the BDK and the PIN key in memory.
 - **Keys at rest.** They are sealed under the KMS key (`signer seal -generate receipts,transparency -out keys.json`) and decrypted only in the signer's memory at start.
 - **Access.** It answers over mutual TLS only. `SIGNER_CLIENT_CA` is the platform's client CA, and `SIGNER_ALLOWED_CLIENTS` is an optional list of certificate fingerprints.
 - **What it signs.** Each key signs only its kinds:
-  - the receipts key: 7711, 13 and 7713;
+  - the receipts key: 7711, 7712, 13 and 7713;
   - the transparency key: 7715.
 - **Times.** It refuses times more than 72 hours old or 10 minutes ahead, and logs every signature.
 - **Client checks.** `signer.Remote` checks that what comes back is the event it sent, signed by that key.

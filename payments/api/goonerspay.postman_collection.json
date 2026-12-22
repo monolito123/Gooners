@@ -715,6 +715,37 @@
           }
         },
         {
+          "name": "A sale's signed receipt, and what changed the sale since",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Api-Version",
+                "value": "2026-10-01"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/payment-intents/:id/receipt",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "payment-intents",
+                ":id",
+                "receipt"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": ""
+                }
+              ]
+            },
+            "description": "A sale's signed receipt, and what changed the sale since\n\nThe events the platform signed (docs/03 §3): the receipt (kind 7711), and one adjustment (kind 7712) for each refund, same-day cancellation, MED return, chargeback and won chargeback after it, oldest first. The customer's QR code opens the same events from the relay. A receipt is signed right after the sale, and an adjustment within seconds. Without a signed receipt the answer is 404."
+          }
+        },
+        {
           "name": "Confirm with a card (3DS) or Pix",
           "request": {
             "method": "POST",

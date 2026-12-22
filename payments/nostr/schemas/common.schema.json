@@ -33,6 +33,14 @@
     "merchantTag": {
       "type": "array",
       "contains": { "type": "array", "prefixItems": [{ "const": "merchant" }, { "$ref": "#/$defs/hex32" }] }
+    },
+    "merchantTagIfRooted": {
+      "description": "A merchant that made no root key yet has no merchant tag.",
+      "type": "array",
+      "items": {
+        "if": { "prefixItems": [{ "const": "merchant" }] },
+        "then": { "minItems": 2, "prefixItems": [true, { "$ref": "#/$defs/hex32" }] }
+      }
     }
   }
 }

@@ -292,6 +292,8 @@ type TerminalResult struct {
 	Settlement     map[string]any  `json:"settlement,omitempty"`
 }
 
+var emvAID = regexp.MustCompile(`^[0-9A-F]{10,32}$`)
+
 // AuthorizeTerminal decrypts the card data, authorizes through the switch and, on approval,
 // captures: ledger journals, receivables, instant release when eligible, receipt, webhook.
 func (s *Service) AuthorizeTerminal(ctx context.Context, tenantID string, ta TerminalAuth) (*TerminalResult, error) {
@@ -380,6 +382,13 @@ func (s *Service) AuthorizeTerminal(ctx context.Context, tenantID string, ta Ter
 		return nil, err
 	}
 	cardView := map[string]any{"brand": brand, "last4": stored.Last4, "funding": funding}
+	method := map[string]any{"type": "card", "brand": brand, "funding": funding, "last4": stored.Last4, "entry_mode": "contactless", "cvm": cvm}
+	if aid := strings.ToUpper(card.AID); emvAID.MatchString(aid) {
+		method["aid"] = aid
+	}
+	if card.Label != "" {
+		method["application_label"] = card.Label
+	}
 	if act := ra.act(); act.Declines() || (act.StepsUp() && card.PINBlockHex == "") {
 		card = carddata.Card{}
 		out := &TerminalResult{PaymentIntentID: pi.ID, Status: "declined", DeclineCode: declineRisk, Card: cardView, CustomerMessage: failureMessage(declineRisk)}
@@ -467,7 +476,7 @@ func (s *Service) AuthorizeTerminal(ctx context.Context, tenantID string, ta Ter
 		return lost, nil
 	}
 	receipt := receiptInput{
-		Method:         map[string]any{"type": "card", "brand": brand, "funding": funding, "last4": stored.Last4, "entry_mode": "contactless", "cvm": cvm},
+		Method:         method,
 		Authorization:  map[string]any{"code": res.AuthCode, "rrn": res.RRN, "stan": res.NetworkSTAN, "terminal_id": ta.TerminalID, "approved_at": s.cfg.Now().UTC().Format(time.RFC3339)},
 		JournalEventID: ta.JournalEventID, At: s.cfg.Now(),
 	}

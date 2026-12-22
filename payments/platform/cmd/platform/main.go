@@ -63,7 +63,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -111,7 +110,7 @@ var log = slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: sl
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: platform serve|migrate|apikey|integrations|login|whoami|verify-ledger|release-due|settle|close-day|merchant-status|merchant-risk|merchant-tier|downgrades|downgrade-clear|root-rebinds|root-rebind|root-rebind-decide|root-rebind-code|app-versions|app-block|app-unblock|terminal-revoke|apikey-list|apikey-revoke|oauth-client|kyb|kyb-recheck|disputes-import|disputes-list|write-off|recon-card|recon-pix|recon-exceptions|recon-resolve|recon-allocate|recon-custody|outcomes|outcome-decide|deposit-decide|credit-decide|decripto|decripto-filed|compliance-cases|compliance-decide|audit-verify")
+		fmt.Fprintln(os.Stderr, "usage: platform serve|migrate|apikey|integrations|login|whoami|verify-ledger|release-due|settle|close-day|merchant-status|merchant-risk|merchant-tier|downgrades|downgrade-clear|root-rebinds|root-rebind|root-rebind-decide|root-rebind-code|app-versions|app-block|app-unblock|terminal-revoke|apikey-list|apikey-revoke|oauth-client|kyb|kyb-recheck|disputes-import|disputes-list|write-off|recon-card|recon-pix|recon-exceptions|recon-resolve|recon-allocate|recon-custody|nostr-republish|outcomes|outcome-decide|deposit-decide|credit-decide|decripto|decripto-filed|compliance-cases|compliance-decide|audit-verify")
 		os.Exit(2)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -563,7 +562,7 @@ func serve(ctx context.Context) error {
 		npub, _ := nostr.EncodeNpub(transparencyAuthor.Public())
 		log.Info("transparency signer", "npub", npub, "remote", c.SignerURL != "")
 	}
-	svc := payments.New(payments.Config{Env: c.Env, AcquirerID: c.AcquirerID, PixKey: c.PixKey, RelayURL: firstOr(c.Relays, ""), MaxPaymentAmount: c.MaxPaymentAmount, TransparencyPadTo: c.TransparencyPadTo, PlatformDocument: c.PlatformDocument, RiskMode: c.RiskMode,
+	svc := payments.New(payments.Config{Env: c.Env, AcquirerID: c.AcquirerID, PixKey: c.PixKey, RelayURL: firstOr(c.RelaysPublic, ""), RootMirrors: c.RootMirrors, MaxPaymentAmount: c.MaxPaymentAmount, TransparencyPadTo: c.TransparencyPadTo, PlatformDocument: c.PlatformDocument, RiskMode: c.RiskMode,
 		Limits: c.Advances.Limits, ReserveDays: c.Advances.ReserveDays, Programmes: c.Advances.Programmes, RebindHold: c.RebindHold,
 		ReportingName: c.ReportingName, ReportingURL: c.ReportingURL, PlatformLEI: c.PlatformLEI, TravelRuleThreshold: c.TravelRuleThreshold, TravelRuleReview: c.TravelRuleReview, TravelRuleRetention: c.TravelRuleRetention,
 		CryptoFeeBps: c.CryptoFeeBps, CryptoSpreadBps: c.CryptoSpreadBps, FXFeeBps: c.FXFeeBps, FXSpreadBps: c.FXSpreadBps, IOFOutBps: c.IOFOutBps, IOFInBps: c.IOFInBps,
@@ -591,6 +590,7 @@ func serve(ctx context.Context) error {
 		DisputeAlertsSecret: c.DisputeAlertsSecret}, svc, pool, log)
 	disp := &webhooks.Dispatcher{Pool: pool, Logger: log, Policy: svc.WebhookPolicy(), Secrets: v}
 	go disp.Run(ctx, time.Second)
+	go svc.RunNostr(ctx)
 	holder := fmt.Sprintf("%s-%d-%s", hostname(), os.Getpid(), ids.ULID()[20:])
 	go every(ctx, time.Minute, func() { svc.RunPeriodic(ctx, holder) })
 	svc.RegisterMetrics(metrics.Default)
@@ -897,7 +897,8 @@ func attestor(ctx context.Context, c *config.Config) (payments.Attestor, error) 
 }
 
 // closeDay closes a Brasília business day into statements and a transparency root by hand
-// (the serve process does it every night after StatementHour). Closing a day twice is a no-op.
+// (the serve process does it every night after StatementHour, and it sends what this command
+// signs). Closing a day twice is a no-op.
 func closeDay(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("close-day", flag.ExitOnError)
 	date := fs.String("date", time.Now().In(payments.BRT).AddDate(0, 0, -1).Format("2006-01-02"), "Brasília business day to close")
@@ -917,14 +918,13 @@ func closeDay(ctx context.Context, args []string) error {
 	if rcpt == nil || tr == nil {
 		return errors.New("close-day signs statements and the root: set SIGNER_URL (with SIGNER_TLS_*), or RECEIPTS_SECRET_HEX and TRANSPARENCY_SECRET_HEX in the sandbox")
 	}
-	padTo, _ := strconv.Atoi(os.Getenv("TRANSPARENCY_PAD_TO"))
 	return withDB(ctx, func(pool *pgxpool.Pool) error {
 		deps := payments.Deps{Pool: pool, Ledger: ledger.New(pool, log), Logger: log, Transparency: tr,
 			Receipts: &receipts.Issuer{Author: rcpt}}
-		if r := os.Getenv("RELAYS"); r != "" {
-			deps.Publisher = &receipts.Publisher{Relays: strings.Split(r, ",")}
+		if len(c.Relays) > 0 {
+			deps.Publisher = &receipts.Publisher{Relays: c.Relays}
 		}
-		root, err := payments.New(payments.Config{RelayURL: firstOr(strings.Split(os.Getenv("RELAYS"), ","), ""), TransparencyPadTo: padTo}, deps).CloseDay(ctx, day)
+		root, err := payments.New(payments.Config{RelayURL: firstOr(c.RelaysPublic, ""), RootMirrors: c.RootMirrors, TransparencyPadTo: c.TransparencyPadTo}, deps).CloseDay(ctx, day)
 		if err != nil {
 			return err
 		}

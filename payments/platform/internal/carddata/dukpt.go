@@ -1,6 +1,7 @@
 package carddata
 
 import (
+	"bytes"
 	"context"
 	"crypto/cipher"
 	"crypto/des" // #nosec G502 -- TDES DUKPT (ANSI X9.24-1) is what certified readers still send
@@ -160,7 +161,7 @@ func EncryptDUKPT(bdk []byte, ksnHex string, tlv []byte) ([]byte, error) {
 
 // FromTLV reads the card from the EMV data objects a reader encrypted: the PAN (5A), the
 // expiry (5F24), track 2 equivalent data (57), the PAN sequence number (5F34) and the
-// application (4F, or 84). Only the objects DE 55 may carry are kept as EMV data: account data
+// application (4F, or 84) with its label (50). Only the objects DE 55 may carry are kept as EMV data: account data
 // never travels in it.
 func FromTLV(b []byte) (Card, error) {
 	objs, err := emv.Parse(b)
@@ -189,6 +190,9 @@ func FromTLV(b []byte) (Card, error) {
 	c.PANSequence = m["5F34"]
 	if c.AID = m["4F"]; c.AID == "" {
 		c.AID = m["84"]
+	}
+	if b, err := hex.DecodeString(m["50"]); err == nil && len(b) <= 16 && !bytes.ContainsFunc(b, func(r rune) bool { return r < ' ' || r > '~' }) {
+		c.Label = strings.TrimSpace(string(b))
 	}
 	if len(c.PAN) < 12 || len(c.PAN) > 19 || strings.Trim(c.PAN, "0123456789") != "" {
 		return Card{}, errors.New("carddata: no account number in the card data")

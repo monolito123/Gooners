@@ -19,6 +19,7 @@ import (
 // records the claim.
 func TestReceiptClaim(t *testing.T) {
 	st := newStack(t)
+	st.runNostr()
 	merchant, _ := st.merchant(st.key)
 	_, term := st.call("POST", "/v1/terminals", map[string]any{"merchant_id": merchant}, 201)
 	piID := st.sale(merchant, term["terminal_id"].(string), 1990)

@@ -42,7 +42,7 @@ The sandbox runs every point on a simulator or a stand-in, which is why the whol
 | 15 | Android card reading (licensed MPoC SDK) | Tap on Android | Built (the seam, and a DUKPT emulator for the sandbox); Contract (the vendor's SDK) | Required for cards on Android |
 | 16 | iPhone card reading (Tap to Pay on iPhone, or a BLE PCI PTS reader) | Tap on iPhone | Built (the Tap to Pay adapter, not offered); Contract (Apple's entitlement, a provider) | Required for cards on iPhone |
 | 17 | App release settings (API URL, pins, platform keys) and the stores | Shipping the apps | Built | Required |
-| 18 | Nostr relays | Customer receipts, merchant copies, the public root | Built (client, and `relaysim` for the sandbox); production relays to run or contract | Required |
+| 18 | Nostr relays | Customer receipts and what changes them, merchant copies, the public root | Built (client, archive and delivery queue, and `relaysim` for the sandbox); production relays to run or contract | Required |
 | 19 | Receipt claim page and NIP-05 file | Opening the receipt QR | Built (served by the platform at `/c` and `/.well-known/nostr.json`) | Required |
 | 20 | Timestamp anchoring (RFC 3161: an ICP-Brasil TSA, DigiCert, Sectigo; OpenTimestamps) | Dating the daily roots independently | Built | Optional |
 | 21 | Partners' webhook endpoints | Event delivery | Built | Per partner |
@@ -95,7 +95,7 @@ Set `PUBLIC_TERMINAL_URL` to the listener's `https://` address as phones reach i
 | Outbound | Registrar | `REGISTRAR_URL` |
 | Outbound | Operators' identity provider | `OPERATOR_OIDC_ISSUER`: discovery and keys, and the back-office's token exchange |
 | Outbound | Google's attestation status list | `android.googleapis.com` |
-| Outbound | Relays | `RELAYS`, `wss://` |
+| Outbound | Relays | `RELAYS` and `TRANSPARENCY_MIRRORS`, `wss://` |
 | Outbound | Partners' webhook URLs | Anywhere public; private addresses are refused |
 | Outbound, with crypto | Exchanges | `api.binance.com`, `api.kraken.com`, `api.coinbase.com` |
 | Outbound, with crypto | Chain nodes and lists | `*_ESPLORA_URL`, `*_RPC_URL`, `TRON_API_URL`, `SANCTIONS_LISTS` URLs, `SCREENING_URL`, `SENDER_LOOKUP_URL` |
@@ -245,20 +245,25 @@ Release builds pair only over https. Shipping also needs:
 
 ## 6. Receipts and transparency
 
-**18. Nostr relays.** Set `RELAYS` (`wss://…`, comma-separated). `internal/receipts.Publisher` publishes, for every sale:
+**18. Nostr relays.** Set `RELAYS` (`wss://…`, comma-separated). The platform publishes to them:
 
-- the customer's gift wrap;
-- the merchant's copy;
+- each sale's receipt, wrapped to the customer's QR code and to the merchant;
+- a signed note, to the same keys, when money of the sale goes back ([03 §3.5](../docs/03-nostr-layer.md#35-what-changes-a-sale-kind-7712));
 - the daily statements;
 - the public root.
+
+Each copy waits in a queue until two relays have accepted it, and is tried again for 72 hours ([03 §8.3](../docs/03-nostr-layer.md#83-durability-model)). `platform nostr-republish` sends a period again when a relay lost it.
 
 The relays must:
 
 - accept kind 1059;
 - serve wraps only to a NIP-42-authenticated reader whose key the wrap names;
+- take events of up to 64 KiB;
 - honour NIP-40 expiration.
 
 Run them yourself or contract them, at least two.
+
+`TRANSPARENCY_MIRRORS` names public relays that somebody else runs. Only the daily root goes there. Choose at least two whose operators agree to keep kind 7715: many public relays drop kinds they do not know, or old events.
 
 Without relays the customer's receipt QR leads nowhere, so production requires them.
 

@@ -15,7 +15,6 @@ import (
 	"github.com/monolito123/Gooners/payments/platform/internal/pricing"
 	"github.com/monolito123/Gooners/payments/platform/internal/receipts"
 	"github.com/monolito123/Gooners/payments/platform/internal/webhooks"
-	"github.com/monolito123/Gooners/payments/platform/pkg/nostr"
 )
 
 // An approved card is either sold or given back, never left in between. Everything that makes it
@@ -379,8 +378,8 @@ func (s *Service) receiptJSON(in receiptInput) []byte {
 	return b
 }
 
-// issueReceipt signs a sale's receipt and publishes it. A payment has one receipt: the first one
-// recorded. One that cannot be signed now is signed by IssueMissingReceipts.
+// issueReceipt signs a sale's receipt, which then goes to the relays. A payment has one receipt: the
+// first one recorded. One that cannot be signed now is signed by IssueMissingReceipts.
 func (s *Service) issueReceipt(ctx context.Context, tenantID string, pi *Intent, m *Merchant, in receiptInput) map[string]any {
 	out, err := s.signReceipt(ctx, tenantID, pi, m, in)
 	if err != nil {
@@ -393,39 +392,30 @@ func (s *Service) signReceipt(ctx context.Context, tenantID string, pi *Intent, 
 	if s.receipts == nil {
 		return nil, nil
 	}
-	r := receipts.Receipt{PaymentIntentID: pi.ID, MerchantID: m.ID, MerchantName: m.TradeName, MerchantRootPub: m.rootPubHex, Amount: cmp.Or(pi.AmountCaptured, pi.Amount),
+	r := receipts.Receipt{PaymentIntentID: pi.ID, MerchantID: m.ID, MerchantName: m.TradeName, MerchantCNPJ: formatCNPJ(m.document), MerchantRootPub: m.rootPubHex, Amount: cmp.Or(pi.AmountCaptured, pi.Amount),
 		Currency: pi.Currency, Method: in.Method, Authorization: in.Authorization, Installments: pi.installments, InstallmentType: pi.installmentType,
 		SettlementDate: pricing.Date(in.At).Format("2006-01-02"), JournalEventID: in.JournalEventID, RelayURL: s.cfg.RelayURL, CreatedAt: in.At}
+	if now := s.cfg.Now(); now.Sub(in.At) > signedBack {
+		r.CreatedAt, r.PaidAt = now, in.At
+	}
 	issued, err := s.receipts.Issue(r)
 	if err != nil {
 		return nil, err
 	}
-	tag, err := s.pool.Exec(ctx, `UPDATE payment_intents SET receipt_event_id = $3, receipt_claim_url = $4, receipt_input = NULL WHERE tenant_id = $1 AND id = $2 AND receipt_event_id IS NULL`,
-		tenantID, pi.ID, issued.Receipt.ID, issued.ClaimURL)
-	if err != nil {
+	first := false
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE payment_intents SET receipt_event_id = $3, receipt_claim_url = $4, receipt_input = NULL WHERE tenant_id = $1 AND id = $2 AND receipt_event_id IS NULL`,
+			tenantID, pi.ID, issued.Receipt.ID, issued.ClaimURL)
+		if err != nil || tag.RowsAffected() == 0 {
+			return err // signed meanwhile
+		}
+		first = true
+		return s.keepEvent(ctx, tx, issued.Receipt, tenantID, m.ID, pi.ID, saleCopies(issued.ClaimKey, r.CreatedAt.Add(receipts.ClaimKept), pi.recipient, m.privateKey()))
+	})
+	if err != nil || !first {
 		return nil, err
 	}
-	if tag.RowsAffected() == 0 {
-		return nil, nil // signed meanwhile
-	}
-	evs := []*nostr.Event{issued.ClaimWrap}
-	if issued.MerchantWrap != nil {
-		evs = append(evs, issued.MerchantWrap)
-	}
-	if pi.recipient != "" {
-		if _, w, err := nostr.Wrap(issued.Receipt, s.receipts.Author, pi.recipient, nostr.WrapOptions{}); err == nil {
-			evs = append(evs, w) // the customer asked for the receipt in their own Nostr inbox
-		}
-	}
-	if s.publisher != nil {
-		go func() {
-			c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second) // publishing outlives the request
-			defer cancel()
-			if _, err := s.publisher.Publish(c, evs...); err != nil {
-				s.log.Warn("publish receipt", "payment_intent", pi.ID, "err", err) // republished from the archive by the sweeper (docs/03 §9)
-			}
-		}()
-	}
+	s.wakeNostr()
 	return map[string]any{"nostr_event_id": issued.Receipt.ID, "claim_qr": issued.ClaimURL}, nil
 }
 

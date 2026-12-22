@@ -31,9 +31,10 @@ import (
 	"github.com/monolito123/Gooners/payments/platform/pkg/nostr"
 )
 
-// DefaultKinds is what each key signs: receipts (7711), their seals (13) and daily statements
-// (7713) for the receipts key; the daily public root (7715) for the transparency key.
-const DefaultKinds = "receipts=7711,13,7713;transparency=7715"
+// DefaultKinds is what each key signs: receipts (7711), what changes them (7712), their seals (13)
+// and daily statements (7713) for the receipts key; the daily public root (7715) for the
+// transparency key.
+const DefaultKinds = "receipts=7711,7712,13,7713;transparency=7715"
 
 // ParseKinds reads "name=kind,kind;name=kind".
 func ParseKinds(s string) (map[string]map[int]bool, error) {

@@ -256,7 +256,10 @@ func StatementEvent(body map[string]any, commitment, saltHex string, rootEventID
 	if err != nil {
 		return nil, err
 	}
-	tags := [][]string{{"merchant", merchantRootPub}, {"e", rootEventID, relay, "transparency"}}
+	tags := [][]string{{"e", rootEventID, relay, "transparency"}}
+	if merchantRootPub != "" {
+		tags = append([][]string{{"merchant", merchantRootPub}}, tags...)
+	}
 	return &nostr.Event{CreatedAt: at.Unix(), Kind: KindStatement, Tags: tags, Content: c}, nil
 }
 

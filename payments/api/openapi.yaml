@@ -356,6 +356,28 @@ paths:
         default:
           $ref: "#/components/responses/Problem"
 
+  /v1/payment-intents/{id}/receipt:
+    get:
+      tags: [payments]
+      operationId: getSignedReceipt
+      summary: A sale's signed receipt, and what changed the sale since
+      description: |-
+        The events the platform signed (docs/03 §3): the receipt (kind 7711), and one adjustment (kind 7712) for each refund, same-day cancellation, MED return, chargeback and won chargeback after it, oldest first. The customer's QR code opens the same events from the relay. A receipt is signed right after the sale, and an adjustment within seconds. Without a signed receipt the answer is 404.
+      parameters:
+        - $ref: "#/components/parameters/ApiVersion"
+        - $ref: "#/components/parameters/PathId"
+      responses:
+        "200":
+          description: The signed events
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SignedReceipt"
+        "404":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+
   /v1/payment-intents/{id}/confirm:
     post:
       tags: [payments]
@@ -4736,6 +4758,24 @@ components:
             $ref: "#/components/schemas/Hex32"
         root:
           $ref: "#/components/schemas/Hex32"
+
+    SignedReceipt:
+      type: object
+      required: [object, payment_intent_id, receipt, adjustments]
+      properties:
+        object:
+          const: receipt
+        payment_intent_id:
+          $ref: "#/components/schemas/Id"
+        receipt:
+          description: Kind 7711
+          allOf:
+            - $ref: "#/components/schemas/NostrEvent"
+        adjustments:
+          type: array
+          description: Kind 7712, oldest first
+          items:
+            $ref: "#/components/schemas/NostrEvent"
 
     NostrEvent:
       type: object

@@ -613,8 +613,7 @@ func (s *Service) bookSale(ctx context.Context, tenantID, id string, x *sale) er
 		{Account: ledger.AccRevenueConversionFees, Direction: ledger.Credit, Amount: fee}}, result(raised-pi.Amount)...)
 	ps = nonZero(append(ps, ledger.SafeguardTopup(net)...))
 	now := s.cfg.Now()
-	receipt := receiptInput{Method: map[string]any{"type": "crypto", "asset": x.asset, "network": x.network, "txid": x.txid},
-		Authorization: map[string]any{"approved_at": now.UTC().Format(time.RFC3339)}, At: now}
+	receipt := receiptInput{Method: map[string]any{"type": "crypto", "asset": x.asset, "network": x.network, "txid": x.txid}, At: now}
 	posted, err := s.postAlso(ctx, tenantID, "crypto_settle:"+id, "crypto_settle", id, ps, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `UPDATE payment_intents SET status = $3, amount_captured = amount, fee = $4, settlement_mode = 'instant', captured_at = $5, receipt_input = $6, updated_at = now()
 			WHERE tenant_id = $1 AND id = $2`, tenantID, id, StatusCaptured, fee, now, s.receiptJSON(receipt)); err != nil {

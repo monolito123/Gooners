@@ -215,6 +215,7 @@ const adjustment = signEvent(
     tags: [['merchant', K.root.pk], ['e', refund.receipt, RELAY, 'receipt']],
     content: canonicalJson({
       v: 1,
+      adjustment_id: 'adj_01JBMQ0A9S8D7F6G5H4J3K2M1P',
       type: refund.type,
       refund_id: 're_01JBMQ0A9S8D7F6G5H4J3K2M1N',
       payment_intent_id: sales[3].pi,

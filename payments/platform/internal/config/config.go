@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"slices"
 	"strconv"
@@ -240,7 +241,10 @@ type Config struct {
 	// RelaysPublic are the relay addresses customers' browsers use (NIP-05, the claim page),
 	// when the platform publishes through private ones; the same as Relays by default.
 	RelaysPublic []string
-	ClaimBase    string
+	// RootMirrors are public relays that somebody else runs, which get the daily transparency
+	// roots too: the platform cannot take back what is on them (docs/03 §6.6).
+	RootMirrors []string
+	ClaimBase   string
 
 	BootstrapTenant  string
 	BootstrapCapital int64
@@ -280,6 +284,25 @@ func ReadAdvances() (a AdvanceSettings, err error) {
 		}
 	}
 	return a, nil
+}
+
+// list reads a comma-separated setting.
+func list(name string) (out []string) {
+	for _, v := range strings.Split(os.Getenv(name), ",") {
+		if v = strings.TrimSpace(v); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func areRelays(urls []string, schemes ...string) bool {
+	for _, r := range urls {
+		if u, err := url.Parse(r); err != nil || u.Host == "" || !slices.Contains(schemes, u.Scheme) {
+			return false
+		}
+	}
+	return true
 }
 
 func env(k, def string) string {
@@ -496,12 +519,9 @@ func Read() (*Config, error) {
 	if c.Advances, err = ReadAdvances(); err != nil {
 		return nil, err
 	}
-	if r := os.Getenv("RELAYS"); r != "" {
-		c.Relays = strings.Split(r, ",")
-	}
-	c.RelaysPublic = c.Relays
-	if r := os.Getenv("RELAYS_PUBLIC"); r != "" {
-		c.RelaysPublic = strings.Split(r, ",")
+	c.Relays, c.RootMirrors = list("RELAYS"), list("TRANSPARENCY_MIRRORS")
+	if c.RelaysPublic = list("RELAYS_PUBLIC"); len(c.RelaysPublic) == 0 {
+		c.RelaysPublic = c.Relays
 	}
 	for name, dst := range map[string]*float64{"RATE_LIMIT_PER_SECOND": &c.RatePerSecond, "RATE_LIMIT_BURST": &c.RateBurst, "AUTH_FAILURES_PER_MINUTE": &c.AuthFailuresPerMinute} {
 		if v := os.Getenv(name); v != "" {
@@ -606,6 +626,12 @@ func (c *Config) Validate() error {
 		return errors.New("config: the signer is reached over mutual TLS: SIGNER_URL (https) and SIGNER_TLS_CERT/KEY/CA")
 	case c.SignerURL != "" && (len(c.ReceiptsSecret) > 0 || len(c.TransparencySecret) > 0):
 		return errors.New("config: with SIGNER_URL the receipts and transparency keys live in the signer: unset RECEIPTS_SECRET_HEX and TRANSPARENCY_SECRET_HEX")
+	case !areRelays(c.Relays, "ws", "wss") || !areRelays(c.RelaysPublic, "ws", "wss"):
+		return errors.New("config: RELAYS and RELAYS_PUBLIC are relay addresses: wss://…, comma-separated")
+	case slices.ContainsFunc(c.RootMirrors, func(m string) bool { return slices.Contains(c.Relays, m) || slices.Contains(c.RelaysPublic, m) }):
+		return errors.New("config: TRANSPARENCY_MIRRORS are relays the platform does not run: leave out the ones in RELAYS")
+	case !areRelays(c.RootMirrors, "wss") && c.Env == Production || !areRelays(c.RootMirrors, "ws", "wss"):
+		return errors.New("config: TRANSPARENCY_MIRRORS are public relays: wss://…, comma-separated")
 	case (c.TerminalCAKey != "" || c.TerminalCAKMSKeyID != "") && c.TerminalCACert == "":
 		return errors.New("config: the terminal CA needs its certificate: set TERMINAL_CA_CERT")
 	case c.TerminalCACert != "" && (c.TerminalCAKey == "") == (c.TerminalCAKMSKeyID == ""):

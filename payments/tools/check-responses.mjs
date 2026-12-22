@@ -5,6 +5,7 @@
 // schema too. A success status the contract does not list, a body that does not match its
 // schema, or an accepted request the contract would call invalid, is a defect an integrator
 // would hit: the check fails on it. Errors may fall to the operation's default Problem.
+// The signed Nostr events inside them are held to their kinds' schemas in ../nostr/schemas.
 //
 //   node check-responses.mjs responses.jsonl [--coverage] [--strict]
 //
@@ -16,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
 import YAML from 'yaml';
+import { eventProblems, isEvent, kinds } from './kind-schemas.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const file = process.argv[2];
@@ -45,6 +47,17 @@ const compiled = new Map();
 const validatorFor = (key, schema) => {
   if (!compiled.has(key)) compiled.set(key, ajv.compile(rewrite(schema)));
   return compiled.get(key);
+};
+
+const checkedEvents = new Set();
+const checkEvents = (where, value) => {
+  if (!value || typeof value !== 'object') return;
+  if (isEvent(value) && !checkedEvents.has(value.id + value.sig)) {
+    checkedEvents.add(value.id + value.sig);
+    const problems = eventProblems(value);
+    if (problems.length) fail(`${where} kind ${value.kind}`, 'a signed event: ' + problems.join('; '));
+  }
+  Object.values(value).forEach((v) => checkEvents(where, v));
 };
 
 const lines = readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
@@ -86,6 +99,7 @@ for (const r of lines) {
     if (media?.schema && sent !== undefined) {
       const v = validatorFor(`${r.method} ${tpl.t} request`, media.schema);
       checked++;
+      checkEvents(`${r.method} ${tpl.t} request`, sent);
       if (!v(sent)) fail(`${r.method} ${tpl.t} request`, 'accepted by the server, invalid per the contract: ' + ajv.errorsText(v.errors.slice(0, 4)));
     }
   }
@@ -112,12 +126,13 @@ for (const r of lines) {
   }
   const validate = validatorFor(`${r.method} ${tpl.t} ${r.status} ${r.content_type}`, media.schema);
   checked++;
+  checkEvents(where, body);
   if (!validate(body)) fail(where, ajv.errorsText(validate.errors.slice(0, 4)));
 }
 
 const ops = Object.entries(openapi.paths).flatMap(([t, o]) => Object.keys(o).filter((m) => ['get', 'post', 'put', 'patch', 'delete'].includes(m) && !o[m]['x-goonerspay-availability']).map((m) => `${m.toUpperCase()} ${t}`));
 const unexercised = ops.filter((o) => !seen.has(o));
-console.log(`${lines.length} responses recorded; ${checked} bodies validated against their schemas; ${seen.size} of ${ops.length} available operations exercised.`);
+console.log(`${lines.length} responses recorded; ${checked} bodies validated against their schemas; ${checkedEvents.size} signed events against theirs; ${seen.size} of ${ops.length} available operations exercised.`);
 const strict = process.argv.includes('--strict');
 if ((strict || process.argv.includes('--coverage')) && unexercised.length) console.log('not exercised:\n  ' + unexercised.join('\n  '));
 if (strict && unexercised.length) failures.set('coverage', { msg: `${unexercised.length} operations are not exercised by the end-to-end suite`, n: 1 });
