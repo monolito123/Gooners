@@ -406,7 +406,7 @@ flowchart TD
 | Concurrency | Swift Concurrency. **Actors** own the key vault, the relay pool, the BLE reader and the ProximityReader session, so no shared mutable state escapes |
 | Persistence | SwiftData for the outbox and receipts, with sensitive fields encrypted under an Enclave-wrapped key |
 | Background | `.backgroundTask(.appRefresh("outbox"))` (BGTaskScheduler) and silent push |
-| Integrity | App Attest (`DCAppAttestService`) at session start, and an assertion per authorization request |
+| Integrity | App Attest (`DCAppAttestService`) over a one-time challenge at pairing, then an assertion with each login and card authorization |
 | Packages | Swift packages `DesignSystem`, `Checkout`, `Acceptance` (ProximityReader + BLE + remote), `Security`, plus `GoonersPayKit`, the protocol core tested against the platform's conformance vectors (§1) |
 
 ```swift
@@ -616,7 +616,9 @@ actor DeviceKeyVault {
 }
 ```
 
-App Attest replaces Play Integrity: the app generates an attested key with `DCAppAttestService.shared.generateKey()`, the platform verifies the attestation against Apple's root once, and each authorization request carries a `generateAssertion` over the request hash.
+App Attest replaces Play Integrity. The app generates a key with `DCAppAttestService.shared.generateKey()` and has Apple attest it over the phone's device key and a one-time challenge from the platform: the enrollment code's, or the one a refused first login brings. The platform verifies the attestation against Apple's root, once. From then on that key signs the exact body of every login and every card authorization (`generateAssertion`), so a device key copied to another phone neither logs in nor sells. The assertion's counter only goes up, so the app sends signed requests one at a time.
+
+The key does not survive deleting the app, though iOS keeps the keychain. A reinstalled app therefore pairs again: an owner sees the root key once more, to check it against the paper, before it leaves the phone.
 
 ---
 

@@ -106,11 +106,18 @@ paths:
       tags: [auth]
       operationId: nostrLogin
       summary: Exchange a NIP-98 event for a DPoP-bound session
+      description: |
+        A device that has to attest first (a phone the owner added) is refused with 401 and
+        attestation_required; it logs in again with its evidence in attestation. An iPhone's
+        evidence covers the attestation_challenge the refusal brings, good for one login within
+        five minutes. Once attested with App Attest, an iPhone signs every login's exact body
+        (App-Attest-Assertion); without it the login is refused with 403 assertion_invalid.
       security:
         - nostrHttpAuth: []
       parameters:
         - $ref: "#/components/parameters/ApiVersion"
         - $ref: "#/components/parameters/ClientVersion"
+        - $ref: "#/components/parameters/AppAttestAssertion"
       requestBody:
         required: true
         content:
@@ -163,7 +170,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [merchant_id, trade_name, expires_at]
+                required: [merchant_id, trade_name, expires_at, attestation_challenge]
                 properties:
                   merchant_id:
                     $ref: "#/components/schemas/Id"
@@ -173,6 +180,9 @@ paths:
                     $ref: "#/components/schemas/Npub"
                   expires_at:
                     $ref: "#/components/schemas/Timestamp"
+                  attestation_challenge:
+                    $ref: "#/components/schemas/Hex32"
+                    description: One-time challenge of this code. An iPhone attests over it and its device key (App Attest).
                   devices:
                     type: array
                     items:
@@ -539,12 +549,7 @@ paths:
       parameters:
         - $ref: "#/components/parameters/ApiVersion"
         - $ref: "#/components/parameters/ClientVersion"
-        - name: App-Attest-Assertion
-          in: header
-          required: false
-          schema:
-            type: string
-            contentEncoding: base64
+        - $ref: "#/components/parameters/AppAttestAssertion"
       requestBody:
         required: true
         content:
@@ -2744,6 +2749,17 @@ components:
       schema:
         type: string
         example: android/142 acme-mpoc/2.3.1
+    AppAttestAssertion:
+      name: App-Attest-Assertion
+      in: header
+      required: false
+      description: |
+        From an iPhone attested with App Attest: the assertion its attested key makes over
+        SHA-256 of the exact request body (DCAppAttestService generateAssertion). Its counter
+        only goes up, so signed requests go one at a time.
+      schema:
+        type: string
+        contentEncoding: base64
     IdempotencyKey:
       name: Idempotency-Key
       in: header
@@ -2840,6 +2856,9 @@ components:
           type: boolean
         customer_message:
           type: string
+        attestation_challenge:
+          $ref: "#/components/schemas/Hex32"
+          description: With a login refused with attestation_required, what an iPhone's App Attest evidence has to cover.
 
     DeclineCode:
       type: string
@@ -4368,7 +4387,12 @@ components:
           type: string
         attestation:
           type: object
-          description: Android key attestation and Play Integrity, or Apple App Attest. Required in production.
+          description: |
+            Android key attestation ({type: android_key_attestation, certificate_chain}) or Apple App
+            Attest ({type: app_attest, key_id, attestation, client_data}), whose client data is
+            "goonerspay/v1/app-attest:" + the device key in hex + ":" + the platform's one-time
+            challenge. Required in production, except for a phone the owner adds, which attests at
+            its first login.
           additionalProperties: true
         authorization_event:
           $ref: "#/components/schemas/NostrEvent"

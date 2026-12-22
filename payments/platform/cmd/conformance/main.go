@@ -20,6 +20,7 @@ import (
 	"math/big"
 	"os"
 	"sort"
+	"strings"
 
 	"github.com/btcsuite/btcd/btcec/v2/schnorr"
 
@@ -201,6 +202,10 @@ func main() {
 
 	// The challenge an Android app passes to setAttestationChallenge for its DPoP key.
 	v["key_attestation_challenge"] = map[string]any{"device_pubkey": device.PubHex, "challenge": hex.EncodeToString(attest.Challenge(device.PubHex))}
+
+	// What an iPhone attests with App Attest: its device key and the platform's one-time challenge.
+	challenge := strings.Repeat("0123456789abcdef", 4)
+	v["app_attest_client_data"] = map[string]any{"device_pubkey": device.PubHex, "challenge": challenge, "client_data": attest.AppAttestClientData(device.PubHex, challenge)}
 
 	v["journal"] = map[string]any{"device_role": "merchant-device-android", "root_role": "merchant-root", "entries": chain}
 

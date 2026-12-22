@@ -188,7 +188,7 @@ Production refuses the development settings and starts once the KMS key, the BDK
 
 ## 5. Phones and apps
 
-**12. Apple App Attest.** `internal/attest` verifies attestations and per-sale assertions offline. It needs:
+**12. Apple App Attest.** `internal/attest` verifies attestations and the assertions on each login and card sale offline. It needs:
 
 - `APPATTEST_ROOT_CA`: Apple's App Attestation Root CA, a PEM file;
 - `APPATTEST_APP_ID`: `TEAMID.br.com.gooners.pay`;

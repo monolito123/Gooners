@@ -239,6 +239,11 @@ final class AppModel {
         run { [self] in
             if !vault.has(.device) {
                 screen = .setup
+            } else if settings.apiURL.isEmpty {
+                // iOS keeps the keychain when the app is deleted, not its settings or its App Attest
+                // key: this phone pairs again. An owner sees the root key once more before it goes.
+                message = isOwner ? Wording.reinstalledOwner : Wording.reinstalled
+                if isOwner { screen = .backup(nsec: try await withKey(.root) { $0.nsec() }) } else { unpair() }
             } else if isOwner && !settings.rootBackedUp {
                 screen = .backup(nsec: try await withKey(.root) { $0.nsec() })
             } else if settings.deviceID.isEmpty {
@@ -247,13 +252,23 @@ final class AppModel {
                 do {
                     try await login()
                     screen = .home
-                } catch let e as APIError where e.deviceNotListed {
-                    // Removed by the owner, or by operations when a stolen root key was replaced:
-                    // the owner can add it back, and unpairing leads to a new code.
-                    message = Wording.removed
+                } catch {
+                    guard let why = Self.turnedAway(error) else { throw error }
+                    message = why
                     screen = awaitingApproval()
                 }
             }
+        }
+    }
+
+    /// Why the platform takes no login from this phone until the owner adds it (again); nil for
+    /// any other failure. Unpairing leads to a new code.
+    private static func turnedAway(_ error: Error) -> String? {
+        switch error {
+        case let e as APIError where e.deviceNotListed: Wording.removed // by the owner, or by operations when a stolen root key was replaced
+        case let e as APIError where e.attestationLost: Wording.attestationLost
+        case is AppAttest.KeyLost: Wording.attestationLost
+        default: nil
         }
     }
 
@@ -271,10 +286,11 @@ final class AppModel {
         let session = try await withKey(.device) { key in
             let s: Session
             do {
-                s = try await api.login(device: key, dpop: dpop, deviceID: deviceID)
+                s = try await api.login(device: key, dpop: dpop, deviceID: deviceID, signer: integrity.signer())
             } catch let e as APIError where e.attestationRequired {
                 // A phone the owner added proves itself at its first login, once, with App Attest.
-                s = try await api.login(device: key, dpop: dpop, deviceID: deviceID, attestation: await integrity.evidence(devicePubkeyHex: key.publicKeyHex))
+                let evidence = await integrity.evidence(devicePubkeyHex: key.publicKeyHex, challenge: e.problem?.attestationChallenge ?? "")
+                s = try await api.login(device: key, dpop: dpop, deviceID: deviceID, attestation: evidence)
             }
             _ = try? ref.journal?.signPending(key)
             return s
@@ -282,8 +298,7 @@ final class AppModel {
         let vault = vault
         let certificates = terminalCertificates
         let a = api.authed(deviceKey: { try await Task.detached { try vault.load(.device) }.value }, dpop: dpop, session: session,
-                           onKey: { _ = try? ref.journal?.signPending($0) }, terminal: { certificates.link() })
-        if let signer = AppAttestIntegrity.assertionSigner() { await a.signAuthorizations(with: signer) }
+                           signer: integrity.signer(), onKey: { _ = try? ref.journal?.signPending($0) }, terminal: { certificates.link() })
         box.authed = a
         keepTerminalCertificate(api, a)
         settings.deviceID = session.deviceId
@@ -411,7 +426,7 @@ final class AppModel {
         do {
             try vault.store(.root, root)
             let list = try DeviceList.event(root: root, merchantID: p.enrollment.merchantId, devices: entries, createdAt: now)
-            let evidence = await integrity.evidence(devicePubkeyHex: own)
+            let evidence = await integrity.evidence(devicePubkeyHex: own, challenge: p.enrollment.attestationChallenge ?? "")
             settings.deviceID = try await api(settings.apiURL).enroll(code: p.code, DeviceCreate(
                 deviceNpub: Bech32.npub(own), platform: "ios", model: Self.model, attestation: evidence, authorizationEvent: list)).id
         } catch {
@@ -437,6 +452,7 @@ final class AppModel {
 
     /// The owner wrote the root key down.
     func backedUp() {
+        if settings.apiURL.isEmpty { return unpair() } // the app was reinstalled (resume)
         run { [self] in
             settings.rootBackedUp = true
             try await login()
@@ -452,6 +468,9 @@ final class AppModel {
                 screen = .home
             } catch let e as APIError where e.deviceNotListed {
                 message = "Este aparelho ainda não foi autorizado. Peça ao dono para adicioná-lo em Aparelhos."
+            } catch {
+                guard let why = Self.turnedAway(error) else { throw error }
+                message = why
             }
         }
     }

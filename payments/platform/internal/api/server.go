@@ -740,12 +740,21 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 }
 
 func problem(w http.ResponseWriter, r *http.Request, status int, code, title, detail string) {
+	problemWith(w, r, status, code, title, detail, nil)
+}
+
+// problemWith answers a problem with members of its own (RFC 9457 §3.2).
+func problemWith(w http.ResponseWriter, r *http.Request, status int, code, title, detail string, extra map[string]any) {
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	p := map[string]any{
 		"type": "https://docs.goonerspay.example/errors/" + code, "title": title, "status": status, "code": strings.ReplaceAll(code, "-", "_"),
 		"detail": detail, "instance": r.URL.Path, "request_id": w.Header().Get("Request-Id"),
-	})
+	}
+	for k, v := range extra {
+		p[k] = v
+	}
+	_ = json.NewEncoder(w).Encode(p)
 }
 
 func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {

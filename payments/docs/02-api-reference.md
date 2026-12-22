@@ -191,7 +191,16 @@ The body goes on the wire in compact form, and the event's `payload` tag is the 
 }
 ```
 
-When the platform verifies attestation and the device has not attested yet (a phone the owner added by its npub), the login is refused with `attestation_required`: the app logs in again with its evidence in an `attestation` member next to `dpop_jwk` (App Attest on iOS; the Keystore attestation of the DPoP key, generated with a challenge bound to the device key, on Android). An Android device's sessions are then pinned to its attested DPoP key.
+When the platform verifies attestation and the device has not attested yet (a phone the owner added by its npub), the login is refused with `attestation_required`, and the app logs in again with its evidence in an `attestation` member next to `dpop_jwk`. From then on a copied device key opens no session on another phone:
+
+- **Android** sends the Keystore attestation of its DPoP key, generated with a challenge bound to the device key. Its sessions are then pinned to that key.
+- **An iPhone** attests a Secure Enclave key with App Attest over its device key and the one-time `attestation_challenge` that came with the refusal, good for one login within five minutes. That key then signs the exact body of every later login, DPoP key included, in `App-Attest-Assertion`; without it the login gets `403 assertion_invalid`.
+
+```json
+{ "type": "https://docs.goonerspay.example/errors/unauthorized", "title": "Login refused", "status": 401, "code": "unauthorized",
+  "detail": "unauthorized: attestation_required: this device has not attested yet; send its attestation with the login",
+  "attestation_challenge": "8f3a1c5e7b9d2f4a6c8e0b1d3f5a7c9e2b4d6f8a0c1e3f5b7d9a2c4e6f8b0d1f" }
+```
 
 Every later request carries `Authorization: DPoP <session_token>` and a `DPoP` header: a proof JWT (RFC 9449) signed by the key of `dpop_jwk`, for the request's method and URL, with `ath` = SHA-256 of the token and a `jti` used once. The DPoP key is generated in the phone's secure hardware (Android Keystore, Secure Enclave) and never leaves it, so a stolen token is useless on its own. A session can call only the app routes (payment intents, terminal authorizations from its own terminal, its balance and entries, payouts, its devices and enrollment codes), and only for its own merchant. Removing the device from the device list ends its sessions at once.
 
@@ -486,7 +495,7 @@ The payment HSM translates the block to a format 0 block under the PIN key the a
 
 The example's block is real: PIN 1234 for the Visa test card ending in 0119, under the ANSI test BDK. The sandbox's issuer accepts PIN 1234 for every test card. The development format carries its PIN inside `sred`, as a clear format 0 block.
 
-**App Attest assertion.** An iPhone attested with App Attest sends `App-Attest-Assertion`, the assertion its attested Secure Enclave key makes over SHA-256 of the exact request body, with a counter that only goes up. Without it, from another key, over another body, or with a counter already used, the request gets `403` (`assertion-invalid`) before anything reaches the card network. Android needs no assertion: its sessions are pinned to the hardware key it attested, which signs every DPoP proof.
+**App Attest assertion.** An iPhone attested with App Attest sends here, as with every login (§3.2), `App-Attest-Assertion`, the assertion its attested Secure Enclave key makes over SHA-256 of the exact request body, with a counter that only goes up. Without it, from another key, over another body, or with a counter already used, the request gets `403` (`assertion-invalid`) before anything reaches the card network. Android needs no assertion: its sessions are pinned to the hardware key it attested, which signs every DPoP proof.
 
 **Fraud shield** ([07 §3](07-enhancements.md#3-autonomous-fraud-shield)). Before the issuer sees a tap, the platform scores it from its own history and weighs `device_risk`, the phone's score from model `gp-device-1` with at most five signal codes ([07 §3.9](07-enhancements.md#39-what-the-reference-implementation-builds)); unknown codes are dropped and the score is recomputed from the codes. The decision can be `declined` with `decline_code: "risk_declined"` (nothing reached the issuer), `pin_required` with `decline_code: "authentication_required"` (the card needs its PIN), or `approved` with `settlement.held: true`: the sale stands, but its money waits for a review (§5.1) instead of being released or advanced. A frozen terminal answers `409` until its review is resolved.
 
@@ -876,7 +885,7 @@ A phone never holds an API key. The partner (or the owner's app, through its ses
 { "code": "K7QM-4XDA-P2ZR", "merchant_id": "mer_01JB8Z2K5D6F7G8H9J0K1M2N3P", "expires_at": "2026-10-29T12:35:00Z" }
 ```
 
-The owner types it into the app. `GET /v1/enrollment` with `Authorization: Enrollment K7QM-4XDA-P2ZR` says which merchant it is for, whether the merchant has a root key yet (`root_npub`), and which phones it has now (`devices`). On the first phone, the app creates the root key (the owner backs it up), signs a kind 17710 listing the phone, and sends the body below to `POST /v1/enrollment` with the same header. The code is spent, the signer becomes the merchant's root key, and the phone gets a terminal ID. Later phones are added by the root key: the owner's app signs a new list and posts it to `POST /v1/merchants/{id}/devices`, and the new phone logs in with its own key.
+The owner types it into the app. `GET /v1/enrollment` with `Authorization: Enrollment K7QM-4XDA-P2ZR` says which merchant it is for, whether the merchant has a root key yet (`root_npub`), which phones it has now (`devices`), and the code's one-time `attestation_challenge`, which an iPhone attests over. On the first phone, the app creates the root key (the owner backs it up), signs a kind 17710 listing the phone, and sends the body below to `POST /v1/enrollment` with the same header. The code is spent, the signer becomes the merchant's root key, and the phone gets a terminal ID. Later phones are added by the root key: the owner's app signs a new list and posts it to `POST /v1/merchants/{id}/devices`, and the new phone logs in with its own key.
 
 An owner who lost their phone types the root key they wrote down on a new one. It enrolls with a code as above, with a list that keeps the phones in `devices` the owner still has; the others are revoked at once. When the key itself is lost or compromised, operations replace it ([03 §4.4](03-nostr-layer.md#44-recovery-compromise-and-rebinding)). While that is under way `enrollment-codes` and `devices` answer `409`, and the merchant shows `payouts_frozen`:
 
@@ -930,6 +939,8 @@ Binds a device key. The request carries a device-authorization event (kind 17710
   "created_at": "2026-10-29T12:20:00Z"
 }
 ```
+
+An iPhone's evidence is `{"type": "app_attest", "key_id": "…", "attestation": "…", "client_data": "goonerspay/v1/app-attest:<device key, hex>:<challenge>"}`. The challenge is the enrollment code's, or the one a refused login brings (§3.2). This route gives none, so a phone added here attests at its first login.
 
 ### 8.4 `POST /v1/terminals`
 

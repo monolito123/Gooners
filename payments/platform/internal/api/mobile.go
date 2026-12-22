@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -95,9 +96,18 @@ func (s *Server) loginNostr(w http.ResponseWriter, r *http.Request) {
 		problem(w, r, http.StatusBadRequest, "bad-json", "Malformed JSON", err.Error())
 		return
 	}
-	sess, err := s.svc.Login(r.Context(), ev, in.DeviceID, in.DPoPJWK, in.Attestation, r.Header.Get(appHeader))
-	if errors.Is(err, mobileauth.ErrUnauthorized) {
-		if !s.countFailure(w, r) {
+	assertion, _ := base64.StdEncoding.DecodeString(r.Header.Get("App-Attest-Assertion"))
+	sess, err := s.svc.Login(r.Context(), payments.LoginInput{Event: ev, DeviceID: in.DeviceID, DPoPJWK: in.DPoPJWK, Evidence: in.Attestation,
+		Client: r.Header.Get(appHeader), Body: body, Assertion: assertion})
+	if errors.Is(err, mobileauth.ErrUnauthorized) || errors.Is(err, payments.ErrAssertion) {
+		var required *payments.AttestationRequired
+		switch {
+		case s.countFailure(w, r):
+		case errors.As(err, &required):
+			problemWith(w, r, http.StatusUnauthorized, "unauthorized", "Login refused", err.Error(), map[string]any{"attestation_challenge": required.Challenge})
+		case errors.Is(err, payments.ErrAssertion):
+			s.fail(w, r, err)
+		default:
 			problem(w, r, http.StatusUnauthorized, "unauthorized", "Login refused", err.Error())
 		}
 		return

@@ -19,6 +19,9 @@ public struct APIError: Error, Sendable, CustomStringConvertible {
     /// The platform wants this device's attestation with the login (an owner-added phone).
     public var attestationRequired: Bool { status == 401 && (problem?.detail ?? "").contains("attestation_required") }
 
+    /// The platform takes this iPhone's logins only signed by the key Apple attested, and this one was not.
+    public var attestationLost: Bool { status == 403 && problem?.code == "assertion_invalid" }
+
     /// This phone is not on the merchant's device list: not added yet, or removed from it.
     public var deviceNotListed: Bool { status == 401 && (problem?.detail ?? "").contains("not an active device") }
 
@@ -134,11 +137,15 @@ public final class GoonersPayAPI: Sendable {
         try await send("POST", "/v1/enrollment", body: Self.encoder.encode(body), headers: ["Authorization": "Enrollment \(code)"])
     }
 
-    /// POST /v1/auth/nostr: the body is sent exactly as its hash was signed.
-    public func login(device: NostrKeys, dpop: P256Signer, deviceID: String? = nil, attestation: [String: String]? = nil) async throws -> Session {
+    /// POST /v1/auth/nostr: the body is sent exactly as its hash was signed, by the device key and,
+    /// with `signer`, by the key App Attest attested.
+    public func login(device: NostrKeys, dpop: P256Signer, deviceID: String? = nil, attestation: [String: String]? = nil,
+                      signer: AppAttest.Signer? = nil) async throws -> Session {
         let body = try Self.encoder.encode(LoginBody(dpopJwk: dpop.publicJWK, deviceId: deviceID, attestation: attestation))
         let event = try NIP98.event(keys: device, method: "POST", url: baseURL + "/v1/auth/nostr", body: body, createdAt: clock())
-        let session: Session = try await send("POST", "/v1/auth/nostr", body: body, headers: ["Authorization": NIP98.header(event)])
+        var headers = try await AppAttest.headers(signer, over: body)
+        headers["Authorization"] = NIP98.header(event)
+        let session: Session = try await send("POST", "/v1/auth/nostr", body: body, headers: headers)
         await version?.loggedIn(session)
         return session
     }
@@ -151,12 +158,13 @@ public final class GoonersPayAPI: Sendable {
 
     /// A logged-in device. The device key is asked for only to sign a login and wiped right
     /// after, so between logins it stays wrapped behind the user's biometrics (docs/05 §3.6).
-    /// `onKey` runs while the device key is unwrapped for a login: it signs pending journal entries.
+    /// `signer` signs logins and card sales with the App Attest key. `onKey` runs while the device
+    /// key is unwrapped for a login: it signs pending journal entries.
     /// `terminal` gives the terminal host once the terminal holds its certificate: card sales go there.
-    public func authed(deviceKey: @escaping @Sendable () async throws -> NostrKeys, dpop: P256Signer, session: Session,
+    public func authed(deviceKey: @escaping @Sendable () async throws -> NostrKeys, dpop: P256Signer, session: Session, signer: AppAttest.Signer? = nil,
                        onKey: @escaping @Sendable (NostrKeys) -> Void = { _ in },
                        terminal: @escaping @Sendable () -> TerminalLink? = { nil }) -> Authed {
-        Authed(api: self, deviceKey: deviceKey, dpop: dpop, session: session, now: clock, onKey: onKey, terminal: terminal)
+        Authed(api: self, deviceKey: deviceKey, dpop: dpop, session: session, signer: signer, now: clock, onKey: onKey, terminal: terminal)
     }
 
     /// A device session that logs in again when it expires or is refused.
@@ -170,9 +178,10 @@ public final class GoonersPayAPI: Sendable {
         public private(set) var session: Session
         private var expiresAt: Int64
         private var renewing: Task<Session, Error>?
-        private var assertionSigner: (@Sendable (Data) async throws -> Data)?
+        private let signer: AppAttest.Signer?
+        private var lastSigned: Task<Void, Never>?
 
-        init(api: GoonersPayAPI, deviceKey: @escaping @Sendable () async throws -> NostrKeys, dpop: P256Signer, session: Session,
+        init(api: GoonersPayAPI, deviceKey: @escaping @Sendable () async throws -> NostrKeys, dpop: P256Signer, session: Session, signer: AppAttest.Signer?,
              now: @escaping @Sendable () -> Int64, onKey: @escaping @Sendable (NostrKeys) -> Void,
              terminal: @escaping @Sendable () -> TerminalLink? = { nil }) {
             self.api = api
@@ -181,6 +190,7 @@ public final class GoonersPayAPI: Sendable {
             self.deviceKey = deviceKey
             self.dpop = dpop
             self.session = session
+            self.signer = signer
             self.now = now
             expiresAt = now() + session.expiresIn
         }
@@ -188,11 +198,11 @@ public final class GoonersPayAPI: Sendable {
         private func current() async throws -> Session {
             if now() < expiresAt - 30 { return session }
             if let r = renewing { return try await r.value } // one login, however many calls wait for it
-            let (api, deviceKey, dpop, deviceID, onKey) = (api, deviceKey, dpop, session.deviceId, onKey)
+            let (api, deviceKey, dpop, deviceID, signer, onKey) = (api, deviceKey, dpop, session.deviceId, signer, onKey)
             let task = Task<Session, Error> {
                 let key = try await deviceKey()
                 defer { key.wipe() }
-                let s = try await api.login(device: key, dpop: dpop, deviceID: deviceID)
+                let s = try await inTurn { try await api.login(device: key, dpop: dpop, deviceID: deviceID, signer: signer) }
                 onKey(key)
                 return s
             }
@@ -204,18 +214,37 @@ public final class GoonersPayAPI: Sendable {
             return s
         }
 
-        private func call<T: Decodable>(_ method: String, _ path: String, body: Data? = nil, headers extra: [String: String] = [:]) async throws -> T {
-            func attempt(_ s: Session) async throws -> T {
-                let proof = try DPoP.proof(signer: dpop, method: method, url: api.baseURL + path, accessToken: s.sessionToken, now: now())
-                let headers = extra.merging(["Authorization": "DPoP \(s.sessionToken)", "DPoP": proof]) { _, auth in auth }
-                return try await api.send(method, path, body: body, headers: headers)
+        /// App Attest's counter only goes up, and the platform refuses one below the last it saw:
+        /// each request it signs waits for the one before, so none overtakes another.
+        private func inTurn<T: Sendable>(_ request: @escaping @Sendable () async throws -> T) async throws -> T {
+            guard signer != nil else { return try await request() }
+            let before = lastSigned
+            let task = Task {
+                await before?.value
+                try Task.checkCancellation()
+                return try await request()
             }
+            lastSigned = Task { _ = await task.result }
+            return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+        }
+
+        private func withSession<T>(_ request: (Session) async throws -> T) async throws -> T {
             do {
-                return try await attempt(current())
+                return try await request(current())
             } catch let e as APIError where e.status == 401 {
                 expiresAt = 0 // the session was revoked or expired early: log in again once
-                return try await attempt(current())
+                return try await request(current())
             }
+        }
+
+        /// The session's token, and proof that this phone holds its key.
+        private func credentials(_ s: Session, _ method: String, _ path: String) throws -> [String: String] {
+            let proof = try DPoP.proof(signer: dpop, method: method, url: api.baseURL + path, accessToken: s.sessionToken, now: now())
+            return ["Authorization": "DPoP \(s.sessionToken)", "DPoP": proof]
+        }
+
+        private func call<T: Decodable>(_ method: String, _ path: String, body: Data? = nil) async throws -> T {
+            try await withSession { s in try await api.send(method, path, body: body, headers: credentials(s, method, path)) }
         }
 
         private func encode<B: Encodable>(_ b: B) throws -> Data { try GoonersPayAPI.encoder.encode(b) }
@@ -263,23 +292,18 @@ public final class GoonersPayAPI: Sendable {
 
         public func executeConversion(_ id: String) async throws -> Conversion { try await call("POST", "/v1/conversions/\(id)/execute") }
 
-        /// Signs every card authorization with the App Attest key (iOS): `signer` gets
-        /// SHA-256 of the exact request body and returns the assertion (DCAppAttestService).
-        public func signAuthorizations(with signer: @escaping @Sendable (Data) async throws -> Data) {
-            assertionSigner = signer
-        }
-
         public func authorize(_ req: TerminalAuthorization) async throws -> TerminalResult {
-            let body = try encode(req)
-            var headers: [String: String] = [:]
-            if let sign = assertionSigner {
-                headers["App-Attest-Assertion"] = try await sign(sha256(body)).base64EncodedString()
+            let (api, signer, path, body) = (api, signer, "/v1/terminal/authorizations", try encode(req))
+            @Sendable func sell(_ headers: [String: String], via link: TerminalLink?) async throws -> TerminalResult {
+                let signed = try await AppAttest.headers(signer, over: body)
+                return try await api.send("POST", path, body: body, headers: headers.merging(signed) { auth, _ in auth }, via: link)
             }
             // With its certificate the terminal speaks for itself: no session on the terminal host.
-            if let link = terminal() {
-                return try await api.send("POST", "/v1/terminal/authorizations", body: body, headers: headers, via: link)
+            if let link = terminal() { return try await inTurn { try await sell([:], via: link) } }
+            return try await withSession { s in
+                let headers = try credentials(s, "POST", path)
+                return try await inTurn { try await sell(headers, via: nil) }
             }
-            return try await call("POST", "/v1/terminal/authorizations", body: body, headers: headers)
         }
 
         /// The first certificate of this device's terminal (docs/02 §8), asked with the session.

@@ -6,6 +6,7 @@ package e2e
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -34,7 +35,10 @@ type phone struct {
 	account  string
 	terminal string
 	deviceID string
+	platform string // as its device list names it; android when empty
 	app      string // GoonersPay-App: what the phone says it runs
+	// assert signs a login's exact body with the iPhone's App Attest key (App-Attest-Assertion).
+	assert func(body []byte) string
 }
 
 func newPhone(st *stack) *phone {
@@ -48,7 +52,7 @@ func deviceList(t *testing.T, root nostr.Keys, merchant string, at time.Time, ph
 	t.Helper()
 	tags := [][]string{{"v", "1"}, {"merchant", merchant}}
 	for i, p := range phones {
-		tags = append(tags, []string{"device", p.device.PubHex, "android", fmt.Sprintf("Caixa %d", i+1), strconv.FormatInt(at.Unix(), 10)})
+		tags = append(tags, []string{"device", p.device.PubHex, cmp.Or(p.platform, "android"), fmt.Sprintf("Caixa %d", i+1), strconv.FormatInt(at.Unix(), 10)})
 	}
 	ev := nostr.Event{CreatedAt: at.Unix(), Kind: mobileauth.KindDeviceAuthorization, Tags: tags, Content: ""}
 	if err := ev.Sign(root, nil); err != nil {
@@ -68,6 +72,9 @@ func (p *phone) raw(method, path, auth string, body []byte, dpop string) (int, m
 	}
 	if p.app != "" {
 		req.Header.Set("GoonersPay-App", p.app)
+	}
+	if p.assert != nil && path == "/v1/auth/nostr" {
+		req.Header.Set("App-Attest-Assertion", p.assert(body))
 	}
 	if method == "POST" {
 		req.Header.Set("Idempotency-Key", fmt.Sprintf("k%d", time.Now().UnixNano()))

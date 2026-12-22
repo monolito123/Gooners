@@ -9,6 +9,8 @@ public struct Problem: Codable, Sendable, Equatable {
     public var status: Int?
     public var code: String?
     public var detail: String?
+    /// With attestation_required: what App Attest must cover in the next login (AppAttest).
+    public var attestationChallenge: String?
 }
 
 public struct Enrollment: Codable, Sendable, Equatable {
@@ -17,6 +19,8 @@ public struct Enrollment: Codable, Sendable, Equatable {
     /// Nil when this phone creates the merchant's root key: the first one, or a lost one's replacement.
     public var rootNpub: String?
     public var expiresAt: String
+    /// What App Attest must cover, with this phone's key, when it enrolls (AppAttest).
+    public var attestationChallenge: String?
     /// The merchant's phones now: an owner's new phone signs a list that keeps the ones they still have.
     public var devices: [EnrolledDevice]?
 }

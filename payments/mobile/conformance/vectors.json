@@ -1,4 +1,9 @@
 {
+  "app_attest_client_data": {
+    "challenge": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "client_data": "goonerspay/v1/app-attest:6a22e43cc9bdbefad7f47cfa31d2b4daa4a1762445b644305b8d9a90fb7edfe2:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "device_pubkey": "6a22e43cc9bdbefad7f47cfa31d2b4daa4a1762445b644305b8d9a90fb7edfe2"
+  },
   "bip340": [
     {
       "aux": "734c3518a01dea9670d6bf694c20d912ec7a7276e86956bb23caadc2a54b1538",

@@ -15,6 +15,7 @@ final class ConformanceTests: XCTestCase {
         struct Signed: Decodable { var name: String; var aux: String; var serialization: String; var event: NostrEvent }
         struct Nip98: Decodable { var method, url, body, aux, authorizationHeader: String; var event: NostrEvent }
         struct Thumb: Decodable { var jwk: JWK; var thumbprint: String }
+        struct ClientData: Decodable { var devicePubkey, challenge, clientData: String }
         struct List: Decodable { var aux: String; var event: NostrEvent }
         struct Card: Decodable { var key, ksn, nonce, plaintext, ciphertextBase64, format: String }
         struct Code: Decodable { var code: String; var dynamic: Bool; var amount: String?; var merchantName: String; var url: String?; var key: String? }
@@ -24,6 +25,7 @@ final class ConformanceTests: XCTestCase {
         var events: [Signed]
         var nip98: Nip98
         var jwkThumbprint: Thumb
+        var appAttestClientData: ClientData
         var deviceList: List
         var devCard: Card
         var brcode: [Code]
@@ -86,6 +88,11 @@ final class ConformanceTests: XCTestCase {
 
     func testJWKThumbprint() {
         XCTAssertEqual(v.jwkThumbprint.thumbprint, v.jwkThumbprint.jwk.thumbprint())
+    }
+
+    func testAppAttestClientData() {
+        let x = v.appAttestClientData
+        XCTAssertEqual(AppAttest.clientData(devicePubkeyHex: x.devicePubkey, challenge: x.challenge), x.clientData)
     }
 
     func testDeviceListIsReproduced() throws {

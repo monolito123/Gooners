@@ -2,10 +2,15 @@ package payments
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/monolito123/Gooners/payments/platform/internal/attest"
 	"github.com/monolito123/Gooners/payments/platform/internal/mobileauth"
@@ -30,8 +35,9 @@ func (VerifyingAttestor) Strict() bool { return true }
 
 func evidenceString(e map[string]any, k string) string { s, _ := e[k].(string); return s }
 
-// Verify implements Attestor.
-func (a VerifyingAttestor) Verify(_ context.Context, platform, devicePubHex string, e map[string]any) (map[string]any, []string, error) {
+// Verify implements Attestor. Android's evidence needs no challenge: the attested key signs
+// every request of the device's sessions, so a captured chain is useless without it.
+func (a VerifyingAttestor) Verify(_ context.Context, platform, devicePubHex, challenge string, e map[string]any) (map[string]any, []string, error) {
 	switch typ := evidenceString(e, "type"); {
 	case typ == "app_attest" && platform == "ios" && a.AppAttest != nil:
 		keyID, err1 := base64.StdEncoding.DecodeString(evidenceString(e, "key_id"))
@@ -39,10 +45,14 @@ func (a VerifyingAttestor) Verify(_ context.Context, platform, devicePubHex stri
 		if err1 != nil || err2 != nil {
 			return nil, nil, fmt.Errorf("app_attest: key_id and attestation are base64")
 		}
-		if evidenceString(e, "client_data") != devicePubHex {
-			return nil, nil, fmt.Errorf("app_attest: the client data must be the device key")
+		if challenge == "" {
+			return nil, nil, fmt.Errorf("app_attest: only over the platform's one-time challenge: an enrollment code's, or the one a login refused with attestation_required brings")
 		}
-		res, err := attest.VerifyAppAttest(*a.AppAttest, keyID, obj, []byte(devicePubHex))
+		clientData := attest.AppAttestClientData(devicePubHex, challenge)
+		if evidenceString(e, "client_data") != clientData {
+			return nil, nil, fmt.Errorf("app_attest: the client data must be the device key and the platform's challenge")
+		}
+		res, err := attest.VerifyAppAttest(*a.AppAttest, keyID, obj, []byte(clientData))
 		if err != nil {
 			return nil, nil, err
 		}
@@ -87,14 +97,59 @@ func (a VerifyingAttestor) VerifyAssertion(publicKey []byte, lastCounter uint32,
 	return attest.VerifyAppAttestAssertion(*a.AppAttest, publicKey, lastCounter, assertion, clientData)
 }
 
-// ErrAssertion is a card authorization from an App Attest device without a valid assertion.
+// ErrAssertion is a login or a card authorization from an App Attest device without a valid
+// assertion.
 var ErrAssertion = errors.New("app attest assertion")
 
-// CheckAssertion verifies the App Attest assertion over a card authorization's exact request
-// body, for a device whose attestation was App Attest: every sale is signed by the Secure
-// Enclave key Apple attested, so a device key copied to another phone, or a captured
-// attestation replayed, cannot sell; the counter only goes up, so a request cannot be
-// replayed either. Devices attested otherwise (Android's DPoP key is the attested key) pass.
+// AttestationRequired refuses the login of a device that has not proved itself yet: it logs in
+// again with evidence, which on an iPhone covers Challenge.
+type AttestationRequired struct{ Challenge string }
+
+func (*AttestationRequired) Error() string {
+	return "attestation_required: this device has not attested yet; send its attestation with the login"
+}
+
+// Unwrap makes it a refused login.
+func (*AttestationRequired) Unwrap() error { return mobileauth.ErrUnauthorized }
+
+// attestationChallengeTTL is how long a phone has to attest and log in again.
+const attestationChallengeTTL = 5 * time.Minute
+
+func newAttestationChallenge() (string, error) {
+	b := make([]byte, 32)
+	_, err := rand.Read(b)
+	return hex.EncodeToString(b), err
+}
+
+// requireAttestation gives a refused device its one-time challenge.
+func (s *Service) requireAttestation(ctx context.Context, deviceID string) error {
+	c, err := newAttestationChallenge()
+	if err != nil {
+		return err
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE devices SET attestation_challenge = $2, attestation_challenge_at = $3 WHERE id = $1`, deviceID, c, s.cfg.Now()); err != nil {
+		return err
+	}
+	return &AttestationRequired{Challenge: c}
+}
+
+// spendChallenge returns the device's challenge once; "" when it has none, or let it expire.
+func (s *Service) spendChallenge(ctx context.Context, deviceID string) (string, error) {
+	var c string
+	err := s.pool.QueryRow(ctx, `WITH held AS (SELECT id, attestation_challenge FROM devices WHERE id = $1 AND attestation_challenge IS NOT NULL AND attestation_challenge_at > $2 FOR UPDATE)
+		UPDATE devices d SET attestation_challenge = NULL, attestation_challenge_at = NULL FROM held WHERE d.id = held.id RETURNING held.attestation_challenge`,
+		deviceID, s.cfg.Now().Add(-attestationChallengeTTL)).Scan(&c)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return c, err
+}
+
+// CheckAssertion verifies the App Attest assertion over the exact body of a login or a card
+// authorization, for a device whose attestation was App Attest: each is signed by the Secure
+// Enclave key Apple attested, so a device key copied to another phone neither logs in nor
+// sells; the counter only goes up, so a request cannot be replayed either. Devices attested
+// otherwise (Android's DPoP key is the attested key) pass.
 func (s *Service) CheckAssertion(ctx context.Context, tenantID, deviceID string, body, assertion []byte) error {
 	var integrityJSON []byte
 	var last int64

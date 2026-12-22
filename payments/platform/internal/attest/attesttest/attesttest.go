@@ -206,10 +206,20 @@ func cborText(s string) []byte  { return append(cborHead(3, len(s)), s...) }
 
 // AppAttestObject returns an attestation object, its key ID and the root that issued it.
 func AppAttestObject(a AppAttest) (attestation, keyID []byte, roots *x509.CertPool, err error) {
+	ca, err := NewCA()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	attestation, keyID, err = ca.AppAttestObject(a)
+	return attestation, keyID, ca.Roots, err
+}
+
+// AppAttestObject returns an attestation object issued by ca, and its key ID.
+func (ca *CA) AppAttestObject(a AppAttest) (attestation, keyID []byte, err error) {
 	key := a.Key
 	if key == nil {
 		if key, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader); err != nil {
-			return nil, nil, nil, err
+			return nil, nil, err
 		}
 	}
 	point, _ := key.PublicKey.ECDH()
@@ -234,11 +244,11 @@ func AppAttestObject(a AppAttest) (attestation, keyID []byte, roots *x509.CertPo
 		Nonce []byte `asn1:"tag:1,explicit"`
 	}{nonce[:]})
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
-	p, err := issue(key, pkix.Extension{Id: asn1.ObjectIdentifier{1, 2, 840, 113635, 100, 8, 2}, Value: ext})
+	chain, err := ca.issue(key, pkix.Extension{Id: asn1.ObjectIdentifier{1, 2, 840, 113635, 100, 8, 2}, Value: ext})
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 	obj := append(cborHead(5, 3), cborText("fmt")...)
 	obj = append(obj, cborText("apple-appattest")...)
@@ -246,13 +256,13 @@ func AppAttestObject(a AppAttest) (attestation, keyID []byte, roots *x509.CertPo
 	obj = append(obj, cborHead(5, 2)...)
 	obj = append(obj, cborText("x5c")...)
 	obj = append(obj, cborHead(4, 2)...)
-	obj = append(obj, cborBytes(p.Chain[0])...)
-	obj = append(obj, cborBytes(p.Chain[1])...)
+	obj = append(obj, cborBytes(chain[0])...)
+	obj = append(obj, cborBytes(chain[1])...)
 	obj = append(obj, cborText("receipt")...)
 	obj = append(obj, cborBytes([]byte("receipt"))...)
 	obj = append(obj, cborText("authData")...)
 	obj = append(obj, cborBytes(auth)...)
-	return obj, kid[:], p.Roots, nil
+	return obj, kid[:], nil
 }
 
 // AppAttestAssertion is what DCAppAttestService.generateAssertion returns: the attested key's

@@ -88,8 +88,7 @@ final class TerminalCertificateTests: XCTestCase {
         let session = Session(sessionToken: "token", tokenType: "DPoP", expiresIn: 3600, merchantId: "m_1", deviceId: "d_1",
                               terminalId: "T0000001", accountId: "acc_1")
         let authed = api.authed(deviceKey: { throw URLError(.userAuthenticationRequired) }, dpop: SoftwareP256Signer(), session: session,
-                                terminal: { link })
-        await authed.signAuthorizations { Data("assertion over ".utf8) + $0 }
+                                signer: { Data("assertion over ".utf8) + $0 }, terminal: { link })
 
         let sale = TerminalAuthorization(paymentIntentId: "pi_1", terminalId: "T0000001", stan: "000001", emvApplication: "A0000000041010",
                                          localTime: "2026-12-20T12:00:00Z", sred: Sred(format: "tr31", ksn: "ffff", ciphertext: "AA=="))

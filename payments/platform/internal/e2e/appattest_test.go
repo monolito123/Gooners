@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -9,58 +10,104 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/monolito123/Gooners/payments/platform/internal/attest"
 	"github.com/monolito123/Gooners/payments/platform/internal/attest/attesttest"
 	"github.com/monolito123/Gooners/payments/platform/internal/carddata"
-	"github.com/monolito123/Gooners/payments/platform/internal/mobileauth"
 	"github.com/monolito123/Gooners/payments/platform/internal/payments"
 	"github.com/monolito123/Gooners/payments/platform/internal/terminalpki"
 	"github.com/monolito123/Gooners/payments/platform/internal/testpki"
 	"github.com/monolito123/Gooners/payments/platform/pkg/nostr"
 )
 
-// An iPhone attested with App Attest signs every card authorization with its Secure Enclave
-// key: no sale without a fresh assertion over the exact body, none replayed, none from a
-// copied device key on another phone.
+// An iPhone attested with App Attest signs every login and card authorization with its Secure
+// Enclave key: no session and no sale without a fresh assertion over the exact body, none
+// replayed, none from a copied device key on another phone. What it attests covers a one-time
+// challenge of the platform's, so evidence captured before is worth nothing.
 func TestAppAttestAssertions(t *testing.T) {
 	const appID = "ABCDE12345.br.com.gooners.pay"
-	dk, _ := nostr.GenerateKeys()
-	dpop, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	enclave, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	att, kid, roots, err := attesttest.AppAttestObject(attesttest.AppAttest{AppID: appID, ClientData: []byte(dk.PubHex), Key: enclave})
+	apple, err := attesttest.NewCA()
 	if err != nil {
 		t.Fatal(err)
 	}
 	terminalCA, _ := testpki.NewCA("goonersPAY terminal CA")
 	st := newStack(t, func(d *payments.Deps) {
-		d.Attestor = payments.VerifyingAttestor{AppAttest: &attest.AppAttestConfig{Roots: roots, AppID: appID}}
+		d.Attestor = payments.VerifyingAttestor{AppAttest: &attest.AppAttestConfig{Roots: apple.Roots, AppID: appID}}
 		d.TerminalCA = &terminalpki.CA{Cert: terminalCA.Cert, Signer: terminalCA.Key}
 	})
-	iphone := &phone{st: st, device: dk, dpop: dpop}
+	newKey := func() *ecdsa.PrivateKey { k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader); return k }
+	newIPhone := func() *phone { p := newPhone(st); p.platform = "ios"; return p }
+	// evidence is what the app sends after DCAppAttestService attested key for p and a challenge.
+	evidence := func(p *phone, key *ecdsa.PrivateKey, challenge string) map[string]any {
+		data := attest.AppAttestClientData(p.device.PubHex, challenge)
+		att, kid, err := apple.AppAttestObject(attesttest.AppAttest{AppID: appID, ClientData: []byte(data), Key: key})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return map[string]any{"type": "app_attest", "key_id": base64.StdEncoding.EncodeToString(kid), "attestation": base64.StdEncoding.EncodeToString(att), "client_data": data}
+	}
+	// signing makes p sign its logins with key and counter; login uses a new DPoP key each time,
+	// because the same login twice in one second is a replay.
+	signing := func(p *phone, key *ecdsa.PrivateKey, counter uint32) *phone {
+		p.assert = func(body []byte) string {
+			a, err := attesttest.AppAttestAssertion(key, appID, counter, body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return base64.StdEncoding.EncodeToString(a)
+		}
+		return p
+	}
+	login := func(p *phone, att map[string]any) (int, map[string]any) {
+		t.Helper()
+		p.dpop = newKey()
+		return p.loginWith(t, att)
+	}
 
 	merchant, _ := st.merchant(st.key)
-	_, ec := st.call("POST", "/v1/merchants/"+merchant+"/enrollment-codes", nil, 201)
 	root, _ := nostr.GenerateKeys()
-	now := time.Now()
-	list := nostr.Event{CreatedAt: now.Unix(), Kind: mobileauth.KindDeviceAuthorization,
-		Tags: [][]string{{"v", "1"}, {"merchant", merchant}, {"device", dk.PubHex, "ios", "Caixa", strconv.FormatInt(now.Unix(), 10)}}}
-	if err := list.Sign(root, nil); err != nil {
-		t.Fatal(err)
+	iphone, enclave := newIPhone(), newKey()
+	npub, _ := nostr.EncodeNpub(iphone.device.PubHex)
+	code := func() (string, string) {
+		t.Helper()
+		_, ec := st.call("POST", "/v1/merchants/"+merchant+"/enrollment-codes", nil, 201)
+		c, e := iphone.raw("GET", "/v1/enrollment", "Enrollment "+str(ec["code"]), nil, "")
+		if c != 200 || len(str(e["attestation_challenge"])) != 64 {
+			t.Fatalf("the code's challenge: %d %v", c, e)
+		}
+		return str(ec["code"]), str(e["attestation_challenge"])
 	}
-	npub, _ := nostr.EncodeNpub(dk.PubHex)
-	reg, _ := json.Marshal(map[string]any{"device_npub": npub, "platform": "ios", "model": "iPhone",
-		"attestation":         map[string]any{"type": "app_attest", "key_id": base64.StdEncoding.EncodeToString(kid), "attestation": base64.StdEncoding.EncodeToString(att), "client_data": dk.PubHex},
-		"authorization_event": list})
-	if c, dev := iphone.raw("POST", "/v1/enrollment", "Enrollment "+ec["code"].(string), reg, ""); c != 201 {
-		t.Fatalf("enrollment: %d %v", c, dev)
+	enroll := func(code string, att map[string]any) (int, map[string]any) {
+		reg, _ := json.Marshal(map[string]any{"device_npub": npub, "platform": "ios", "model": "iPhone", "attestation": att, "authorization_event": deviceList(t, root, merchant, time.Now(), iphone)})
+		return iphone.raw("POST", "/v1/enrollment", "Enrollment "+code, reg, "")
 	}
-	if c, out := iphone.login(t); c != 200 {
-		t.Fatalf("login: %d %v", c, out)
+	_, stale := code()
+	fresh, challenge := code()
+	if c, out := enroll(fresh, evidence(iphone, enclave, stale)); c != http.StatusUnprocessableEntity {
+		t.Fatalf("evidence made for an earlier challenge: %d %v", c, out)
 	}
+	if c, out := enroll(fresh, evidence(iphone, enclave, challenge)); c != 201 {
+		t.Fatalf("enrollment: %d %v", c, out)
+	}
+
+	if c, out := login(iphone, nil); c != http.StatusForbidden || out["code"] != "assertion_invalid" {
+		t.Fatalf("a login without an assertion: %d %v", c, out)
+	}
+	thief := signing(&phone{st: st, device: iphone.device}, newKey(), 50)
+	if c, out := login(thief, nil); c != http.StatusForbidden || out["code"] != "assertion_invalid" {
+		t.Fatalf("a copied device key on another phone: %d %v", c, out)
+	}
+	if c, out := login(signing(iphone, enclave, 1), nil); c != 200 {
+		t.Fatalf("a signed login: %d %v", c, out)
+	}
+	token, dpop := iphone.token, iphone.dpop
+	if c, _ := login(iphone, nil); c != http.StatusForbidden {
+		t.Fatalf("a login with a counter used before: HTTP %d", c)
+	}
+	iphone.token, iphone.dpop = token, dpop
 
 	stan := 0
 	// tls, when set, sends the sale on the terminal host with the phone's terminal certificate
@@ -107,14 +154,13 @@ func TestAppAttestAssertions(t *testing.T) {
 	if c, r := sale(0, nil, nil); c != http.StatusForbidden || r["type"] == nil {
 		t.Fatalf("a sale without an assertion: %d %v", c, r)
 	}
-	if c, r := sale(1, enclave, nil); c != 200 || r["status"] != "approved" {
+	if c, r := sale(2, enclave, nil); c != 200 || r["status"] != "approved" {
 		t.Fatalf("a signed sale: %d %v", c, r)
 	}
-	if c, _ := sale(1, enclave, nil); c != http.StatusForbidden {
+	if c, _ := sale(2, enclave, nil); c != http.StatusForbidden {
 		t.Fatalf("a counter used again: HTTP %d", c)
 	}
-	other, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if c, _ := sale(5, other, nil); c != http.StatusForbidden {
+	if c, _ := sale(5, newKey(), nil); c != http.StatusForbidden {
 		t.Fatalf("another phone's key (a copied device key): HTTP %d", c)
 	}
 	if c, _ := sale(6, enclave, func(b []byte) []byte { return append(b, ' ') }); c != http.StatusForbidden {
@@ -128,7 +174,7 @@ func TestAppAttestAssertions(t *testing.T) {
 	// key in the Secure Enclave; App Attest cannot attest it, so no key attestation is asked).
 	// The certificate does not replace the assertion: each sale is still signed. (The same
 	// server just took sales by session: certificates must still authenticate, F-23.)
-	terminalKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	terminalKey := newKey()
 	c, cert := iphone.do("POST", "/v1/terminals/"+iphone.terminal+"/certificate", map[string]any{"csr": csrFor(t, terminalKey)})
 	if c != 201 || cert["key_security_level"] != nil {
 		t.Fatalf("the iPhone's terminal certificate: %d %v", c, cert)
@@ -139,5 +185,46 @@ func TestAppAttestAssertions(t *testing.T) {
 	}
 	if c, r := sale(9, enclave, nil); c != 200 || r["status"] != "approved" {
 		t.Fatalf("a signed sale with the terminal certificate: %d %v", c, r)
+	}
+
+	// A phone the owner adds attests at its first login, over the challenge the refusal brings;
+	// each challenge serves one attempt, for five minutes.
+	cashier, itsKey := newIPhone(), newKey()
+	itsNpub, _ := nostr.EncodeNpub(cashier.device.PubHex)
+	add := map[string]any{"device_npub": itsNpub, "platform": "ios", "authorization_event": deviceList(t, root, merchant, time.Now().Add(time.Second), iphone, cashier)}
+	add["attestation"] = evidence(cashier, itsKey, challenge)
+	st.call("POST", "/v1/merchants/"+merchant+"/devices", add, 422)
+	delete(add, "attestation")
+	st.call("POST", "/v1/merchants/"+merchant+"/devices", add, 201)
+	refused := func() string {
+		t.Helper()
+		c, out := login(cashier, nil)
+		if c != http.StatusUnauthorized || !strings.Contains(str(out["detail"]), "attestation_required") || len(str(out["attestation_challenge"])) != 64 {
+			t.Fatalf("its first login without evidence: %d %v", c, out)
+		}
+		return str(out["attestation_challenge"])
+	}
+	given := refused()
+	if c, _ := login(cashier, evidence(cashier, itsKey, challenge)); c != http.StatusUnauthorized {
+		t.Fatalf("evidence over another challenge: HTTP %d", c)
+	}
+	if c, _ := login(cashier, evidence(cashier, itsKey, given)); c != http.StatusUnauthorized {
+		t.Fatalf("a challenge an earlier login spent: HTTP %d", c)
+	}
+	given = refused()
+	if _, err := st.pool.Exec(context.Background(), `UPDATE devices SET attestation_challenge_at = now() - interval '6 minutes' WHERE pubkey = $1`, cashier.device.PubHex); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := login(cashier, evidence(cashier, itsKey, given)); c != http.StatusUnauthorized {
+		t.Fatalf("an expired challenge: HTTP %d", c)
+	}
+	if c, out := login(cashier, evidence(cashier, itsKey, refused())); c != 200 {
+		t.Fatalf("its first login with evidence: %d %v", c, out)
+	}
+	if c, _ := login(cashier, nil); c != http.StatusForbidden {
+		t.Fatalf("its next login, unsigned: HTTP %d", c)
+	}
+	if c, out := login(signing(cashier, itsKey, 1), nil); c != 200 {
+		t.Fatalf("its next login: %d %v", c, out)
 	}
 }

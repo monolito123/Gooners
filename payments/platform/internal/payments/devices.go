@@ -21,18 +21,19 @@ import (
 	"github.com/monolito123/Gooners/payments/platform/pkg/nostr"
 )
 
-// Attestor checks a device's platform attestation evidence (Android key attestation and
-// Play Integrity, Apple App Attest) and returns the integrity verdict and what the device
-// may do. Production needs a real one; the sandbox records the evidence unverified.
+// Attestor checks a device's platform attestation evidence (Android key attestation, Apple
+// App Attest) and returns the integrity verdict and what the device may do. challenge is the
+// one-time value the platform gave the phone, "" when it gave none. Production needs a real
+// one; the sandbox records the evidence unverified.
 type Attestor interface {
-	Verify(ctx context.Context, platform, devicePubHex string, evidence map[string]any) (integrity map[string]any, capabilities []string, err error)
+	Verify(ctx context.Context, platform, devicePubHex, challenge string, evidence map[string]any) (integrity map[string]any, capabilities []string, err error)
 }
 
 // SandboxAttestor accepts any evidence and says so.
 type SandboxAttestor struct{}
 
 // Verify implements Attestor.
-func (SandboxAttestor) Verify(_ context.Context, platform, _ string, evidence map[string]any) (map[string]any, []string, error) {
+func (SandboxAttestor) Verify(_ context.Context, platform, _, _ string, evidence map[string]any) (map[string]any, []string, error) {
 	return map[string]any{"verdict": "unverified", "reason": "sandbox: attestation is recorded, not verified", "evidence_type": evidence["type"]},
 		[]string{"sandbox_reader", "pix"}, nil
 }
@@ -125,10 +126,14 @@ func (s *Service) registerDevice(ctx context.Context, tenantID, merchantID strin
 	}
 	var integrity map[string]any
 	var caps []string
+	challenge := "" // only a phone enrolling itself was given one
+	if code != nil {
+		challenge = code.challenge
+	}
 	if len(in.Attestation) == 0 && s.strictAttestation() {
 		// A phone the owner adds by its npub sends nothing here: it attests at its first login.
 		integrity, caps = map[string]any{"verdict": "pending", "reason": "attests at its first login"}, []string{}
-	} else if integrity, caps, err = att.Verify(ctx, in.Platform, pub, in.Attestation); err != nil {
+	} else if integrity, caps, err = att.Verify(ctx, in.Platform, pub, challenge, in.Attestation); err != nil {
 		return nil, invalid("attestation: %v", err)
 	}
 	evJSON, _ := json.Marshal(in.AuthorizationEvent)
@@ -333,7 +338,11 @@ func (s *Service) newEnrollmentCode(ctx context.Context, tenantID, merchantID, r
 	enc := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(raw)[:12]
 	code := enc[:4] + "-" + enc[4:8] + "-" + enc[8:]
 	exp := s.cfg.Now().Add(EnrollmentTTL)
-	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	challenge, err := newAttestationChallenge()
+	if err != nil {
+		return nil, err
+	}
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		detail := map[string]any{"expires_at": exp.UTC().Format(time.RFC3339)}
 		if rebind != "" {
 			detail["rebind"] = rebind
@@ -341,8 +350,8 @@ func (s *Service) newEnrollmentCode(ctx context.Context, tenantID, merchantID, r
 				return err
 			}
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO enrollment_codes (code_hash, tenant_id, merchant_id, expires_at, created_by, rebind_id) VALUES ($1, $2, $3, $4, $5, NULLIF($6, ''))`,
-			hashCode(code), tenantID, merchantID, exp, actor, rebind); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO enrollment_codes (code_hash, tenant_id, merchant_id, expires_at, created_by, rebind_id, attestation_challenge) VALUES ($1, $2, $3, $4, $5, NULLIF($6, ''), $7)`,
+			hashCode(code), tenantID, merchantID, exp, actor, rebind, challenge); err != nil {
 			return err
 		}
 		return audit(ctx, tx, tenantID, actor, "enrollment_code.create", merchantID, detail)
@@ -369,6 +378,8 @@ type Enrollment struct {
 	TradeName  string `json:"trade_name"`
 	RootNpub   string `json:"root_npub,omitempty"` // empty: this phone creates the merchant's root key
 	ExpiresAt  string `json:"expires_at"`
+	// AttestationChallenge is what an iPhone attests, with its device key (docs/05 §3.6).
+	AttestationChallenge string `json:"attestation_challenge"`
 	// Devices are the merchant's phones now. An owner's new phone (with the root key they
 	// wrote down, or bringing the one that replaces it) signs a list that keeps some of them.
 	Devices []EnrolledDevice `json:"devices,omitempty"`
@@ -381,17 +392,17 @@ type EnrolledDevice struct {
 	Label      string `json:"label,omitempty"`
 }
 
-// enrollmentCode is an unused, unexpired code: whose it is, and the root key replacement it
-// completes, if any.
+// enrollmentCode is an unused, unexpired code: whose it is, the root key replacement it
+// completes, if any, and the challenge an iPhone attests with it.
 type enrollmentCode struct {
-	tenant, merchant, rebind string
-	expires                  time.Time
+	tenant, merchant, rebind, challenge string
+	expires                             time.Time
 }
 
 func (s *Service) enrollmentCode(ctx context.Context, code string) (*enrollmentCode, error) {
 	c := &enrollmentCode{}
-	err := s.pool.QueryRow(ctx, `SELECT tenant_id::text, merchant_id, COALESCE(rebind_id, ''), expires_at FROM enrollment_codes WHERE code_hash = $1 AND used_at IS NULL AND expires_at > $2`,
-		hashCode(code), s.cfg.Now()).Scan(&c.tenant, &c.merchant, &c.rebind, &c.expires)
+	err := s.pool.QueryRow(ctx, `SELECT tenant_id::text, merchant_id, COALESCE(rebind_id, ''), COALESCE(attestation_challenge, ''), expires_at FROM enrollment_codes WHERE code_hash = $1 AND used_at IS NULL AND expires_at > $2`,
+		hashCode(code), s.cfg.Now()).Scan(&c.tenant, &c.merchant, &c.rebind, &c.challenge, &c.expires)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("%w: unknown, used or expired enrollment code", mobileauth.ErrUnauthorized)
 	}
@@ -408,7 +419,7 @@ func (s *Service) LookupEnrollment(ctx context.Context, code string) (*Enrollmen
 	if err != nil {
 		return nil, err
 	}
-	e := &Enrollment{MerchantID: m.ID, TradeName: m.TradeName, RootNpub: m.RootNpub, ExpiresAt: c.expires.UTC().Format(time.RFC3339)}
+	e := &Enrollment{MerchantID: m.ID, TradeName: m.TradeName, RootNpub: m.RootNpub, ExpiresAt: c.expires.UTC().Format(time.RFC3339), AttestationChallenge: c.challenge}
 	if c.rebind != "" {
 		e.RootNpub = "" // this phone brings the new one
 	}
@@ -480,10 +491,24 @@ func (s *Service) ConsumeNonce(ctx context.Context, nonce string, ttl time.Durat
 	return err == nil && tag.RowsAffected() == 1, err
 }
 
+// LoginInput is a login whose NIP-98 event was verified.
+type LoginInput struct {
+	Event    *nostr.Event
+	DeviceID string // "" for the device's newest merchant
+	DPoPJWK  mobileauth.JWK
+	Evidence map[string]any // its attestation, when the last login was refused for lack of it
+	// Client is what the phone runs (GoonersPay-App): it is kept with the device, and a
+	// stopped version is refused.
+	Client string
+	// Body is the request as received, which Assertion signs on an iPhone attested with App
+	// Attest (App-Attest-Assertion).
+	Body, Assertion []byte
+}
+
 // Login turns a verified NIP-98 login event into a session bound to the DPoP key. The
-// signer must be an active, registered device of a merchant that is not closed. client is what
-// the phone runs (GoonersPay-App): it is kept with the device, and a stopped version is refused.
-func (s *Service) Login(ctx context.Context, ev *nostr.Event, deviceID string, jwk mobileauth.JWK, evidence map[string]any, client string) (*Session, error) {
+// signer must be an active, registered device of a merchant that is not closed.
+func (s *Service) Login(ctx context.Context, in LoginInput) (*Session, error) {
+	ev, deviceID, jwk, client := in.Event, in.DeviceID, in.DPoPJWK, in.Client
 	if _, err := jwk.PublicKey(); err != nil {
 		return nil, err
 	}
@@ -520,22 +545,29 @@ func (s *Service) Login(ctx context.Context, ev *nostr.Event, deviceID string, j
 	}
 	_ = json.Unmarshal(integrityJSON, &stored)
 	if s.strictAttestation() && stored.Verdict["verdict"] != "verified" {
-		if len(evidence) == 0 {
-			return nil, fmt.Errorf("%w: attestation_required: this device has not attested yet; send its attestation with the login", mobileauth.ErrUnauthorized)
+		if len(in.Evidence) == 0 {
+			return nil, s.requireAttestation(ctx, deviceID)
 		}
-		verdict, caps, err := s.attest.Verify(ctx, platform, ev.PubKey, evidence)
+		challenge, err := s.spendChallenge(ctx, deviceID)
+		if err != nil {
+			return nil, err
+		}
+		verdict, caps, err := s.attest.Verify(ctx, platform, ev.PubKey, challenge, in.Evidence)
 		if err != nil {
 			return nil, fmt.Errorf("%w: attestation: %v", mobileauth.ErrUnauthorized, err)
 		}
 		b, _ := json.Marshal(map[string]any{"verdict": verdict, "capabilities": caps})
-		ab, _ := json.Marshal(evidence)
+		ab, _ := json.Marshal(in.Evidence)
 		if _, err := s.pool.Exec(ctx, `UPDATE devices SET integrity = $2, attestation = $3, app_attest_counter = NULL WHERE id = $1`, deviceID, b, ab); err != nil {
 			return nil, err
 		}
 		stored.Verdict = verdict
+	} else if err := s.CheckAssertion(ctx, tenantID, deviceID, in.Body, in.Assertion); err != nil {
+		// An iPhone signs each later login, DPoP key included, with the key Apple attested.
+		return nil, err
 	}
-	// A device whose DPoP key was attested in hardware logs in with that key only: a copied
-	// device key alone cannot open a session from another phone.
+	// A device whose DPoP key was attested in hardware (Android) logs in with that key only.
+	// Either way a copied device key alone cannot open a session from another phone.
 	if jkt, _ := stored.Verdict["dpop_jkt"].(string); jkt != "" && jkt != jwk.Thumbprint() {
 		return nil, fmt.Errorf("%w: the DPoP key is not the device's attested hardware key", mobileauth.ErrUnauthorized)
 	}

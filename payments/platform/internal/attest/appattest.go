@@ -41,6 +41,12 @@ var (
 	aaguidProduction  = append([]byte("appattest"), make([]byte, 7)...)
 )
 
+// AppAttestClientData is what an iPhone attests: its device's Nostr key, so the evidence
+// serves no other device, and the platform's one-time challenge, so it serves only now.
+func AppAttestClientData(devicePubHex, challenge string) string {
+	return "goonerspay/v1/app-attest:" + devicePubHex + ":" + challenge
+}
+
 // VerifyAppAttest follows Apple's "Validating apps that connect to your server": the
 // certificate chain, the nonce over the authenticator data and the client data hash, the key
 // identifier, the App ID hash, a zero counter and the environment's AAGUID.

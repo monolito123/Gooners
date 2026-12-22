@@ -61,6 +61,13 @@ public enum Wording {
     /// What a phone that lost its place on the merchant's list says at login.
     public static let removed = "Este aparelho não está na lista da loja. Peça ao dono para adicioná-lo, ou cancele o pareamento e use um código novo."
 
+    /// The key Apple attested is gone from this iPhone, so the platform takes none of its logins (docs/05 §3.6).
+    public static let attestationLost = "Este iPhone perdeu a chave que prova que o app é o original. Suas vendas e seu dinheiro estão guardados. Peça ao dono para remover e adicionar este aparelho de novo, ou cancele o pareamento e use um código novo."
+
+    /// The app was deleted and installed again: it pairs as a new phone.
+    public static let reinstalled = "O app foi reinstalado, e este iPhone precisa ser pareado de novo com um código novo."
+    public static let reinstalledOwner = "O app foi reinstalado, e este iPhone precisa ser pareado de novo. Confira a chave da loja no papel: ela sai deste aparelho, e você vai digitá-la depois do código novo."
+
     /// Operations stopped this version of the app, or its card sales (docs/05 §2.4).
     public static let update = "Esta versão do goonersPAY foi desligada por segurança. Seu dinheiro, suas vendas e as chaves da loja continuam guardados. Atualize o app para voltar a vender."
     public static let updateSale = "Esta versão do app foi desligada por segurança. Nenhum valor foi cobrado. Atualize o app para continuar vendendo."
