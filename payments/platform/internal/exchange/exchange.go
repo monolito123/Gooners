@@ -32,22 +32,53 @@ type Book struct {
 	At          time.Time
 }
 
+// Lot is how a venue sizes orders for a pair, in units: multiples of Step of the base asset, at
+// least Min of it, worth at least MinQuote of the quote asset.
+type Lot struct {
+	Step, Min, MinQuote int64
+}
+
+// Down is the largest amount up to n that the venue trades.
+func (l Lot) Down(n int64) int64 {
+	if l.Step > 1 {
+		n -= n % l.Step
+	}
+	return n
+}
+
+// Up is the smallest amount from n that the venue trades.
+func (l Lot) Up(n int64) int64 {
+	if l.Step > 1 && n%l.Step != 0 {
+		n += l.Step - n%l.Step
+	}
+	return n
+}
+
 // Order is a market order. Exactly one of BaseUnits and QuoteUnits is set: buy or sell this
 // much of the base asset, or spend (buy) or raise (sell) this much of the quote asset.
 type Order struct {
-	ClientID    string // idempotency at the exchange: the same ClientID never fills twice
+	// ClientID names the order, so that FindOrder can tell what became of it. It does not make a
+	// second Market call harmless: Binance and Kraken take the same ID again once the first
+	// order has ended.
+	ClientID    string
 	Side        string
 	Base, Quote string
 	BaseUnits   int64
 	QuoteUnits  int64
+	PlacedAt    time.Time // for FindOrder: when it was placed
 }
 
-// Fill is what a market order did.
+// Fill is what a market order did. It can be less than was asked: a market order takes what
+// the book has and ends.
 type Fill struct {
-	Exchange, OrderID, ClientID string
-	BaseUnits, QuoteUnits       int64 // executed
-	FeeUnits                    int64 // in FeeAsset
-	FeeAsset                    string
+	Exchange  string `json:"exchange"`
+	OrderID   string `json:"order_id"`
+	ClientID  string `json:"client_id"`
+	BaseUnits int64  `json:"base_units"` // executed
+	// QuoteUnits is what was paid or raised, before the fee.
+	QuoteUnits int64  `json:"quote_units"`
+	FeeUnits   int64  `json:"fee_units"` // in FeeAsset
+	FeeAsset   string `json:"fee_asset"`
 }
 
 // Deposit is an incoming transfer the exchange has seen.
@@ -58,24 +89,58 @@ type Deposit struct {
 	At                                      time.Time
 }
 
-// Withdrawal sends an asset out: Units reach the address.
+// Withdrawal sends an asset out. Units reach the address: venues take their network fee out of
+// the amount they are asked for, so an adapter asks for Units and the fee together.
 type Withdrawal struct {
 	ClientID, Asset, Network, Address, Memo string
 	Units                                   int64
-	// FeeUnits is the network fee the platform expects the venue to take on top (the
-	// merchant pays it). Real venues charge their own; the nightly custody reconciliation
-	// shows any difference.
+	// FeeUnits is the network fee the merchant pays. The venue's own is in Transfer. Above MostFee
+	// (0: no limit) nothing is sent, and the refusal is ErrFee.
+	FeeUnits, MostFee int64
+
+	// For FindWithdrawal: when it was asked for, and the venue's ID, when its answer came.
+	AskedAt time.Time
+	VenueID string
+	// Used reports whether another withdrawal already has this venue ID. A venue that takes no
+	// reference (Kraken) is matched by address, amount and time.
+	Used func(venueID string) bool
+}
+
+// What has become of a withdrawal.
+const (
+	Pending = "pending" // the venue took the request and has not sent the coins yet
+	Sent    = "sent"    // on the network, for good
+	Failed  = "failed"  // canceled or rejected: the coins never left
+)
+
+// Transfer is what a venue says about a withdrawal.
+type Transfer struct {
+	ID, State, TxID, Reason string
+	// FeeUnits is what the venue charged for it, once it says so (HasFee).
 	FeeUnits int64
+	HasFee   bool
 }
 
 // Exchange is one venue.
 type Exchange interface {
 	Name() string
 	Book(ctx context.Context, base, quote string) (Book, error)
+	Lot(ctx context.Context, base, quote string) (Lot, error)
+	// Market places a market order. ErrRefused means that nothing traded and nothing will. After
+	// any other error the order may have traded: FindOrder tells, and until it says ErrNotFound
+	// the order must not be placed again.
 	Market(ctx context.Context, o Order) (Fill, error)
+	// FindOrder is what became of an order placed before: its fill, ErrRefused when it ended
+	// without trading, or ErrNotFound when the venue has never seen it. A request on its way can
+	// still arrive, so ErrNotFound is final only from LostAfter on.
+	FindOrder(ctx context.Context, o Order) (Fill, error)
 	DepositAddress(ctx context.Context, asset, network string) (address, memo string, err error)
 	Deposits(ctx context.Context, asset string, since time.Time) ([]Deposit, error)
-	Withdraw(ctx context.Context, w Withdrawal) (id string, err error)
+	// Withdraw asks the venue to send coins. Its errors read as those of Market.
+	Withdraw(ctx context.Context, w Withdrawal) (Transfer, error)
+	// FindWithdrawal is what became of a withdrawal asked for before. Its errors read as those
+	// of FindOrder.
+	FindWithdrawal(ctx context.Context, w Withdrawal) (Transfer, error)
 	// Balances is what the platform's account holds at the venue, available plus held, per
 	// asset the registry knows, in the asset's units. Other assets are left out.
 	Balances(ctx context.Context) (map[string]int64, error)
@@ -86,7 +151,31 @@ var (
 	ErrUnsupported = errors.New("exchange: not supported")
 	// ErrNoVenue is a pair no configured venue quotes.
 	ErrNoVenue = errors.New("exchange: no venue quotes this pair")
+	// ErrRefused is an order or a withdrawal the venue did not carry out and will not.
+	ErrRefused = errors.New("exchange: refused")
+	// ErrFee is why a withdrawal was refused while the network charges too much for it.
+	ErrFee = errors.New("exchange: the network fee is too high now")
+	// ErrNotFound is an order or a withdrawal the venue has no record of.
+	ErrNotFound = errors.New("exchange: the venue has no record of it")
 )
+
+// LostAfter is how long after asking a venue without an answer a missing record means that the
+// request never arrived. No request lives that long: the adapters give up after 15 seconds,
+// Binance refuses one signed over 5 seconds before, and Kraken one whose nonce is older than
+// that of a later request.
+const LostAfter = 2 * time.Minute
+
+func refused(format string, args ...any) error {
+	return fmt.Errorf("%w: %w", ErrRefused, fmt.Errorf(format, args...))
+}
+
+// dear refuses a withdrawal whose network fee is beyond its limit.
+func (w Withdrawal) dear(fee int64) error {
+	if w.MostFee > 0 && fee > w.MostFee {
+		return refused("%w: %s %s on %s", ErrFee, trimmed(fee, w.Asset), w.Asset, w.Network)
+	}
+	return nil
+}
 
 func (o Order) validate() error {
 	if o.Side != Buy && o.Side != Sell {

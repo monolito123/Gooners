@@ -50,6 +50,10 @@ var opsCommands = map[string]func(context.Context, []string) error{
 	"recon-resolve":       reconResolve,
 	"recon-allocate":      reconAllocate,
 	"recon-custody":       reconCustody,
+	"outcomes":            outcomes,
+	"outcome-decide":      outcomeDecide,
+	"deposit-decide":      depositDecide,
+	"credit-decide":       creditDecide,
 	"decripto":            deCripto,
 	"decripto-filed":      deCriptoFiled,
 	"compliance-cases":    complianceCases,
@@ -698,11 +702,96 @@ func withPlatform(ctx context.Context, f func(*payments.Service) error) error {
 			return err
 		}
 		return f(payments.New(payments.Config{Env: c.Env, PlatformDocument: c.PlatformDocument, ReportingName: c.ReportingName, ReportingURL: c.ReportingURL},
-			payments.Deps{Pool: pool, Ledger: ledger.New(pool, log), Exchanges: ex, Logger: log}))
+			payments.Deps{Pool: pool, Ledger: ledger.New(pool, log), Exchanges: ex, FX: currencyProvider(c), Logger: log}))
 	})
 }
 
-// reconCustody compares each exchange's balances with the ledger's custody now (the job does
+// outcomes lists the conversions, transfers, sales and orders whose venue has not told their outcome.
+func outcomes(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("outcomes", flag.ExitOnError)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	return withService(ctx, func(svc *payments.Service) error {
+		open, err := svc.OpenOutcomes(ctx)
+		if err != nil {
+			return err
+		}
+		return printJSON(open)
+	})
+}
+
+// outcomeDecide records what an operator found out at the venue about one of them (runbook §4.19).
+func outcomeDecide(ctx context.Context, args []string) error {
+	var v payments.Verdict
+	var as string
+	o, err := newPlatformOps("outcome-decide", args, func(fs *flag.FlagSet) {
+		fs.StringVar(&v.ID, "id", "", "cv_…, cw_…, ip_…, inv_… or the payment's pi_… (from outcomes)")
+		fs.IntVar(&v.Part, "part", 0, "an order at B3 with two parts: which one, 1 or 2")
+		fs.StringVar(&as, "as", "", "done (the venue carried it out) or failed (it did nothing and will not)")
+		fs.StringVar(&v.Ref, "ref", "", "done: the venue's own number for it")
+		fs.StringVar(&v.TxID, "txid", "", "done, a withdrawal: the transaction")
+		fs.StringVar(&v.Executed, "executed", "", "done, a trade: how much of the asset, or how many shares")
+		fs.Int64Var(&v.Reais, "reais", 0, "done, a trade: what that cost or raised in centavos, before fees")
+		fs.StringVar(&v.Fee, "fee", "", "done: what the venue charged, e.g. 1.25 (a transfer's in its asset)")
+		fs.StringVar(&v.FeeAsset, "fee-asset", "", "done, a trade: what the fee was charged in (BRL when absent)")
+	})
+	if err != nil {
+		return err
+	}
+	switch as {
+	case "done":
+		v.Done = true
+	case "failed":
+	default:
+		return errors.New("-as is done or failed")
+	}
+	if err := o.requireActor(ctx); err != nil {
+		return err
+	}
+	v.Note, v.Actor = *o.reason, "ops:"+*o.actor
+	return withPlatform(ctx, func(svc *payments.Service) error {
+		status, err := svc.SettleOutcome(ctx, v)
+		if err != nil {
+			return err
+		}
+		return printJSON(map[string]string{"id": v.ID, "status": status})
+	})
+}
+
+// depositDecide and creditDecide record what operations did with coins, or money from abroad, that
+// nobody was waiting for (runbook §4.19).
+func depositDecide(ctx context.Context, args []string) error {
+	return decideArrival(ctx, "deposit-decide", args, (*payments.Service).DecideDeposit)
+}
+
+func creditDecide(ctx context.Context, args []string) error {
+	return decideArrival(ctx, "credit-decide", args, (*payments.Service).DecideCredit)
+}
+
+func decideArrival(ctx context.Context, name string, args []string, decide func(s *payments.Service, ctx context.Context, venue, id, as, merchantID, note, actor string) error) error {
+	var ref, as, merchant string
+	o, err := newPlatformOps(name, args, func(fs *flag.FlagSet) {
+		fs.StringVar(&ref, "id", "", "VENUE/ID, the reference of its reconciliation exception")
+		fs.StringVar(&as, "as", "", "returned (sent back at the venue) or credited (given to a merchant)")
+		fs.StringVar(&merchant, "merchant", "", "credited: the merchant it was meant for")
+	})
+	if err != nil {
+		return err
+	}
+	venue, id, ok := strings.Cut(ref, "/")
+	if !ok {
+		return errors.New("-id is VENUE/ID, as recon-exceptions shows it")
+	}
+	if err := o.requireActor(ctx); err != nil {
+		return err
+	}
+	return withPlatform(ctx, func(svc *payments.Service) error {
+		return decide(svc, ctx, venue, id, as, merchant, *o.reason, "ops:"+*o.actor)
+	})
+}
+
+// reconCustody compares each venue's balances with the ledger's custody now (the job does
 // it every night). Exceptions go to the platform tenant: recon-exceptions -tenant 00000000-0000-0000-0000-000000000000.
 func reconCustody(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("recon-custody", flag.ExitOnError)

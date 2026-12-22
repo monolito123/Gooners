@@ -43,6 +43,8 @@ Every `POST` takes an `Idempotency-Key` header (a UUID or ULID). The platform ke
 
 A request runs for one minute at most. If a server stopped before answering one, the same key runs it again after two minutes. An answer that shows a secret once (a webhook's signing secret, an enrollment code) is replayed like any other, but kept sealed.
 
+The stored answer is the first one, also when it said `processing`: a conversion, a withdrawal, a payment abroad or an order at B3 whose venue had not answered yet ([§11](#11-crypto-accounts-abroad-and-b3)). Asking again with the key repeats that answer. Read the object with its `GET`, or wait for its webhook, to see how it ended.
+
 A request that changes something runs to its end even when its client disconnects halfway, because the bank or the network it already asked will answer anyway. Ask again with the same key for the answer. A card sale is the exception: nobody saw that it was approved, so it is undone ([§4.5](#45-post-v1terminalauthorizations-card-present-cde)).
 
 ### 1.5 Errors
@@ -1026,7 +1028,7 @@ The merchant's day at a glance, in Brasília time (`?date=YYYY-MM-DD`; today by 
 - `by_method`: how customers paid (`credit`, `debit`, `card` when the funding is unknown, `pix`, `crypto`), largest first.
 - `hourly`: the gross captured in each of the 24 hours.
 - `last_week`: the same weekday a week before, up to the same time of day when the date is today, and `change_pct` against it (null when it sold nothing). Its `hourly` is that whole day by hour, for the comparison line in the charts: what the rest of today looked like a week ago.
-- `waiting`: charges shown and not yet paid (a Pix QR, a crypto transfer, a payment held for compliance).
+- `waiting`: charges shown and not yet paid (a Pix QR, a crypto transfer), and crypto payments the network is confirming or compliance is checking.
 - `recent`: the day's eight latest payments, newest first, whatever their outcome.
 
 ```json
@@ -1245,7 +1247,13 @@ Receivers must reject timestamps more than 5 minutes old, compare signatures in 
 | `device.revoked` | A device key was removed from the authorization list, or operations revoked it with a compromised root key |
 | `merchant.root_key_rebind` | The merchant's root key is being replaced: `cause` (`lost`, `compromised`) and `status` (`requested`, `approved`, `rejected`, `completed`; then `root_npub` and `payouts_frozen`). If your merchant did not ask for it, call operations at once ([03 §4.4](03-nostr-layer.md#44-recovery-compromise-and-rebinding)) |
 | `account.reserve.changed` | The merchant's risk tier changed, and with it its advance limit and reserve: `risk_tier`, `previous_risk_tier`, `reserve_bps` and the open `reasons` ([07 §1.4](07-enhancements.md#14-eligibility-limits-and-reserves)) |
-| `payment_intent.processing` | A crypto payment arrived and is held while compliance checks who sent it (`reason: "under_review"`); it ends `captured` or `canceled` (§11.6) |
+| `payment_intent.processing` | A crypto payment was seen in time and waits for the network to confirm it (`reason: "confirming"`, §11.1), or is held while compliance checks who sent it (`"under_review"`, §11.6); it ends `captured` or `canceled` |
+| `conversion.executed` / `.failed` | A conversion ended (§11.2): what was traded, and whether it was only `partial`; or the `reason` it failed for, with the merchant's money back |
+| `crypto.withdrawal.sent` / `.failed` | The coins left the exchange, with the `txid` once it is known; or they did not, and are back in the holding (§11.3) |
+| `international.payout.sent` / `.failed` | The money left for the bank abroad; or it did not, or came back days later (`reason: "returned"`), and is in the balance again (§11.4) |
+| `international.credit.received` | Money arrived from abroad: `currency`, `amount` and `payer` |
+| `crypto.deposit.credited` | Operations gave the merchant coins that arrived after their charge had ended, as a holding |
+| `investment.order.executed` / `.failed` / `.settled` | An order at B3 was traded (whole or `partial`), was not, or its proceeds settled (§11.5) |
 | `compliance.address_refused` | Sanctions screening refused a withdrawal address |
 | `compliance.case_opened` / `.case_decided` | A deposit was held or a travel-rule review opened; compliance released, blocked or closed it (§11.6) |
 | `compliance.party_refused` | A withdrawal was refused because its beneficiary or receiving provider is named on a sanctions list |
@@ -1255,6 +1263,16 @@ Receivers must reject timestamps more than 5 minutes old, compare signatures in 
 ## 11. Crypto, accounts abroad and B3
 
 What each operation means for the money, the venues and the rules is in [docs/09](09-digital-assets-international-b3.md). Every route below takes `merchant_id` with a partner key; an app session always acts for its own merchant. Decimal amounts of an asset are strings, never floats; reais stay integer centavos.
+
+**When a venue does not answer.** An exchange, the bank abroad or the broker can carry something out without its answer arriving. A conversion, a withdrawal, a payment abroad or an order at B3 then answers `"status": "processing"`: what the merchant gives stays set aside, and the platform asks until it knows ([09 §2.1](09-digital-assets-international-b3.md#21-when-a-venue-does-not-answer)). It ends by itself, usually within minutes. Read it with `GET`, or wait for its webhook, and do not ask for it again under another `Idempotency-Key`: that would be a second one. A `failed` one has a `failure_reason`, and the merchant has everything back:
+
+| `failure_reason` | What happened |
+|------------------|---------------|
+| `refused` | The exchange, bank or broker did not take it |
+| `not_received` | It never reached them |
+| `network_fee` | The blockchain charges more than twice what the withdrawal pays for |
+| `returned` | The bank abroad sent the money back |
+| `canceled` | Operations ended it, knowing that nothing was done |
 
 ### 11.1 A payment in crypto
 
@@ -1309,9 +1327,22 @@ A payment intent with `channel: "crypto"` is confirmed with the asset and networ
 }
 ```
 
-A transfer on another network, or of another amount, is not matched; the charge expires after 15 minutes and is canceled. In the sandbox, `POST /v1/sandbox/crypto/payments/{id}` makes the customer's transfer arrive; `{"from": "TSanctionedTestAddressForSandbox12"}` makes it come from the sandbox's sanctioned wallet.
+The customer has 15 minutes to send it. What counts is when the transfer was sent, not when the network confirms it. A transfer seen in time keeps its price: the intent goes to `processing` until the network confirms it, and can no longer be canceled. A charge nobody paid is canceled (`expired`), usually within a minute or two of its end. A transfer on another network, of another amount or after the end is not matched: operations returns it, or gives it to the merchant as coins when the customer agrees (`crypto.deposit.credited`).
 
-Before a deposit settles, the platform reads who sent it on the chain and screens every sender ([09 §6.5](09-digital-assets-international-b3.md#65-screening-who-sends-each-deposit)). A sender on a sanctions list, or one that cannot be screened, holds the payment: the intent goes to `processing` (`latest_attempt.status: "held"`) until compliance releases it (`captured`) or blocks it (`canceled`). The reason is never shown to the merchant.
+`latest_attempt.status` says where the payment is:
+
+| Status | The intent is | Meaning |
+|--------|---------------|---------|
+| `pending` | `requires_action` | Waiting for the transfer |
+| `confirming` | `processing` | Seen; the network is confirming it, or its sender is being screened |
+| `selling` | `processing` | It arrived, and is being sold for reais. The merchant receives the payment's amount less the fee whatever the market does |
+| `held` | `processing` | Compliance is checking it |
+| `paid` | `captured` | |
+| `expired`, `late`, `blocked` | `canceled` | Nothing came in time; it came after the end; compliance refused it |
+
+In the sandbox, `POST /v1/sandbox/crypto/payments/{id}` makes the customer's transfer arrive; `{"from": "TSanctionedTestAddressForSandbox12"}` makes it come from the sandbox's sanctioned wallet.
+
+Before a deposit settles, the platform reads who sent it on the chain and screens every sender ([09 §6.5](09-digital-assets-international-b3.md#65-screening-who-sends-each-deposit)). A sender on a sanctions list, or one that cannot be screened, holds the payment: the intent stays `processing` (`latest_attempt.status: "held"`) until compliance releases it (`captured`) or blocks it (`canceled`). The reason is never shown to the merchant.
 
 The confirmation may carry who the customer says they are, when the checkout asks (a CPF, as for an invoice): it is recorded as the originator of the deposit for the travel rule. It must identify the payer beyond a name (a document, an address or a date and place of birth):
 
@@ -1373,15 +1404,18 @@ A conversion is quoted first and executed only on request, within 30 seconds. A 
   "price": "352453.5000000000",
   "venue": "simex",
   "status": "quoted",
-  "expires_at": "2026-10-31T05:05:01Z"
+  "expires_at": "2026-10-31T05:05:01Z",
+  "partial": false
 }
 ```
 
-`POST /v1/conversions/{id}/execute` executes it (idempotently). It is refused with `410` after the quote expires and with `422` when the market moved more than 1% against the quote or a sale is larger than the holding; nothing is charged then.
+`POST /v1/conversions/{id}/execute` executes it. A conversion trades once, however often it is executed. It is refused with `410` after the quote expires or when the market moved more than 1% against it, and with `422` when the wallet or the holding does not cover it or the amount is below the exchange's smallest order; nothing is charged then.
+
+It answers `executed`, `processing` or `failed`, as above; `GET /v1/conversions/{id}` reads it again. When the exchange could trade only part of it, `partial` is true, the amounts are of that part, and the rest is back with the merchant.
 
 ### 11.3 `POST /v1/crypto/withdrawals`
 
-Sends crypto the merchant holds to an outside address. The address is checked against the network's format and **screened against sanctions lists before anything moves** ([09 §6.1](09-digital-assets-international-b3.md#61-crypto-the-central-banks-vasp-rules)): a listed address is refused with `403 address_refused`, and a screening that cannot be completed with `503`; nothing is sent either way, and every screening is recorded. The network fee is taken from the holding. `destination_type` says whether the coins go to a wallet no provider keeps (`wallet`, the default) or to an account at another provider (`exchange`); the DeCripto reports them apart. Sending is final, so it needs `payouts:write` like a Pix payout.
+Sends crypto the merchant holds to an outside address. The address is checked against the network's format and **screened against sanctions lists before anything moves** ([09 §6.1](09-digital-assets-international-b3.md#61-crypto-the-central-banks-vasp-rules)): a listed address is refused with `403 address_refused`, and a screening that cannot be completed with `503`; nothing is sent either way, and every screening is recorded. The amount and the network fee leave the holding at once. `destination_type` says whether the coins go to a wallet no provider keeps (`wallet`, the default) or to an account at another provider (`exchange`); the DeCripto reports them apart. Sending is final, so it needs `payouts:write` like a Pix payout.
 
 Every withdrawal carries the **travel rule** ([09 §6.6](09-digital-assets-international-b3.md#66-the-travel-rule)): the originator (the merchant) and the beneficiary in IVMS101.2023. `beneficiary` names who owns the destination; without it, the merchant itself. To another provider, `beneficiary_vasp` is required and the receiving provider must accept the data before anything moves: a refusal answers `422 travel_rule_rejected` with its reason, no answer `503`. To a self-hosted wallet the request is the merchant's declaration of the owner. A document that is not a CPF or a CNPJ needs `document_type` (an IVMS101 national identifier type) and, for a company, `registration_authority`.
 
@@ -1409,6 +1443,7 @@ Every withdrawal carries the **travel rule** ([09 §6.6](09-digital-assets-inter
   "network_fee_units": 10000,
   "object": "crypto_withdrawal",
   "status": "sent",
+  "created_at": "2026-10-31T05:04:33Z",
   "venue": "simex",
   "destination_type": "exchange",
   "value_brl": 3493,
@@ -1416,9 +1451,11 @@ Every withdrawal carries the **travel rule** ([09 §6.6](09-digital-assets-inter
 }
 ```
 
+It is `processing` until the exchange says that the coins left. Some exchanges have a person approve large withdrawals, so that can take hours. `sent` is final; `failed` gives the amount and the fee back. `GET /v1/crypto/withdrawals/{id}` reads it, with its `txid` once the exchange gives it. A second request with the same `Idempotency-Key` never sends twice, however long after the first; the key of another withdrawal answers `422`.
+
 ### 11.4 Accounts abroad
 
-`GET /v1/international/accounts` gives the merchant's USD, EUR and GBP balances and the bank details a payer abroad uses. The `reference` names the merchant and must be on the payment; credits without it go to manual review.
+`GET /v1/international/accounts` gives the merchant's USD, EUR and GBP balances and the bank details a payer abroad uses. The `reference` names the merchant and must be on the payment; operations looks after a credit without it. A credit sends `international.credit.received`.
 
 ```json
 {
@@ -1436,7 +1473,7 @@ Every withdrawal carries the **travel rule** ([09 §6.6](09-digital-assets-inter
 }
 ```
 
-`POST /v1/international/payouts` pays a beneficiary abroad from a foreign balance. The fee is in the same currency (USD 5.00, EUR 4.00, GBP 4.00 by default); a failed transfer is reversed in full.
+`POST /v1/international/payouts` pays a beneficiary abroad from a foreign balance. The fee is in the same currency (USD 5.00, EUR 4.00, GBP 4.00 by default), and leaves the balance with the amount.
 
 ```json
 {
@@ -1471,9 +1508,12 @@ Every withdrawal carries the **travel rule** ([09 §6.6](09-digital-assets-inter
     "routing_number": "026009593"
   },
   "reference": "Invoice 7",
-  "status": "sent"
+  "status": "sent",
+  "created_at": "2026-10-31T05:04:33Z"
 }
 ```
+
+It is `processing` until the provider says that the money left, then `sent`. A payment the provider refuses is `failed`, with the amount and the fee back in the balance. The bank abroad can also return one days later, for example because the account was closed: it then goes from `sent` to `failed` with `returned`, and the amount and the fee are back. `GET /v1/international/payouts/{id}` reads it. A second request with the same `Idempotency-Key` never pays twice.
 
 ### 11.5 B3
 
@@ -1505,7 +1545,7 @@ Every withdrawal carries the **travel rule** ([09 §6.6](09-digital-assets-inter
 }
 ```
 
-`POST /v1/investments/orders` sends the order through the broker, in standard lots of 100 and the fractional market for the rest (two legs for 150 shares). A buy is paid from the wallet now; a sale's proceeds arrive at settlement, two trading days later.
+`POST /v1/investments/orders` sends the order through the broker, in standard lots of 100 and the fractional market for the rest (two legs for 150 shares). A buy is paid from the wallet now; a sale's proceeds arrive at settlement, two trading days later. Until the broker answers, a buy has the last price and 2% more set aside in the wallet (that is its `total` while `processing`), and a sale has its shares set aside.
 
 ```json
 {
@@ -1534,11 +1574,14 @@ Every withdrawal carries the **travel rule** ([09 §6.6](09-digital-assets-inter
   "legs": [
     "brk_01M685GPFFAAG84VTBVNKGB2AM",
     "brk_01M685GPFFF99JZ252M733QHTD"
-  ]
+  ],
+  "partial": false
 }
 ```
 
-`GET /v1/investments/positions` returns the positions, each valued at the last price (`result` = `value` − `cost`, in centavos), and the recent orders.
+An order is `processing`, `executed`, `settled` after two trading days, or `failed`. When only part of it was traded, for example one of its two legs, `partial` is true, `quantity` and the amounts are of that part, and the merchant has the rest back.
+
+`GET /v1/investments/positions` returns the positions, each valued at the last price (`result` = `value` − `cost`, in centavos), and the recent orders with how each one ended.
 
 ### 11.6 Compliance and the travel rule
 
@@ -1662,6 +1705,7 @@ An invalid payload or an address that is not the platform's answers `{"status": 
 | POST | `/v1/conversions` | api | `assets:write` | Key | A 30-second quote |
 | GET · POST | `/v1/conversions/{id}` · `/{id}/execute` | api | `assets:read` · `assets:write` | Yes | Execute is idempotent |
 | POST | `/v1/crypto/withdrawals` | api | `payouts:write` | Key | Final once sent; screening and the travel rule first |
+| GET | `/v1/crypto/withdrawals/{id}` | api | `assets:read` | Yes | What became of it |
 | GET | `/v1/compliance/cases` · `/{id}` | api | `compliance:read` | Yes | Held deposits and travel-rule reviews |
 | POST | `/v1/compliance/cases/{id}/decision` | api | `compliance:write` | Key | Release, block or close, with a note |
 | GET | `/v1/compliance/screenings` | api | `compliance:read` | Yes | Every withdrawal address and deposit sender screened |
@@ -1669,7 +1713,8 @@ An invalid payload or an address that is not the platform's answers `{"status": 
 | GET | `/v1/travel-rule/messages/{id}` | api | `travel_rule:read` | Yes | With the IVMS101 payload (names and documents) |
 | POST | `/v1/travel-rule/inbound` | api | the adapter's signature | Reference | Messages from other providers |
 | GET | `/v1/international/accounts` | api | `assets:read` | Yes | Balances and details to receive from abroad |
-| POST | `/v1/international/payouts` | api | `payouts:write` | Key | Reversed in full if the transfer fails |
+| POST | `/v1/international/payouts` | api | `payouts:write` | Key | Given back in full when it fails or is returned |
+| GET | `/v1/international/payouts/{id}` | api | `assets:read` | Yes | What became of it |
 | GET | `/v1/investments/quotes/{ticker}` | api | `assets:read` | Yes | Shares, units and BDRs |
 | GET · PUT | `/v1/investments/profile` | api | `assets:read` · `assets:write` | Yes | Suitability (CVM Resolution 30) |
 | POST | `/v1/investments/orders` | api | `assets:write` | Key | Through the broker; D+2 |

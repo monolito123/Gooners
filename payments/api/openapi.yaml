@@ -2016,6 +2016,12 @@ paths:
         exchange, beneficiary_vasp required) the receiving provider must accept the IVMS101
         data before anything moves (422 travel_rule_rejected, or 503 without an answer); to a
         self-hosted wallet the request records the owner's declaration.
+
+
+        The exchange may take the withdrawal without saying what became of it. It is then
+        processing, the coins stay set aside, and the platform asks until it knows: read it again
+        with GET, or wait for crypto.withdrawal.sent or crypto.withdrawal.failed. A second request
+        with the same Idempotency-Key never sends the coins twice.
       parameters:
         - $ref: "#/components/parameters/ApiVersion"
         - $ref: "#/components/parameters/IdempotencyKey"
@@ -2027,7 +2033,27 @@ paths:
               $ref: "#/components/schemas/CryptoWithdrawalCreate"
       responses:
         "201":
-          description: Sent to the exchange
+          description: Sent, or processing while the exchange has not said what became of it, or failed and given back
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CryptoWithdrawal"
+        "4XX":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /v1/crypto/withdrawals/{id}:
+    get:
+      tags: [assets]
+      operationId: getCryptoWithdrawal
+      summary: A withdrawal, and what became of it
+      parameters:
+        - $ref: "#/components/parameters/ApiVersion"
+        - $ref: "#/components/parameters/PathId"
+      responses:
+        "200":
+          description: The withdrawal
           content:
             application/json:
               schema:
@@ -2398,15 +2424,23 @@ paths:
       operationId: executeConversion
       summary: Execute a quoted conversion
       description: >
-        Idempotent. Refused (410) after the quote expires, and (422) when the market moved more than
-        the slippage guard or the holding does not cover a sale; nothing is charged then.
+        Idempotent. Refused with 410 after the quote expires or when the market moved more than the
+        slippage guard, and with 422 when the wallet or the holding does not cover it; nothing is
+        charged then.
+
+
+        The venue may take the order without saying what became of it. The conversion is then
+        processing, what the merchant gives stays set aside, and the platform asks until it knows:
+        read the conversion again, or wait for conversion.executed or conversion.failed. A
+        conversion is traded once, however often it is executed. When only part of it could be
+        traded, partial is true, the amounts are of that part, and the rest is back with the merchant.
       parameters:
         - $ref: "#/components/parameters/ApiVersion"
         - $ref: "#/components/parameters/IdempotencyKey"
         - $ref: "#/components/parameters/PathId"
       responses:
         "200":
-          description: Executed
+          description: Executed, or processing while the venue has not said what became of it, or failed and given back
           content:
             application/json:
               schema:
@@ -2449,6 +2483,13 @@ paths:
       tags: [assets]
       operationId: payAbroad
       summary: Pay a beneficiary abroad from a foreign-currency balance (payouts:write)
+      description: >
+        The amount and the fee leave the balance at once. While the provider has not said that the
+        payment left, it is processing: read it again with GET, or wait for
+        international.payout.sent or international.payout.failed. A second request with the same
+        Idempotency-Key never pays twice. A bank abroad can still send a payment back days later: it
+        then goes from sent to failed (failure_reason returned), and the amount and the fee are back
+        in the balance.
       parameters:
         - $ref: "#/components/parameters/ApiVersion"
         - $ref: "#/components/parameters/IdempotencyKey"
@@ -2460,7 +2501,27 @@ paths:
               $ref: "#/components/schemas/InternationalPayoutCreate"
       responses:
         "201":
-          description: Sent
+          description: Sent, or processing while the provider has not said so, or failed and given back
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InternationalPayout"
+        "4XX":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /v1/international/payouts/{id}:
+    get:
+      tags: [assets]
+      operationId: getInternationalPayout
+      summary: A payment abroad, and what became of it
+      parameters:
+        - $ref: "#/components/parameters/ApiVersion"
+        - $ref: "#/components/parameters/PathId"
+      responses:
+        "200":
+          description: The payment
           content:
             application/json:
               schema:
@@ -2552,6 +2613,12 @@ paths:
       description: >
         A buy is paid from the wallet now; a sale's proceeds arrive at settlement (D+2). A
         conservative profile cannot buy variable income (409); no profile on file is 404.
+
+
+        While the broker has not said what became of the order it is processing: a buy has the last
+        price and 2% more set aside in the wallet, and a sale has its shares set aside. The outcome
+        arrives with investment.order.executed or investment.order.failed, and in the positions.
+        A second request with the same Idempotency-Key never trades twice.
       parameters:
         - $ref: "#/components/parameters/ApiVersion"
         - $ref: "#/components/parameters/IdempotencyKey"
@@ -2575,7 +2642,7 @@ paths:
                   minimum: 1
       responses:
         "201":
-          description: Executed
+          description: Executed, or processing while the broker has not said so, or failed and given back
           content:
             application/json:
               schema:
@@ -2654,7 +2721,7 @@ paths:
                     hold the payment for compliance.
       responses:
         "200":
-          description: The payment intent, captured (or processing when the sender was held)
+          description: The payment intent, captured (or processing when the sender was held, or the exchange does not answer)
           content:
             application/json:
               schema:
@@ -3295,6 +3362,27 @@ components:
               type: string
             approved_at:
               $ref: "#/components/schemas/Timestamp"
+        txid:
+          type: string
+          description: Pix, the charge's identifier. Crypto, the customer's transaction, once it is seen.
+        end_to_end_id:
+          type: string
+          description: Pix, the payment's identifier at the Banco Central, once it is paid.
+        asset:
+          type: string
+          description: Crypto, what the customer sends.
+        network:
+          type: string
+        status:
+          type: string
+          enum: [pending, confirming, selling, held, paid, blocked, expired, late]
+          description: >
+            Crypto only. pending: waiting for the transfer. confirming: the transfer was seen, and
+            the network has not confirmed it yet, or its sender is being screened. selling: it
+            arrived and is being sold for reais. held: compliance is looking at it. paid. blocked:
+            compliance refused it. expired: nothing came in time. late: it came after the charge
+            had ended. The payment intent is processing during confirming, selling and held, and is
+            not canceled for the time that takes.
         decline_code:
           $ref: "#/components/schemas/DeclineCode"
         customer_message:
@@ -4723,7 +4811,7 @@ components:
           $ref: "#/components/schemas/DecimalString"
     Conversion:
       type: object
-      required: [id, object, kind, merchant_id, side, asset, asset_units, amount, brl_units, fee, tax, total, price, venue, status, expires_at]
+      required: [id, object, kind, merchant_id, side, asset, asset_units, amount, brl_units, fee, tax, total, price, venue, status, partial, expires_at]
       properties:
         id:
           $ref: "#/components/schemas/Id"
@@ -4759,9 +4847,23 @@ components:
           type: string
         status:
           type: string
-          enum: [quoted, executed, expired, failed]
+          enum: [quoted, processing, executed, expired, failed]
+          description: "processing: the venue has not said what became of it yet."
+        partial:
+          type: boolean
+          description: Only part of it was traded. The amounts are of that part; the rest is back with the merchant.
+        failure_reason:
+          $ref: "#/components/schemas/VenueFailure"
         expires_at:
           $ref: "#/components/schemas/Timestamp"
+    VenueFailure:
+      type: string
+      enum: [refused, not_received, network_fee, returned, canceled]
+      description: >
+        Why something asked of an exchange, a provider abroad or the broker failed; the merchant has
+        the money back. refused: they did not take it. not_received: it never reached them.
+        network_fee: the blockchain asks more than twice what the withdrawal pays for. returned: the
+        bank abroad sent the money back. canceled: operations ended it, knowing that nothing was done.
     CryptoWithdrawalCreate:
       type: object
       required: [asset, network, address, amount]
@@ -4789,7 +4891,7 @@ components:
           $ref: "#/components/schemas/VASP"
     CryptoWithdrawal:
       type: object
-      required: [id, object, asset, network, address, amount, network_fee_units, status]
+      required: [id, object, asset, network, address, amount, network_fee_units, status, created_at]
       properties:
         id:
           $ref: "#/components/schemas/Id"
@@ -4811,7 +4913,15 @@ components:
           type: string
         status:
           type: string
-          enum: [sent, failed]
+          enum: [processing, sent, failed]
+          description: "processing: the exchange has not said what became of it yet. sent is final."
+        txid:
+          type: string
+          description: The transaction on the network, once the exchange gives it.
+        failure_reason:
+          $ref: "#/components/schemas/VenueFailure"
+        created_at:
+          $ref: "#/components/schemas/Timestamp"
         destination_type:
           type: string
           enum: [wallet, exchange]
@@ -5183,7 +5293,7 @@ components:
           $ref: "#/components/schemas/Beneficiary"
     InternationalPayout:
       type: object
-      required: [id, object, merchant_id, currency, units, amount, fee, beneficiary, status]
+      required: [id, object, merchant_id, currency, units, amount, fee, beneficiary, status, created_at]
       properties:
         id:
           $ref: "#/components/schemas/Id"
@@ -5205,7 +5315,12 @@ components:
           type: string
         status:
           type: string
-          enum: [sent, failed]
+          enum: [processing, sent, failed]
+          description: "processing: the provider has not said that it left yet. A sent payment can still fail when the bank abroad returns it."
+        failure_reason:
+          $ref: "#/components/schemas/VenueFailure"
+        created_at:
+          $ref: "#/components/schemas/Timestamp"
     InstrumentQuote:
       type: object
       required: [ticker, name, kind, lot, last, at, market_open]
@@ -5259,7 +5374,7 @@ components:
           $ref: "#/components/schemas/Timestamp"
     InvestmentOrder:
       type: object
-      required: [id, object, merchant_id, ticker, side, quantity, price, gross, fees, total, status, trade_date, settles_on, legs]
+      required: [id, object, merchant_id, ticker, side, quantity, gross, fees, total, status, trade_date, settles_on, legs, partial]
       properties:
         id:
           $ref: "#/components/schemas/Id"
@@ -5274,18 +5389,26 @@ components:
           enum: [buy, sell]
         quantity:
           type: integer
+          description: What was ordered, and once that is known, what was traded.
         price:
+          description: The average price; absent until something was traded.
           $ref: "#/components/schemas/DecimalString"
         gross:
           $ref: "#/components/schemas/MinorUnits"
         fees:
           $ref: "#/components/schemas/MinorUnits"
         total:
-          description: A buy's total is debited now; a sale's is credited at settlement.
+          description: A buy's total leaves the wallet now; a sale's is credited at settlement. While processing, what is set aside for a buy, and zero for a sale.
           $ref: "#/components/schemas/MinorUnits"
         status:
           type: string
-          enum: [executed, settled]
+          enum: [processing, executed, settled, failed]
+          description: "processing: the broker has not said what became of it yet."
+        partial:
+          type: boolean
+          description: Only part of it was traded. The amounts are of that part; the merchant has the rest back.
+        failure_reason:
+          $ref: "#/components/schemas/VenueFailure"
         trade_date:
           type: string
           format: date

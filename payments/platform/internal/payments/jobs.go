@@ -14,8 +14,9 @@ import (
 // PixReconHour is the hour (Brasília time) after which the previous day's Pix is reconciled.
 const PixReconHour = 6
 
-// upstreamPatience is how long a job that asks the card network or the PSP about many payments
-// goes on: one that is slow or down must not hold up the other jobs. The next minute continues.
+// upstreamPatience is how long a job that asks the card network, the PSP or a venue about many
+// payments goes on: one that is slow or down must not hold up the other jobs. The next minute
+// continues.
 const upstreamPatience = 30 * time.Second
 
 // RunPeriodic runs the periodic jobs once, if holder has the jobs lease: customers' money that
@@ -46,6 +47,18 @@ func (s *Service) RunPeriodic(ctx context.Context, holder string) {
 		{"end unpaid Pix charges", func(ctx context.Context) (int, error) { return s.CloseCharges(ctx, now) }},
 		{"send Pix back", s.ResumePixReturns},
 		{"resume refunds", s.ResumeRefunds},
+		// Digital assets, accounts abroad and B3 (docs/09).
+		{"settle crypto payments", s.PollCryptoDeposits},
+		{"finish crypto deposits", s.ResumeDeposits},
+		{"end unpaid crypto charges", func(ctx context.Context) (int, error) { return s.ExpireCryptoCharges(ctx, now) }},
+		{"sell crypto payments", s.ResumeCryptoSales},
+		{"finish conversions", s.ResumeConversions},
+		{"finish withdrawals and payments abroad", s.ResumeOutgoing},
+		{"take back returned payments abroad", s.FindReturnedPayouts},
+		{"finish orders at B3", s.ResumeInvestments},
+		{"receive credits from abroad", func(ctx context.Context) (int, error) { return s.PollFXCredits(ctx, now.Add(-creditLookBack)) }},
+		// Deposits held because screening could not be completed are asked about again.
+		{"re-screen held deposits", s.RescreenHeldDeposits},
 	} {
 		c, cancel := context.WithTimeout(ctx, upstreamPatience)
 		n, err := job.run(c)
@@ -134,32 +147,12 @@ func (s *Service) RunPeriodic(ctx context.Context, holder string) {
 	} else if n > 0 {
 		s.log.Info("merchants' KYB checked", "count", n)
 	}
-	// Digital assets and international accounts (docs/09).
-	if n, err := s.PollCryptoDeposits(ctx); err != nil {
-		s.log.Error("crypto deposits", "err", err)
-	} else if n > 0 {
-		s.log.Info("crypto payments settled", "count", n)
-	}
-	if _, err := s.ExpireCryptoCharges(ctx, now); err != nil {
-		s.log.Error("expire crypto charges", "err", err)
-	}
-	// Deposits held because screening could not be completed are asked about again.
-	if n, err := s.RescreenHeldDeposits(ctx); err != nil {
-		s.log.Error("re-screen held deposits", "err", err)
-	} else if n > 0 {
-		s.log.Info("held deposits re-screened", "settled", n)
-	}
-	if n, err := s.PollFXCredits(ctx, now.Add(-72*time.Hour)); err != nil {
-		s.log.Error("international credits", "err", err)
-	} else if n > 0 {
-		s.log.Info("international credits received", "count", n)
-	}
 	if n, err := s.SettleInvestments(ctx, now); err != nil {
 		s.log.Error("settle investments", "err", err)
 	} else if n > 0 {
 		s.log.Info("investment trades settled", "count", n)
 	}
-	// The exchanges' balances against the ledger's custody, once a night (docs/09 §8).
+	// The venues' balances against the ledger's custody, once a night (docs/09 §8).
 	if due, err := s.custodyReconDue(ctx, now); err != nil {
 		s.log.Error("custody reconciliation", "err", err)
 	} else if due && renew() {
@@ -381,14 +374,16 @@ func (s *Service) RegisterMetrics(r *metrics.Registry) {
 		`SELECT reason, count(*) FROM compliance_cases WHERE status = 'open' GROUP BY reason`)
 	count("goonerspay_compliance_held_deposits", "Crypto deposits held for compliance (open cases holding funds).",
 		`SELECT count(*) FROM compliance_cases WHERE status = 'open' AND holds_funds`)
-	count("goonerspay_deposits_unscreened", "Crypto deposits whose screening never finished (stuck in pending for over 15 minutes).",
-		`SELECT count(*) FROM crypto_deposits WHERE screening = 'pending' AND created_at < now() - interval '15 minutes'`)
+	count("goonerspay_deposits_unscreened", "Crypto deposits whose screening has not finished for over 15 minutes.",
+		`SELECT count(*) FROM crypto_deposits WHERE decided_at IS NULL AND created_at < now() - interval '15 minutes'`)
+	grouped("goonerspay_outcomes_unknown", "Conversions, withdrawals, payments abroad, sales of crypto payments and orders at B3 whose outcome the venue has not told for over 30 minutes (24 hours for a transfer it has accepted), by kind.", "kind",
+		`SELECT kind, count(*) FROM (`+openOutcomes+`) x GROUP BY kind`)
 	grouped("goonerspay_travel_rule_refusals_24h", "Withdrawals refused on travel-rule grounds in the last 24 hours, by status (rejected, unreachable).", "status",
 		`SELECT status, count(*) FROM travel_rule_messages WHERE direction = 'outbound' AND status IN ('rejected', 'unreachable') AND created_at > now() - interval '24 hours' GROUP BY status`)
 	// L5 headroom: safeguarding reserve minus client money. Alert well before it reaches zero.
 	grouped("goonerspay_safeguarding_headroom_centavos", "Safeguarding reserve minus client liabilities, per tenant.", "tenant",
 		`SELECT tenant_id::text, COALESCE(SUM(CASE WHEN account_id = '`+ledger.AccSafeguardingReserve+`' THEN balance ELSE -balance END), 0)
-		FROM balances WHERE account_id = '`+ledger.AccSafeguardingReserve+`' OR account_id = '`+ledger.AccPixInTransit+`'
+		FROM balances WHERE account_id IN ('`+ledger.AccSafeguardingReserve+`', '`+ledger.AccPixInTransit+`', '`+ledger.AccOrdersInTransit+`')
 			OR account_id LIKE 'liability.merchant\_wallet.%' OR account_id LIKE 'liability.merchant\_reserve.%'
 		GROUP BY tenant_id`)
 	grouped("goonerspay_merchant_shortfall_centavos", "Amounts merchants owe (chargebacks and MED returns beyond their balance), per tenant.", "tenant",

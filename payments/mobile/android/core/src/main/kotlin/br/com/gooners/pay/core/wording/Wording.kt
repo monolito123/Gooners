@@ -1,6 +1,8 @@
 package br.com.gooners.pay.core.wording
 
 import br.com.gooners.pay.core.Money
+import br.com.gooners.pay.core.api.Conversion
+import br.com.gooners.pay.core.api.InvestmentOrder
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -33,9 +35,9 @@ object Wording {
         "chargeback_won" to "Contestação ganha", "payout_send" to "Saque por Pix", "payout_confirm" to "Saque confirmado",
         "payout_returned" to "Saque devolvido", "scheme_settlement" to "Liquidação da bandeira", "crypto_settle" to "Pagamento em cripto",
         "crypto_deposit" to "Depósito em cripto", "crypto_sale" to "Venda de cripto", "crypto_withdrawal" to "Envio de cripto",
-        "crypto_withdrawal_reversed" to "Envio de cripto devolvido", "conversion" to "Conversão", "fx_credit" to "Recebido do exterior",
+        "crypto_withdrawal_reversed" to "Envio de cripto devolvido", "conversion" to "Conversão", "conversion_reversed" to "Devolução de conversão", "fx_credit" to "Recebido do exterior",
         "international_payout" to "Pagamento no exterior", "international_payout_reversed" to "Pagamento no exterior devolvido",
-        "investment_buy" to "Compra na B3", "investment_settlement" to "Liquidação na B3",
+        "investment_buy" to "Compra na B3", "investment_reversed" to "Devolução de compra na B3", "investment_settlement" to "Liquidação na B3",
         "instant_release" to "Venda liberada na hora", "scheduled_release" to "Venda liberada na data", "transfer" to "Transferência",
         "reserve_release" to "Reserva de garantia devolvida", "shortfall_recovery" to "Valor em aberto quitado",
         "suspense_allocation" to "Acerto de conciliação",
@@ -79,11 +81,21 @@ object Wording {
     /** Under a QR code while there is no connection. */
     const val QR_OFFLINE = "Sem resposta da goonersPAY. O cliente pode pagar mesmo assim; a tela muda quando a conexão voltar."
 
-    /** What the keypad says of a sale that went on without the cashier; result is its own message, when it has one. */
-    fun openSale(card: Boolean, givenUp: Boolean, approved: Boolean, result: String?): String = when {
+    /** A crypto payment the customer has sent, by the step it is at (Attempt.status, docs/02 §11.1). */
+    fun arrivingTitle(step: String?): String = if (step == "selling") "Pagamento recebido" else "Aguardando a rede"
+    fun arriving(step: String?): String =
+        if (step == "selling") "As moedas chegaram e estão sendo vendidas por reais. A venda entra no saldo assim que terminar."
+        else "O pagamento apareceu, e a rede ainda não o confirmou. Entregue o produto só depois da confirmação; em Bitcoin isso pode passar de uma hora."
+    const val ARRIVING_OFFLINE = "Sem resposta da goonersPAY. O pagamento continua em andamento; a tela muda quando a conexão voltar."
+    const val UNCONFIRMED = "A rede não confirmou o pagamento a tempo. Nenhum valor entrou. Faça outra cobrança."
+    const val BLOCKED = "O pagamento não passou na verificação de segurança. Nenhum valor entrou. Fale com o suporte."
+
+    /** What the keypad says of a sale that went on without the cashier; result is its own message, when it has one, step a crypto payment's. */
+    fun openSale(card: Boolean, givenUp: Boolean, approved: Boolean, result: String?, step: String? = null): String = when {
         approved && givenUp -> "O cliente pagou depois de você cancelar. Veja a venda para ficar com ela ou devolver o valor."
         approved -> "A venda foi aprovada."
         result != null -> result
+        step != null -> arriving(step)
         card -> "Ainda sem resposta. O app continua conferindo se a venda passou."
         else -> "O QR Code continua valendo. O app avisa aqui se o cliente pagar."
     }
@@ -111,6 +123,29 @@ object Wording {
         else -> "Esta venda não pode ser cancelada pelo app. Ela continua valendo. Fale com o suporte."
     }
 
+    /** What became of a conversion (docs/09 §2.1). */
+    fun conversion(x: Conversion): String = when (x.status) {
+        "executed" -> (if (x.side == "buy") "Comprado: " else "Vendido: ") + "${x.amount.replace('.', ',')} ${x.asset}." +
+            if (x.partial) " Só esta parte foi negociada; o resto voltou para o saldo." else ""
+        "processing" -> "Em processamento: a resposta da corretora ainda não chegou. A quantia fica reservada, e o app avisa aqui. Não peça de novo."
+        else -> "A conversão não foi feita. A quantia voltou para o saldo."
+    }
+
+    /** An order at B3, in a line (docs/09 §5). */
+    fun order(o: InvestmentOrder, today: LocalDate): String = (if (o.side == "buy") "Compra" else "Venda") + " de ${o.quantity} ${o.ticker}: " + when (o.status) {
+        "processing" -> "em processamento"
+        "failed" -> "não executada"
+        "settled" -> "liquidada"
+        else -> "liquida ${day(o.settlesOn, today)}"
+    }
+
+    /** What became of a payout. */
+    fun payout(status: String): String = when (status) {
+        "paid" -> "enviado"
+        "processing" -> "em andamento"
+        else -> "não foi feito; o valor voltou para o saldo"
+    }
+
     /** Money waits after the merchant's root key changed, or while it is replaced (docs/03 §4.4). */
     private fun frozen(detail: String, zone: ZoneId): String {
         val until = Regex("until (\\S+Z)").find(detail)?.let { runCatching { Instant.parse(it.groupValues[1]) }.getOrNull() }
@@ -131,6 +166,8 @@ object Wording {
             status == 410 -> "A cotação expirou. O preço anterior não vale mais: peça outra."
             "within the merchant's limit" in d -> "O valor passa do que pode ser antecipado agora. Nada foi cobrado. Use um valor menor ou espere a data das vendas."
             "insufficient funds" in d || "holds less than" in d -> "Saldo insuficiente. Nada foi cobrado. Use um valor menor."
+            " trades at least " in d -> "Quantia pequena demais. Nada foi cobrado. O mínimo na corretora é " +
+                d.substringAfter(" trades at least ").replace(" and ", " e ").replace(Regex("(\\d)\\.(\\d)"), "$1,$2") + "."
             "already used" in d -> "Este pedido já foi feito. Confira o extrato em Dinheiro antes de repetir."
             "still in progress" in d -> "Este pedido ainda está em andamento. Espere um instante e confira."
             status == 422 -> "Algo no pedido não confere: $d"

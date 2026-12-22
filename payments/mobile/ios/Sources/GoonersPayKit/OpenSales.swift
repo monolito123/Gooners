@@ -18,20 +18,22 @@ public struct OpenSale: Codable, Sendable, Equatable, Identifiable {
     public var givenUp = false
     /// Its result is in the journal.
     public var logged = false
+    /// Where a crypto payment the customer has sent stands: confirming or selling (docs/02 §11.1).
+    public var step: String?
     /// The checkout screen follows it.
     public var onScreen = false
     /// How it ended while the cashier was doing something else.
     public var end: CheckoutState?
 
     /// What is written down: not what the screen is doing, nor a result that can be asked for again.
-    private enum CodingKeys: String, CodingKey { case intentID, centavos, method, at, label, stan, givenUp, logged }
+    private enum CodingKeys: String, CodingKey { case intentID, centavos, method, at, label, stan, givenUp, logged, step }
 
     public var id: String { intentID }
     public var amount: Money { Money(centavos) }
     public var isCard: Bool { method == .credit || method == .debit }
 
     /// The keypad shows it: not while the checkout does, nor a QR code taken away that nobody paid.
-    public var showsOnKeypad: Bool { !onScreen && (end != nil || !givenUp) }
+    public var showsOnKeypad: Bool { !onScreen && (end != nil || !givenUp || step != nil) }
 
     /// "R$ 45,00 · Crédito · 14:32", with the day once it is over.
     public func title(zone: TimeZone = TimeZone(identifier: "America/Sao_Paulo")!, now: Date = Date()) -> String {
@@ -50,7 +52,7 @@ public struct OpenSale: Codable, Sendable, Equatable, Identifiable {
         switch end {
         case .approved?: Wording.openSale(card: isCard, givenUp: givenUp, approved: true, result: nil)
         case let .declined(_, message)?, let .reviewing(_, message)?: Wording.openSale(card: isCard, givenUp: givenUp, approved: false, result: message)
-        default: Wording.openSale(card: isCard, givenUp: givenUp, approved: false, result: nil)
+        default: Wording.openSale(card: isCard, givenUp: givenUp, approved: false, result: nil, step: step)
         }
     }
 }
@@ -142,6 +144,9 @@ public final class OpenSales {
     /// The cashier went on to another sale while this one had no answer.
     func release(_ id: String) { change(id) { $0.onScreen = false } }
 
+    /// Where the crypto payment of a sale stands; nil while none was seen.
+    func step(_ id: String) -> String? { list.first { $0.intentID == id }?.step }
+
     /// The phone was unpaired.
     public func clear() { edit { $0 = [] } }
 
@@ -163,8 +168,13 @@ public final class OpenSales {
                 pi = try await a.intent(s.intentID) // the card, or the money, arrived meanwhile
             }
         }
-        let held = s.method == .crypto && pi.status == "processing" // for a check that may take days
-        return held || !Self.undecided.contains(pi.status) ? pi : nil
+        if !Self.undecided.contains(pi.status) { return pi }
+        guard s.method == .crypto, pi.status == "processing" else { return nil }
+        // The customer has paid. The network confirms it and the coins are sold while the phone
+        // waits; compliance may take days, so the phone leaves that to Vendas.
+        guard let step = pi.latestAttempt?.status, Self.arriving.contains(step) else { return pi }
+        if !Task.isCancelled, self.step(s.intentID) != step { change(s.intentID) { $0.step = step } }
+        return nil
     }
 
     /// Asks about the sale on screen until it has ended; heard says whether the platform
@@ -243,6 +253,7 @@ public final class OpenSales {
         }
     }
 
+    private static let arriving: Set<String> = ["confirming", "selling"]
     private static let undecided: Set<String> = ["requires_payment_method", "requires_confirmation", "requires_action", "processing", "authorized"]
     private static let maxWait = Duration.seconds(15)
 }

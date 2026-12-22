@@ -203,7 +203,9 @@ Operators run the platform with subcommands of the same binary, in the same envi
 | `app-versions`, `app-block`, `app-unblock` | What the merchants' phones run; stop a compromised version of the app or of a card SDK, and lift it ([runbook §4.16](../integration/operations-runbook.md#416-stopping-a-compromised-version)) |
 | `disputes-import`, `disputes-list`, `write-off` | Chargeback notices from the sponsor; what a closed merchant could not repay |
 | `recon-card`, `recon-pix`, `recon-exceptions`, `recon-allocate`, `recon-resolve` | Settlement-report and daily Pix reconciliation, and the exception queue |
-| `recon-custody` | Each exchange's balances against the ledger's custody, now (the job runs it every night) |
+| `recon-custody` | The balances at each exchange and at the currency provider against the ledger's custody, now (the job runs it every night) |
+| `outcomes`, `outcome-decide` | Conversions, withdrawals, payments abroad, sales of crypto payments and orders at B3 whose outcome nobody knows; settle one from the venue's own records ([runbook §4.19](../integration/operations-runbook.md#419-a-trade-or-transfer-without-an-outcome)) |
+| `deposit-decide`, `credit-decide` | Coins no charge matches, and money from abroad without a merchant's reference: returned to the sender, or credited to the merchant it was meant for |
 | `decripto`, `decripto-filed` | Write a month's DeCripto for filing; record the Coleta Nacional's receipt |
 | `audit-verify` | Walk the audit trail's hash chain and compare it with the heads published in the transparency roots; exit 1 when it was altered |
 | `oauth-client`, `oauth-client-list`, `oauth-client-revoke` | Partners' OAuth clients for certificate-bound tokens (`POST /oauth2/token`): registered by their certificates' thumbprints, revoked with their live tokens; audited |
@@ -212,4 +214,4 @@ Operators run the platform with subcommands of the same binary, in the same envi
 
 The daily queue also has a web back-office (`OPS_ADDR`, `internal/backoffice`): KYB decisions with the registry's data and every finding, compliance cases, fraud reviews, reconciliation exceptions, key and terminal revocation, and the audit trail with its chain check. Operators sign in with the company's SSO. It calls the same methods as the commands above and records the verified e-mail as the actor, so this work needs no database credentials. Issuing keys, imports and manual postings stay in the commands.
 
-`serve` runs the periodic jobs every minute on one replica at a time (scheduled releases, payout outcomes, dispute deadlines, shortfall recovery, the previous day's Pix reconciliation after 06:00 Brasília time, crypto deposits and expiries, credits from abroad, B3 settlement, the custody reconciliation after 02:00, and last month's DeCripto on the first days of the month).
+`serve` runs the periodic jobs every minute on one replica at a time (scheduled releases, payout outcomes, dispute deadlines, shortfall recovery, the previous day's Pix reconciliation after 06:00 Brasília time, crypto deposits and expiries, trades and transfers without an outcome, credits from abroad, B3 settlement, the custody reconciliation after 02:00, and last month's DeCripto on the first days of the month).

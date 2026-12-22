@@ -99,6 +99,32 @@ func (s *Service) BuildDeCripto(ctx context.Context, month time.Time) (*DeCripto
 		return nil, err
 	}
 
+	// Deposits that paid no charge and were given to the merchant they were meant for.
+	rows, err = s.pool.Query(ctx, `SELECT d.exchange || '-' || d.deposit_id, d.asset, d.units, COALESCE(d.value_brl, 0), d.resolved_at, m.document, m.legal_name
+		FROM crypto_deposits d JOIN merchants m ON m.id = d.credited_to WHERE d.resolution = 'credited' AND d.resolved_at >= $1 AND d.resolved_at < $2`, start, end)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var id, code, mdoc, mname string
+		var units, value int64
+		var at time.Time
+		if err := rows.Scan(&id, &code, &units, &value, &at, &mdoc, &mname); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if value <= 0 {
+			warnings = append(warnings, fmt.Sprintf("deposit %s has no value in reais (no price when it arrived): value it and add it before filing", id))
+			continue
+		}
+		r.Ops = append(r.Ops, decripto.Op{Record: "0350", Date: at, ID: id, TransferType: decripto.EntradaVendaBensServicos, Value: value, Asset: code, Quantity: quantityOf(code, units),
+			Client: merchantPerson(mdoc, mname)})
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
 	// Conversions between reais and crypto, with the platform as counterparty.
 	rows, err = s.pool.Query(ctx, `SELECT c.id, c.side, c.asset, c.asset_units, c.brl_units, c.fee, c.executed_at, m.document, m.legal_name
 		FROM conversions c JOIN merchants m ON m.id = c.merchant_id
@@ -157,6 +183,20 @@ func (s *Service) BuildDeCripto(ctx context.Context, month time.Time) (*DeCripto
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+
+	// What a venue has not told the outcome of belongs to this month once it has.
+	rows, err = s.pool.Query(ctx, `SELECT id FROM conversions WHERE kind = 'crypto' AND status = 'processing' AND asked_at >= $1 AND asked_at < $2
+		UNION ALL SELECT id FROM asset_transfers WHERE kind = 'crypto' AND status = 'processing' AND created_at >= $1 AND created_at < $2 ORDER BY 1`, start, end)
+	if err != nil {
+		return nil, err
+	}
+	open, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range open {
+		warnings = append(warnings, fmt.Sprintf("%s has no outcome yet and is not in the file: settle it (runbook §4.19) and write the file again before filing", id))
 	}
 
 	if start.Month() == time.December {

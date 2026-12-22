@@ -554,7 +554,7 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatalf("idempotency: %d %d %q %d", c1, c2, replayed, c3)
 	}
 
-	// ---- 10. the ledger is consistent: L1–L5 ----
+	// ---- 10. the ledger is consistent: L1–L6 ----
 	v, err := st.ledger.Verify(ctx, ledger.DefaultVerifyOptions)
 	if err != nil || len(v) > 0 {
 		t.Fatalf("ledger invariants: %v %v", v, err)

@@ -463,6 +463,100 @@ final class OpenSalesTests: XCTestCase {
         XCTAssertEqual(story.asked("POST \(payment)/cancel"), cancels + 1)
     }
 
+    /// Starts a crypto sale and leaves its QR code on screen.
+    @MainActor private func cryptoSale(_ c: CheckoutController, _ story: Story) async throws {
+        story.on("POST \(payment)/confirm") {
+            story.intent = Story.intent("requires_action", #","next_action":{"type":"crypto_transfer","asset":"BTC","network":"bitcoin","address":"bc1q","amount":"0.00012858","expires_at":"2030-01-01T00:00:00Z"}"#)
+            return .ok(story.intent)
+        }
+        sell(c, .crypto)
+        try await until("crypto QR") { if case .cryptoQR = c.state { true } else { nil } }
+    }
+
+    private func sent(_ status: String, _ step: String) -> String { Story.intent(status, #","latest_attempt":{"status":"\#(step)"}"#) }
+
+    @MainActor private func arriving(_ c: CheckoutController, _ step: String, offline: Bool = false) async throws {
+        try await until("\(step), offline \(offline)") { c.state == .arriving(Money(4_500), step: step, offline: offline) ? true : nil }
+    }
+
+    /// The customer sent it: the code goes away at once, and the screen waits for the network and the sale of the coins.
+    @MainActor
+    func testACryptoPaymentIsFollowedUntilItIsReais() async throws {
+        let shop = Shop(), story = shop.story, c = shop.open()
+        defer { shop.shut() }
+        try await cryptoSale(c, story)
+        story.intent = sent("processing", "confirming")
+        try await arriving(c, "confirming")
+        story.on("GET \(payment)") { .lost }
+        try await arriving(c, "confirming", offline: true)
+        story.on("GET \(payment)", nil)
+        story.intent = sent("processing", "selling")
+        try await arriving(c, "selling")
+        story.intent = sent("captured", "paid")
+        let paid = try await approved(c)
+        XCTAssertEqual(paid.method, "USDT (Tron)")
+        XCTAssertEqual(try shop.results(), ["approved"])
+        XCTAssertEqual(story.asked("POST \(payment)/cancel"), 0)
+    }
+
+    /// The cashier goes on, or closes the app, while the network confirms: the keypad says how it ended.
+    @MainActor
+    func testACryptoPaymentLeftBehindIsFollowed() async throws {
+        let shop = Shop(), story = shop.story, before = shop.open()
+        defer { shop.shut() }
+        try await cryptoSale(before, story)
+        story.intent = sent("processing", "confirming")
+        try await arriving(before, "confirming")
+        before.nextSale()
+        XCTAssertEqual(before.state, .entering(Money(0), repeat: .crypto))
+        XCTAssertEqual(before.openSales.list.filter(\.showsOnKeypad).map(\.words), [Wording.arriving("confirming")])
+        XCTAssertEqual(story.asked("POST \(payment)/cancel"), 0)
+
+        let c = shop.open(shop.kill(before))
+        XCTAssertEqual(c.openSales.list.filter(\.showsOnKeypad).map(\.words), [Wording.arriving("confirming")])
+        story.intent = sent("captured", "paid")
+        let end = try await ended(c)
+        XCTAssertEqual(end.words, "A venda foi aprovada.")
+        XCTAssertEqual(try shop.results(), ["approved"])
+    }
+
+    /// The cashier takes the code away as the customer sends the coins: the platform no longer cancels it, and the keypad says so.
+    @MainActor
+    func testCryptoSentAsTheCodeWasTakenAwayIsShown() async throws {
+        let shop = Shop(), story = shop.story, c = shop.open()
+        defer { shop.shut() }
+        try await cryptoSale(c, story)
+        let coming = sent("processing", "confirming")
+        story.on("POST \(payment)/cancel") { story.intent = coming; return .refused(409, "already_paid") }
+        c.back()
+        let open = try await until("on the keypad") { c.openSales.list.first { $0.showsOnKeypad && $0.givenUp } }
+        XCTAssertEqual(open.words, Wording.arriving("confirming"))
+        story.intent = sent("captured", "paid")
+        let end = try await ended(c)
+        XCTAssertTrue(end.words.hasPrefix("O cliente pagou depois de você cancelar."), end.words)
+    }
+
+    @MainActor
+    func testACryptoPaymentThatCameToNothingSaysWhy() async throws {
+        let shop = Shop(), story = shop.story, c = shop.open()
+        defer { shop.shut() }
+        for (step, words) in [("expired", Wording.unconfirmed), ("blocked", Wording.blocked)] {
+            c.nextSale()
+            try await cryptoSale(c, story)
+            story.intent = sent("processing", "confirming")
+            try await arriving(c, "confirming")
+            story.intent = sent("canceled", step)
+            let why = try await declined(c)
+            XCTAssertEqual(why, words)
+        }
+        c.nextSale()
+        try await cryptoSale(c, story)
+        story.intent = sent("canceled", "expired") // nobody ever sent anything
+        let why = try await declined(c)
+        XCTAssertTrue(why.hasPrefix("A cobrança em cripto expirou sem pagamento."), why)
+        XCTAssertEqual(try shop.results(), ["canceled", "canceled", "canceled"])
+    }
+
     /// The charge was made, but the app never got its code.
     @MainActor
     func testAChargeNobodySawIsGivenUp() async throws {

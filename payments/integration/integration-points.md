@@ -333,13 +333,17 @@ These run only when `EXCHANGES`, `FX_PROVIDER` or `BROKER_URL` are set. Producti
 
 - `internal/exchange.Binance`, `.Kraken` and `.Coinbase`, signed as each venue documents;
 - a best-price router;
+- what became of each order and withdrawal whose answer was lost ([09 §2.1](../docs/09-digital-assets-international-b3.md#21-when-a-venue-does-not-answer));
 - balances for the nightly custody reconciliation.
+
+They follow the exchanges' documents and were tested against fake servers, never against the exchanges. Before the first merchant, make one small purchase, sale and withdrawal at each venue and run `platform recon-custody` ([09 §8](../docs/09-digital-assets-international-b3.md#8-operations-and-what-is-left)).
 
 The exchanges' settings:
 
 - `EXCHANGES` names the venues;
 - each venue's keys: `BINANCE_API_KEY/SECRET_KEY`, `KRAKEN_API_KEY/SECRET_KEY`, `KRAKEN_WITHDRAW_KEYS`, `COINBASE_KEY_NAME/PRIVATE_KEY`;
-- Kraken withdraws only to addresses registered at the venue, each named in `KRAKEN_WITHDRAW_KEYS` (`address=key name;…`).
+- Kraken withdraws only to addresses registered at the venue, each named in `KRAKEN_WITHDRAW_KEYS` (`address=key name;…`);
+- Coinbase only trades here: nothing is deposited at it or withdrawn from it.
 
 **27. Sanctions screening.**
 
@@ -375,12 +379,17 @@ The exchanges' settings:
 - `WISE_TOKEN`, `WISE_PROFILE_ID`, `WISE_BASE_URL`;
 - `FX_AUTHORIZATION`, the authorized câmbio institution that carries the operations.
 
+**To settle with Wise first.** A personal API token of a Brazilian account can create quotes, recipients and transfers. It can neither fund a transfer nor read the balance statement ([Wise: personal API tokens](https://docs.wise.com/guides/developer/auth-and-security/personal-api-token)), and the platform needs both. For profiles registered outside a few countries, Wise also asks for strong customer authentication on those two calls ([Wise: SCA](https://docs.wise.com/guides/developer/auth-and-security/sca-and-2fa)), which the adapter does not answer. Agree in the partnership contract which credentials do both without a person, and which API version to use: Wise now documents `2026Q4`, and the adapter calls the `/v1` to `/v4` paths. Until then, use `FX_PROVIDER=sandbox`, or leave it off.
+
 **32. B3.** `internal/brokerage.Client` speaks a contract:
 
 ```
 GET  {BROKER_URL}/quotes/{ticker}  → Quote
-POST {BROKER_URL}/orders           → Execution   (idempotent by client_id)
+POST {BROKER_URL}/orders           → Execution   (the same client_id trades once; 422 refused)
+GET  {BROKER_URL}/orders/{client_id} → Execution (404 never received, 409 still open, 422 refused)
 ```
+
+The last one is what the platform asks when an answer was lost, so the translator has to tell "never received" from "still open" truthfully: `404` gives the merchant the money back.
 
 - **To do.** A translator to the broker's API (B3 itself takes orders only from participants).
 - **Settings.** `BROKER_TOKEN`, and `BROKER_NAME` as shown to merchants.

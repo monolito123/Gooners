@@ -16,11 +16,11 @@ Who ran it comes from the company's identity provider. Run `platform login` once
 
 | When | What | How |
 |------|------|-----|
-| Every minute | Payments, cancellations and refunds a stopped server left halfway (§4.17), Pix whose notification never came (§4.8), Pix charges nobody paid in time and Pix that arrived too late (§4.18), scheduled receivable releases, unknown payout outcomes, receipts the signer owes, dispute deadlines and 48-hour warnings, recovery of what merchants owe (from their wallets, then their reserves), reserves past their 90 days | `platform serve`. One replica runs them at a time (lease in `job_leases`) |
+| Every minute | Payments, cancellations and refunds a stopped server left halfway (§4.17), Pix whose notification never came (§4.8), Pix charges nobody paid in time and Pix that arrived too late (§4.18), crypto deposits and the sale of crypto payments, trades and transfers whose outcome the venue did not say (§4.19), scheduled receivable releases, unknown payout outcomes, receipts the signer owes, dispute deadlines and 48-hour warnings, recovery of what merchants owe (from their wallets, then their reserves), reserves past their 90 days | `platform serve`. One replica runs them at a time (lease in `job_leases`) |
 | 06:00 | Pix reconciliation of the previous day against `GET /pix`, and a look at every Pix of the last 100 days with a return, for returns nobody told the platform about | Automatic. Re-run the first with `platform recon-pix -tenant … -date YYYY-MM-DD` |
 | When the sponsor's settlement report arrives | Card settlement reconciliation | `platform recon-card -tenant … -report <report id> -date … -file report.csv` |
 | When the sponsor's chargeback file arrives | Chargeback intake and outcomes | `platform disputes-import -tenant … -file chargebacks.csv` |
-| 02:00 | Custody reconciliation: each exchange's balances against the ledger ([09 §8](../docs/09-digital-assets-international-b3.md#8-operations-and-what-is-left)) | Automatic. Re-run with `platform recon-custody`; exceptions under the platform tenant `00000000-0000-0000-0000-000000000000` |
+| 02:00 | Custody reconciliation: the balances at each exchange and at the currency provider against the ledger ([09 §8](../docs/09-digital-assets-international-b3.md#8-operations-and-what-is-left)) | Automatic. Re-run with `platform recon-custody`; exceptions under the platform tenant `00000000-0000-0000-0000-000000000000` |
 | 04:00 | Merchants' dispute ratios against the schemes' programmes, fraud spikes and ticket shifts; those that need it are advanced less (§4.14). A few merchants' CNPJ registrations are also read again each minute, so each is checked about every 30 days | Automatic; `platform downgrades -tenant …` lists the open reasons |
 | First days of the month | Last month's DeCripto written for review (§4.10) | Automatic; `platform decripto -month YYYY-MM` writes the file |
 | By the last business day of the month | File last month's DeCripto at the Coleta Nacional (§4.10) | e-CAC with the company's e-CNPJ; then `platform decripto-filed` |
@@ -28,7 +28,7 @@ Who ran it comes from the company's identity provider. Run `platform login` once
 | Every minute; decided the same day | Deposits held by the screening of their senders, travel-rule reviews (§4.12) | Back-office › Compliance, or `platform compliance-cases -tenant …`; held deposits whose screening failed are re-screened every ten minutes by the job |
 | 10:00 | File the day's representments with the sponsor (§4.6) | `platform disputes-list -tenant … -status represented` |
 | Daily | Safeguarding: reserve vs the CCME statement and Selic custody ([04 §3.6](../docs/04-serverless-backend.md#36-safeguarding-reconciliation)) | Treasury |
-| Daily, and after any manual posting | Ledger invariants L1–L5 | `platform verify-ledger` (exit 1 on a violation) |
+| Daily, and after any manual posting | Ledger invariants L1–L6 | `platform verify-ledger` (exit 1 on a violation) |
 
 ## 2. Import formats
 
@@ -98,7 +98,8 @@ The platform serves Prometheus metrics on `METRICS_ADDR` (internal network only)
 | `goonerspay_risk_reviews_open`, `goonerspay_terminals_frozen` | A review older than one business day; any frozen terminal | Work the review (§4.9): the merchant's money or till waits on it |
 | `goonerspay_address_screenings_total{result="error"}`, `goonerspay_address_screening_hits_24h` | Any error for 5 minutes (withdrawals are refused and deposits held meanwhile); any hit | A stale list or a provider down: check the lists' refresh in the logs (§4.11). A hit on a withdrawal: §4.11; on a deposit sender (`purpose="deposit_sender"`): §4.12 |
 | `goonerspay_compliance_held_deposits`, `goonerspay_compliance_cases_open` | Any held deposit for 4 hours; any open case at the end of the day | §4.12 |
-| `goonerspay_deposit_screenings_total{verdict="screening_failed"}`, `goonerspay_deposits_unscreened` | Any for 15 minutes | A sender lookup is down (the node, Esplora, the provider): the logs name it. Deposits wait meanwhile and are re-screened once it is back |
+| `goonerspay_deposit_screenings_total{verdict="screening_failed"}`, `goonerspay_deposits_unscreened` | Any for 15 minutes | A sender lookup is down (the node, Esplora, the provider): the logs name it. Deposits wait meanwhile and are re-screened once it is back. The second counts those not finished after 15 minutes |
+| `goonerspay_outcomes_unknown` by `kind` | Above 0 for 10 minutes | §4.19: a trade, a withdrawal, a payment abroad or an order at B3 has had no outcome for over half an hour (a day, for a transfer the venue has accepted). The merchant's money is set aside meanwhile |
 | `goonerspay_travel_rule_refusals_24h{status="unreachable"}` | Above 3 in an hour | The travel-rule network or its adapter is down: withdrawals to other providers are refused meanwhile (§4.13) |
 | `goonerspay_name_screenings_total{result="error"}` | Any for 15 minutes | The SDN list is stale or unreadable: withdrawals with travel-rule data are refused and deposits with an originator held meanwhile (§4.11) |
 | `goonerspay_root_rebinds_waiting` | Above 0 for 30 minutes | §4.15: a second operator has to decide; if the key is compromised the merchant's payouts wait on it |
@@ -222,7 +223,7 @@ Both are audited. A step-up (the card asked for its PIN) and a plain decline nee
 
 The DeCripto ([09 §6.3](../docs/09-digital-assets-international-b3.md#63-reporting-crypto-to-the-receita-federal)) of each month is due by the last business day of the next, 23:59:59 Brasília. The platform writes it on the first days of the month.
 
-1. `platform decripto -month 2026-10 -out decripto-2026-10.txt` writes the file and prints the count and total of each record type, the SHA-256 and any warnings. Resolve every warning first: a withdrawal without a value in reais (value it at the market of that day and add it), a December balance of zero reais beside crypto.
+1. `platform decripto -month 2026-10 -out decripto-2026-10.txt` writes the file and prints the count and total of each record type, the SHA-256 and any warnings. Resolve every warning first: a trade or withdrawal without an outcome (settle it, §4.19, and write the file again), a withdrawal without a value in reais (value it at the market of that day and add it), a December balance of zero reais beside crypto.
 2. Validate and transmit the file in the Coleta Nacional (e-CAC), with the company's e-CNPJ certificate. A file too large to validate can be split by the manual's rule (each part with its own 0000 and 9999, no operation split).
 3. `platform decripto-filed -month 2026-10 -sha256 <as printed> -receipt <receipt number> -actor you@goonerspay.example`. The month is then never rewritten; a correction is a rectifying file prepared by hand from the stored one.
 
@@ -349,6 +350,45 @@ A customer can pay a Pix charge in the same second the merchant cancels it, or p
   - Otherwise pay the customer back another way, to an account in the same name and tax ID as the payer's, and allocate the amount to `asset.settlement_bank`.
 - **`goonerspay_pix_charges_overdue`.** The PSP did not say whether a charge whose time is over was paid. Until it does, the payment stays `requires_action`. Read the reason in the logs (`end unpaid Pix charges`); it is usually the PSP's API, or a missing `cob.write` scope.
 
+### 4.19 A trade or transfer without an outcome
+
+An exchange, the currency provider or the broker was asked for something, and its answer never came. The merchant sees *Em processamento*, and what it gave is set aside. The platform asks the venue again every minute and books the answer by itself ([09 §2.1](../docs/09-digital-assets-international-b3.md#21-when-a-venue-does-not-answer)). What it cannot find out comes here.
+
+**Do not do it again at the venue, and do not give the merchant the money back with a journal.** If the first one turns out to have been done, either of these pays twice.
+
+1. `platform outcomes` lists them, oldest first: the `kind`, the `id`, the `venue`, `what` was asked for, `since` when, and `look_for`, the numbers the venue knows it by.
+2. Look for the `id` in the logs. When a venue is down, or its key may not read orders or withdrawals, everything asked of it stays open: fix that, and it ends by itself within minutes.
+3. Otherwise find it on the venue's own screens, by `look_for`, then by amount and time. Kraken keeps no number of ours on a withdrawal. When it is not plain, ask the venue's support and wait for its answer.
+4. Record what you found, in the environment of `platform serve`:
+
+```bash
+# A trade was made: the venue's number, how much, for how many centavos before fees, and the fee
+platform outcome-decide -id cv_… -as done -ref 881276 -executed 0.00099303 -reais 35000 -fee 0.35 -reason "in the order history" -actor ana@goonerspay.example
+# The coins, or the money, left
+platform outcome-decide -id cw_… -as done -ref 5521 -txid 91078c1e… -reason "in the withdrawal history" -actor ana@goonerspay.example
+# Nothing was done, and the venue says that nothing will be
+platform outcome-decide -id ip_… -as failed -reason "canceled at the provider, ticket 4471" -actor ana@goonerspay.example
+```
+
+`done` books it as if the venue had said so; `failed` gives the merchant everything back. Neither can be undone, so be sure before `failed`: "I cannot find it" is not "it was not done".
+
+- **Fees** are in reais unless `-fee-asset` says otherwise; a transfer's is in the asset it moved.
+- **An order at B3** can have two parts, `inv_…-0` and `inv_…-1` in `look_for`. Settle each with `-part 1` or `-part 2`; `-executed` is the number of shares.
+- **A payment made in crypto** (`pi_…`) is the sale of coins the customer already sent, so the merchant is paid either way. `done`: they were sold. `failed`: this attempt sold nothing, and the platform sells them again. Either shows within two minutes.
+- **"The trade is known, and could not be booked yet"**: the venue did answer, and the ledger refuses what it said. Read the error in the logs; usually the platform's custody at the venue is short in the books.
+
+**Coins and money nobody was waiting for** are the exceptions `unapplied_crypto_deposit` and `unapplied_fx_credit` of the platform tenant (§5). Do what the customer or the payer wants, then record it with the exception's `reference`, which also closes it:
+
+```bash
+platform deposit-decide -id binance/769800519366885376 -as returned -reason "paid twice, sent back, ticket 902" -actor ana@goonerspay.example
+platform deposit-decide -id binance/769800519366885376 -as credited -merchant mer_… -reason "the customer agreed, ticket 902" -actor ana@goonerspay.example
+platform credit-decide -id wise/TRANSFER-1874204 -as credited -merchant mer_… -reason "invoice 7, the payer left the reference out" -actor ana@goonerspay.example
+```
+
+- *Coins* came after the charge had ended, a second time, or in another amount. `returned`: first send the whole deposit back on the exchange's own screen, its network fee included, to an address the customer gives (the one it came from may belong to an exchange). `credited`: only when the customer agrees that the merchant keeps them. The merchant gets the coins as a holding, and settles the sale with the customer.
+- *Money from abroad* came without a merchant's reference (`GP…`). Find the merchant by the invoice or the payer, or return it at the provider first. A payment abroad that came back and was not recognised is one of these too: credit the merchant that had sent it.
+- A deposit compliance holds, or whose senders are not screened yet, is refused here: §4.12 comes first.
+
 ## 5. Reconciliation exceptions
 
 The back-office (*Conciliação*) and `platform recon-exceptions` list the open ones. Close each with what was done (*Marcar como resolvida*, or `recon-resolve`); moving money (`recon-allocate`) stays in the command:
@@ -375,8 +415,9 @@ platform recon-resolve -tenant T -id 17 -resolution "allocated to the merchant, 
 | `not_at_psp` | The ledger credited a Pix the PSP does not know | A P1 with the PSP: the merchant was paid for money nobody can find |
 | `pix_not_returned` | A Pix arrived after its payment had ended, and could not be returned to the payer | §4.18: its money is in suspense |
 | `replay_failed` | Replaying a Pix through the normal path failed | Read the detail; fix and re-run `recon-pix` |
-| `custody_mismatch` | An exchange holds a different amount of an asset than the ledger's custody plus unapplied deposits (platform tenant) | Find the movement: the venue's history against the journals of that asset. A fee the venue charged differently: book it to `expense.venue_fees.<asset>`. A transfer treasury made without a journal: post it. Anything unexplained is a security incident |
-| `unapplied_crypto_deposit` | Crypto arrived that matches no charge, or after its charge expired (platform tenant); its senders were screened clear | Return it to the sender at the same network, or with the customer's agreement settle it at the market and credit the merchant by hand. If the detail says its screening never finished, screen its senders first (§4.12): nothing may be returned unscreened |
+| `custody_mismatch` | An exchange or the currency provider holds a different amount of an asset than the ledger's custody plus what is not applied yet (platform tenant) | First the trades and transfers there without an outcome, which the detail counts (§4.19). Then find the movement: the venue's history against the journals of that asset. A fee the venue charged differently: book it to `expense.venue_fees.<asset>`. A transfer treasury made without a journal: post it. Anything unexplained is a security incident |
+| `unapplied_crypto_deposit` | Crypto arrived that matches no charge, or after its charge had ended (platform tenant); its senders were screened clear | §4.19: return it, or give it to the merchant when the customer agrees, and record that with `deposit-decide`, which closes this. Closed by hand, it comes back the next night. If the detail says its screening never finished, nothing may be done with it until it has (§4.12) |
+| `unapplied_fx_credit` | Money arrived from abroad without a reference any merchant has (platform tenant) | §4.19: credit the merchant it was meant for, or return it at the provider, with `credit-decide`, which closes this |
 | `custody_unreadable` | The venue's balances could not be read | The read-only key or the venue's API; re-run `platform recon-custody` once fixed |
 
 ## 6. Audit trail

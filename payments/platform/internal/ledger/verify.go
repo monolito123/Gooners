@@ -22,10 +22,10 @@ type VerifyOptions struct {
 var DefaultVerifyOptions = VerifyOptions{
 	SafeguardingReserve:     AccSafeguardingReserve,
 	ClientLiabilityPrefixes: []string{"liability.merchant_wallet.", "liability.merchant_reserve."},
-	ClientLiabilityAccounts: []string{AccPixInTransit},
+	ClientLiabilityAccounts: []string{AccPixInTransit, AccOrdersInTransit},
 }
 
-// Verify checks invariants L1–L5 for every tenant and returns the violations found.
+// Verify checks invariants L1–L6 for every tenant and returns the violations found.
 func (l *Ledger) Verify(ctx context.Context, opt VerifyOptions) ([]Violation, error) {
 	var out []Violation
 	q := func(inv, sql string, args ...any) error {
@@ -78,11 +78,12 @@ func (l *Ledger) Verify(ctx context.Context, opt VerifyOptions) ([]Violation, er
 			return nil, err
 		}
 	}
-	// L6: in each asset other than the base currency, merchants' holdings never exceed what
-	// the platform holds in custody for them.
+	// L6: in each asset other than the base currency, what the platform holds for others (merchants'
+	// holdings, coins on their way to a sale, deposits compliance holds) never exceeds its custody.
 	if err := q("L6 custody covers holdings", `SELECT h.tenant_id::text || ' ' || h.currency || ' holdings ' || h.n::text || ' > custody ' || COALESCE(c.n, 0)::text
 		FROM (SELECT b.tenant_id, a.currency, SUM(b.balance) AS n FROM balances b JOIN ledger_accounts a USING (tenant_id, account_id)
-				WHERE b.account_id LIKE 'liability.merchant\_holding.%' GROUP BY 1, 2) h
+				WHERE b.account_id LIKE 'liability.merchant\_holding.%' OR b.account_id LIKE 'liability.asset\_clearing.%'
+					OR b.account_id LIKE 'liability.compliance\_hold.%' GROUP BY 1, 2) h
 		LEFT JOIN (SELECT b.tenant_id, a.currency, SUM(b.balance) AS n FROM balances b JOIN ledger_accounts a USING (tenant_id, account_id)
 				WHERE b.account_id LIKE 'asset.custody.%' GROUP BY 1, 2) c USING (tenant_id, currency)
 		WHERE h.n > COALESCE(c.n, 0)`); err != nil {

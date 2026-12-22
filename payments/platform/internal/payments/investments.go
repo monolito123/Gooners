@@ -5,15 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/monolito123/Gooners/payments/platform/internal/assets"
 	"github.com/monolito123/Gooners/payments/platform/internal/brokerage"
-	"github.com/monolito123/Gooners/payments/platform/internal/ids"
 	"github.com/monolito123/Gooners/payments/platform/internal/ledger"
 	"github.com/monolito123/Gooners/payments/platform/internal/pricing"
+	"github.com/monolito123/Gooners/payments/platform/internal/webhooks"
 )
 
 // ErrInvestDisabled is an investment call without a configured broker.
@@ -127,6 +128,14 @@ func (s *Service) marketOpen() bool {
 	return s.cfg.Env != "production" || brokerage.DefaultSession.IsOpen(s.cfg.Now())
 }
 
+// What becomes of an order at B3.
+const (
+	OrderProcessing = "processing" // placed, and what the broker did is not known yet
+	OrderExecuted   = "executed"
+	OrderSettled    = "settled"
+	OrderFailed     = "failed" // nothing was traded: the merchant has the money, or the shares, back
+)
+
 // InvestmentOrder is a buy or sell at B3 and its settlement.
 type InvestmentOrder struct {
 	ID         string   `json:"id"`
@@ -134,36 +143,110 @@ type InvestmentOrder struct {
 	MerchantID string   `json:"merchant_id"`
 	Ticker     string   `json:"ticker"`
 	Side       string   `json:"side"`
-	Quantity   int64    `json:"quantity"`
-	Price      string   `json:"price"`
+	Quantity   int64    `json:"quantity"`        // what was traded, once that is known
+	Price      string   `json:"price,omitempty"` // the average
 	Gross      int64    `json:"gross"`
 	Fees       int64    `json:"fees"`
-	Total      int64    `json:"total"` // buy: debited now; sell: credited at settlement
+	Total      int64    `json:"total"` // buy: what left the wallet; sell: what settlement credits
 	Status     string   `json:"status"`
 	TradeDate  string   `json:"trade_date"`
 	SettlesOn  string   `json:"settles_on"`
 	Legs       []string `json:"legs"` // the broker's order IDs: standard lot and fractional market
+	// Partial says that only part of the order was traded. The amounts are of that part, and the
+	// merchant has the rest back.
+	Partial       bool   `json:"partial"`
+	FailureReason string `json:"failure_reason,omitempty"`
+
+	tenant, broker string
+	taken          int64 // a purchase's reais, or the cost of the shares a sale took
+	askedAt        time.Time
+	legs           []orderLeg
 }
 
-// Invest buys or sells quantity of a B3 instrument for the merchant, at the market, through
-// the broker: whole lots on the standard market, the rest on the fractional one. A buy is
+// orderLeg is an order's part on one of B3's markets, and what became of it.
+type orderLeg struct {
+	ClientID string `json:"client_id"`
+	Ticker   string `json:"ticker"`
+	Quantity int64  `json:"quantity"`
+	State    string `json:"state,omitempty"` // executed or failed; empty while nobody knows
+	Ref      string `json:"ref,omitempty"`
+	Executed int64  `json:"executed,omitempty"`
+	Gross    int64  `json:"gross,omitempty"`
+	Fees     int64  `json:"fees,omitempty"`
+	Reason   string `json:"reason,omitempty"`
+	Detail   string `json:"detail,omitempty"`
+}
+
+const orderCols = `id, tenant_id::text, merchant_id, broker, ticker, side, quantity, COALESCE(price, ''), gross, fees, status, trade_date, settles_on, broker_refs, partial,
+	COALESCE(reason, ''), taken, COALESCE(asked_at, created_at), legs`
+
+func scanOrder(row pgx.Row) (*InvestmentOrder, error) {
+	o := &InvestmentOrder{Object: "investment_order"}
+	var trade, settles time.Time
+	var legs []byte
+	err := row.Scan(&o.ID, &o.tenant, &o.MerchantID, &o.broker, &o.Ticker, &o.Side, &o.Quantity, &o.Price, &o.Gross, &o.Fees, &o.Status, &trade, &settles, &o.Legs, &o.Partial,
+		&o.FailureReason, &o.taken, &o.askedAt, &legs)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	o.TradeDate, o.SettlesOn = trade.Format("2006-01-02"), settles.Format("2006-01-02")
+	switch {
+	case o.Side == "sell":
+		o.Total = o.Gross - o.Fees
+	case o.Status == OrderProcessing:
+		o.Total = o.taken
+	default:
+		o.Total = o.Gross + o.Fees
+	}
+	return o, json.Unmarshal(legs, &o.legs)
+}
+
+func (s *Service) investmentOrder(ctx context.Context, tenantID, id string) (*InvestmentOrder, error) {
+	return scanOrder(s.pool.QueryRow(ctx, `SELECT `+orderCols+` FROM investment_orders WHERE tenant_id = $1 AND id = $2`, tenantID, id))
+}
+
+// InvestmentRequest asks for an order at B3.
+type InvestmentRequest struct {
+	MerchantID, Ticker, Side string
+	Quantity                 int64
+	// Key identifies the request (the caller's Idempotency-Key): made again, it finds the first.
+	Key string
+}
+
+// Invest buys or sells a quantity of a B3 instrument for the merchant, at the market, through
+// the broker: whole lots on the standard market, the rest on the fractional one. A purchase is
 // paid from the wallet at once (and owed to the broker until D+2); a sale's proceeds arrive
-// in the wallet at D+2.
-func (s *Service) Invest(ctx context.Context, tenantID, merchantID, ticker, side string, quantity int64) (*InvestmentOrder, error) {
+// in the wallet at D+2. What the order may cost, or the shares, leaves the merchant before the
+// broker is asked; without an answer the order stays processing, and ResumeInvestments finds out.
+func (s *Service) Invest(ctx context.Context, tenantID string, r InvestmentRequest) (*InvestmentOrder, error) {
 	if s.broker == nil {
 		return nil, ErrInvestDisabled
 	}
-	if side != "buy" && side != "sell" {
+	if r.Side != "buy" && r.Side != "sell" {
 		return nil, invalid("side must be buy or sell")
 	}
-	if quantity <= 0 || quantity > 1_000_000 {
+	if r.Quantity <= 0 || r.Quantity > 1_000_000 {
 		return nil, invalid("quantity must be between 1 and 1.000.000")
 	}
-	in, err := brokerage.Parse(ticker)
+	in, err := brokerage.Parse(r.Ticker)
 	if err != nil {
 		return nil, invalid("%v", err)
 	}
-	m, err := s.GetMerchant(ctx, tenantID, merchantID)
+	o := &InvestmentOrder{ID: requestID("inv", tenantID, r.Key), MerchantID: r.MerchantID, Ticker: in.Ticker, Side: r.Side, Quantity: r.Quantity, tenant: tenantID, broker: s.broker.Name()}
+	for i, leg := range in.Legs(r.Quantity) {
+		o.legs = append(o.legs, orderLeg{ClientID: fmt.Sprintf("%s-%d", o.ID, i), Ticker: leg.Ticker, Quantity: leg.Quantity})
+	}
+	was, err := s.investmentOrder(ctx, tenantID, o.ID)
+	switch {
+	case err == nil && (was.MerchantID != o.MerchantID || was.Ticker != o.Ticker || was.Side != o.Side || was.asked() != o.Quantity):
+		return nil, invalid("the Idempotency-Key was used for another order")
+	case !errors.Is(err, ErrNotFound):
+		return was, err
+	}
+	m, err := s.GetMerchant(ctx, tenantID, r.MerchantID)
 	if err != nil {
 		return nil, err
 	}
@@ -173,83 +256,289 @@ func (s *Service) Invest(ctx context.Context, tenantID, merchantID, ticker, side
 	if !s.marketOpen() {
 		return nil, fmt.Errorf("%w: B3 is closed; orders go in during the session (10:00 to 17:55, Brasília)", ErrConflict)
 	}
-	prof, err := s.GetInvestorProfile(ctx, tenantID, merchantID)
+	prof, err := s.GetInvestorProfile(ctx, tenantID, m.ID)
 	if err != nil {
 		return nil, err
 	}
-	if side == "buy" && prof.Profile == ProfileConservative {
-		return nil, fmt.Errorf("%w: a conservative investor profile does not fit variable income (%s); review the questionnaire", ErrConflict, in.Ticker)
+	if o.Side == "buy" && prof.Profile == ProfileConservative {
+		return nil, fmt.Errorf("%w: a conservative investor profile does not fit variable income (%s); review the questionnaire", ErrConflict, o.Ticker)
 	}
-	if side == "sell" {
-		var held int64
-		_ = s.pool.QueryRow(ctx, `SELECT quantity FROM positions WHERE merchant_id = $1 AND ticker = $2`, merchantID, in.Ticker).Scan(&held)
-		if held < quantity {
-			return nil, fmt.Errorf("%w: %d %s held, %d to sell", ErrFunds, held, in.Ticker, quantity)
-		}
-	} else {
-		q, err := s.broker.Quote(ctx, in.Ticker)
+	if o.Side == "buy" {
+		q, err := s.broker.Quote(ctx, o.Ticker)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
 		}
-		est, _ := brokerage.Cost(quantity, q.Last)
-		est += brokerage.Fees(est) + est/50 // 2% for the market to move before the fill
-		if bal, err := s.ledger.Balance(ctx, tenantID, ledger.MerchantWallet(merchantID)); err != nil || bal < est {
-			return nil, fmt.Errorf("%w: about %s needed, %s available", ErrFunds, brlText(est), brlText(bal))
-		}
-	}
-	o := &InvestmentOrder{ID: ids.New("inv"), Object: "investment_order", MerchantID: merchantID, Ticker: in.Ticker, Side: side, Quantity: quantity, Status: "executed"}
-	for i, leg := range in.Legs(quantity) {
-		e, err := s.broker.Place(ctx, brokerage.Order{ClientID: fmt.Sprintf("%s-%d", o.ID, i), Account: merchantID, Ticker: leg.Ticker, Side: side, Quantity: leg.Quantity})
+		cost, err := brokerage.Cost(o.Quantity, q.Last)
 		if err != nil {
-			if i == 0 {
-				return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
-			}
-			// A later leg failed after an earlier one filled: book what filled, report the rest.
-			s.log.Error("investment leg", "order", o.ID, "leg", leg.Ticker, "err", err)
-			o.Quantity -= leg.Quantity
-			continue
+			return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
 		}
-		o.Gross += e.GrossCents
-		o.Fees += e.FeesCents
-		o.Legs = append(o.Legs, e.OrderID)
+		o.taken = cost + brokerage.Fees(cost) + cost/50 // 2% for the market to move before the order is filled
 	}
-	if o.Quantity <= 0 {
-		return nil, fmt.Errorf("%w: nothing filled", ErrUnavailable)
-	}
-	o.Price = assets.Price(o.Quantity*100, assetBRL(), o.Gross, assetBRL(), 4)
-	now := s.cfg.Now()
-	trade, settles := pricing.Date(now), brokerage.Settlement(now)
-	if side == "buy" {
-		o.Total = o.Gross + o.Fees
-		if err := s.ensure(ctx, tenantID, ledger.Account{ID: ledger.BrokerSettlement(s.broker.Name()), Code: "liability.broker_settlement", Currency: assets.Base, NormalSide: ledger.Credit}); err != nil {
-			return nil, err
+	if err := s.takeForOrder(ctx, o); err != nil {
+		if was, werr := s.investmentOrder(ctx, tenantID, o.ID); werr == nil {
+			return was, nil // a request with the same key was a moment earlier
 		}
-		ps := []ledger.Posting{{Account: ledger.MerchantWallet(merchantID), Direction: ledger.Debit, Amount: o.Total},
-			{Account: ledger.BrokerSettlement(s.broker.Name()), Direction: ledger.Credit, Amount: o.Total}}
-		if err := s.post(ctx, tenantID, "invest_buy:"+o.ID, "investment_buy", o.ID, append(ps, ledger.SafeguardRelease(o.Total)...)); err != nil {
-			return nil, err
-		}
-		if _, err := s.pool.Exec(ctx, `INSERT INTO positions (tenant_id, merchant_id, ticker, quantity, cost) VALUES ($1, $2, $3, $4, $5)
-			ON CONFLICT (merchant_id, ticker) DO UPDATE SET quantity = positions.quantity + EXCLUDED.quantity, cost = positions.cost + EXCLUDED.cost`,
-			tenantID, merchantID, in.Ticker, o.Quantity, o.Total); err != nil {
-			return nil, err
-		}
-	} else {
-		o.Total = o.Gross - o.Fees
-		// The cost of what is sold leaves the position at its average.
-		if _, err := s.pool.Exec(ctx, `UPDATE positions SET cost = cost - (cost * $3 / quantity), quantity = quantity - $3 WHERE merchant_id = $1 AND ticker = $2`,
-			merchantID, in.Ticker, o.Quantity); err != nil {
-			return nil, err
-		}
-	}
-	o.TradeDate, o.SettlesOn = trade.Format("2006-01-02"), settles.Format("2006-01-02")
-	if _, err := s.pool.Exec(ctx, `INSERT INTO investment_orders (id, tenant_id, merchant_id, broker, ticker, side, quantity, price, gross, fees, status, trade_date, settles_on, broker_refs)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'executed', $11, $12, $13)`, o.ID, tenantID, merchantID, s.broker.Name(), in.Ticker, side, o.Quantity, o.Price,
-		o.Gross, o.Fees, trade, settles, o.Legs); err != nil {
 		return nil, err
 	}
-	s.notify(ctx, tenantID, "investment.order.executed", map[string]any{"id": o.ID, "merchant_id": merchantID, "ticker": in.Ticker, "side": side, "quantity": o.Quantity})
-	return o, nil
+	actx, cancel := s.asking(ctx, o.askedAt)
+	defer cancel()
+	for i, leg := range o.legs {
+		e, err := s.broker.Place(actx, o.order(leg))
+		if leg = s.legDone(leg, e, err, o.askedAt); leg.State == OrderExecuted {
+			s.keepLeg(ctx, o, i, leg)
+			continue
+		}
+		if leg.State != "" {
+			s.keepLeg(ctx, o, i, leg)
+		}
+		for j := i + 1; j < len(o.legs); j++ { // the rest would only add to what went wrong
+			next := o.legs[j]
+			next.State, next.Reason, next.Detail = OrderFailed, FailedRefused, "not placed: the part before it was not executed"
+			s.keepLeg(ctx, o, j, next)
+		}
+		break
+	}
+	return s.concludeOrder(ctx, o)
+}
+
+// asked is the quantity an order was placed for: what was traded may be less.
+func (o *InvestmentOrder) asked() int64 {
+	n := int64(0)
+	for _, l := range o.legs {
+		n += l.Quantity
+	}
+	if n == 0 { // from before the legs were kept
+		return o.Quantity
+	}
+	return n
+}
+
+func (o *InvestmentOrder) order(l orderLeg) brokerage.Order {
+	return brokerage.Order{ClientID: l.ClientID, Account: o.MerchantID, Ticker: l.Ticker, Side: o.Side, Quantity: l.Quantity}
+}
+
+// takeForOrder takes what an order may cost from the wallet, or the shares it sells from the
+// position, together with the note that the broker is being asked.
+func (s *Service) takeForOrder(ctx context.Context, o *InvestmentOrder) error {
+	o.askedAt = s.cfg.Now()
+	trade, settles := pricing.Date(o.askedAt), brokerage.Settlement(o.askedAt)
+	note := func(ctx context.Context, tx pgx.Tx) error {
+		legs, err := json.Marshal(o.legs)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO investment_orders (id, tenant_id, merchant_id, broker, ticker, side, quantity, status, trade_date, settles_on, taken, legs, asked_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, 'processing', $8, $9, $10, $11, $12)`, o.ID, o.tenant, o.MerchantID, o.broker, o.Ticker, o.Side, o.Quantity, trade, settles, o.taken, legs, o.askedAt)
+		return err
+	}
+	if o.Side == "sell" {
+		return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+			var held, cost int64
+			err := tx.QueryRow(ctx, `SELECT quantity, cost FROM positions WHERE merchant_id = $1 AND ticker = $2 FOR UPDATE`, o.MerchantID, o.Ticker).Scan(&held, &cost)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			if held < o.Quantity {
+				return fmt.Errorf("%w: %d %s held, %d to sell", ErrFunds, held, o.Ticker, o.Quantity)
+			}
+			o.taken = prorate(cost, o.Quantity, held) // the cost of what is sold, at its average
+			if _, err := tx.Exec(ctx, `UPDATE positions SET quantity = quantity - $3, cost = cost - $4 WHERE merchant_id = $1 AND ticker = $2`, o.MerchantID, o.Ticker, o.Quantity, o.taken); err != nil {
+				return err
+			}
+			return note(ctx, tx)
+		})
+	}
+	if err := s.ensure(ctx, o.tenant, ordersInTransit(),
+		ledger.Account{ID: ledger.BrokerSettlement(o.broker), Code: "liability.broker_settlement", Currency: assets.Base, NormalSide: ledger.Credit}); err != nil {
+		return err
+	}
+	if have, err := s.ledger.Balance(ctx, o.tenant, ledger.MerchantWallet(o.MerchantID)); err != nil || have < o.taken {
+		return fmt.Errorf("%w: about %s needed, %s available", ErrFunds, brlText(o.taken), brlText(have))
+	}
+	posted, err := s.postAlso(ctx, o.tenant, "invest_take:"+o.ID, "investment_buy", o.ID, []ledger.Posting{{Account: ledger.MerchantWallet(o.MerchantID), Direction: ledger.Debit, Amount: o.taken},
+		{Account: ledger.AccOrdersInTransit, Direction: ledger.Credit, Amount: o.taken}}, note)
+	if err == nil && !posted {
+		err = fmt.Errorf("%w: a request at the same moment placed the order", ErrConflict)
+	}
+	return err
+}
+
+// legDone is a leg with what the broker said about it, if that settles what became of it.
+func (s *Service) legDone(l orderLeg, e brokerage.Execution, err error, askedAt time.Time) orderLeg {
+	if err == nil {
+		l.State, l.Ref, l.Executed, l.Gross, l.Fees = OrderExecuted, e.OrderID, e.Quantity, e.GrossCents, e.FeesCents
+		return l
+	}
+	if l.Reason = s.failure(err, askedAt); l.Reason != "" {
+		l.State, l.Detail = OrderFailed, err.Error()
+	}
+	s.log.Warn("an order's part at B3 was not executed", "order", l.ClientID, "ticker", l.Ticker, "reason", nonEmpty(l.Reason, "not known yet"), "err", err)
+	return l
+}
+
+// noteLeg keeps what became of a leg. The first account of it stands: it reports false when there is
+// one already.
+func (s *Service) noteLeg(ctx context.Context, o *InvestmentOrder, i int, l orderLeg) (bool, error) {
+	b, _ := json.Marshal(l)
+	tag, err := s.pool.Exec(ctx, `UPDATE investment_orders SET legs = jsonb_set(legs, ARRAY[$2::text], $3), updated_at = now()
+		WHERE id = $1 AND status = 'processing' AND legs->($2::text::int)->>'state' IS NULL`, o.ID, strconv.Itoa(i), b)
+	return err == nil && tag.RowsAffected() == 1, err
+}
+
+// keepLeg is noteLeg for what the broker said.
+func (s *Service) keepLeg(ctx context.Context, o *InvestmentOrder, i int, l orderLeg) {
+	if _, err := s.noteLeg(ctx, o, i, l); err != nil {
+		s.log.Error("an order's outcome is not kept yet", "order", l.ClientID, "ref", l.Ref, "err", err) // ResumeInvestments asks again
+	}
+}
+
+// concludeOrder books an order once what became of all its parts is known.
+func (s *Service) concludeOrder(ctx context.Context, o *InvestmentOrder) (*InvestmentOrder, error) {
+	o, err := s.investmentOrder(ctx, o.tenant, o.ID)
+	if err != nil || o.Status != OrderProcessing {
+		return o, err
+	}
+	done := *o
+	done.Quantity, done.Legs = 0, []string{}
+	reason, detail := "", ""
+	for _, l := range o.legs {
+		switch l.State {
+		case "":
+			return o, nil
+		case OrderExecuted:
+			done.Quantity, done.Gross, done.Fees, done.Legs = done.Quantity+l.Executed, done.Gross+l.Gross, done.Fees+l.Fees, append(done.Legs, l.Ref)
+		default:
+			reason, detail = nonEmpty(reason, l.Reason), nonEmpty(detail, l.Detail)
+		}
+	}
+	if done.Quantity == 0 {
+		err = s.failOrder(ctx, o, reason, detail)
+	} else {
+		done.Partial, done.Price = done.Quantity < o.Quantity, assets.Price(done.Quantity*100, assetBRL(), done.Gross, assetBRL(), 4)
+		err = s.bookOrder(ctx, o, &done)
+	}
+	if err != nil && !errors.Is(err, ErrConflict) {
+		s.log.Error("an order at B3 is not booked yet", "order", o.ID, "err", err) // ResumeInvestments goes on
+	}
+	return s.investmentOrder(ctx, o.tenant, o.ID)
+}
+
+// failOrder gives back what an order took.
+func (s *Service) failOrder(ctx context.Context, o *InvestmentOrder, reason, detail string) error {
+	end := func(ctx context.Context, tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE investment_orders SET status = 'failed', reason = $2, detail = $3, updated_at = now() WHERE id = $1 AND status = 'processing'`, o.ID, reason, detail)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return fmt.Errorf("%w: the order ended meanwhile", ErrConflict)
+		}
+		return webhooks.Enqueue(ctx, tx, o.tenant, "investment.order.failed", map[string]any{"id": o.ID, "merchant_id": o.MerchantID, "ticker": o.Ticker, "side": o.Side, "reason": reason})
+	}
+	if o.Side == "sell" {
+		return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+			if err := end(ctx, tx); err != nil {
+				return err
+			}
+			return o.hold(ctx, tx, o.Quantity, o.taken)
+		})
+	}
+	_, err := s.postAlso(ctx, o.tenant, "invest_back:"+o.ID, "investment_reversed", o.ID, []ledger.Posting{{Account: ledger.AccOrdersInTransit, Direction: ledger.Debit, Amount: o.taken},
+		{Account: ledger.MerchantWallet(o.MerchantID), Direction: ledger.Credit, Amount: o.taken}}, end)
+	return err
+}
+
+// hold adds shares and what they cost to the merchant's position.
+func (o *InvestmentOrder) hold(ctx context.Context, tx pgx.Tx, quantity, cost int64) error {
+	_, err := tx.Exec(ctx, `INSERT INTO positions (tenant_id, merchant_id, ticker, quantity, cost) VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT (merchant_id, ticker) DO UPDATE SET quantity = positions.quantity + EXCLUDED.quantity, cost = positions.cost + EXCLUDED.cost`,
+		o.tenant, o.MerchantID, o.Ticker, quantity, cost)
+	return err
+}
+
+// bookOrder books what was traded. A purchase is owed to the broker, and what it did not cost goes
+// back to the wallet; one that cost more than was taken for it (the market jumped) takes the rest,
+// as far as the wallet has it, and the merchant owes what is missing. A sale's proceeds wait for
+// settlement; shares that were not sold go back to the position.
+func (s *Service) bookOrder(ctx context.Context, o, done *InvestmentOrder) error {
+	end := func(ctx context.Context, tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE investment_orders SET status = 'executed', quantity = $2, price = $3, gross = $4, fees = $5, broker_refs = $6, partial = $7, updated_at = now()
+			WHERE id = $1 AND status = 'processing'`, o.ID, done.Quantity, done.Price, done.Gross, done.Fees, done.Legs, done.Partial)
+		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
+		if o.Side == "buy" {
+			err = o.hold(ctx, tx, done.Quantity, done.Gross+done.Fees)
+		} else if rest := o.Quantity - done.Quantity; rest > 0 {
+			err = o.hold(ctx, tx, rest, prorate(o.taken, rest, o.Quantity))
+		}
+		if err != nil {
+			return err
+		}
+		return webhooks.Enqueue(ctx, tx, o.tenant, "investment.order.executed", map[string]any{"id": o.ID, "merchant_id": o.MerchantID, "ticker": o.Ticker, "side": o.Side,
+			"quantity": done.Quantity, "partial": done.Partial})
+	}
+	if o.Side == "sell" {
+		return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error { return end(ctx, tx) })
+	}
+	wallet, cost := ledger.MerchantWallet(o.MerchantID), done.Gross+done.Fees
+	if rest := o.taken - cost; rest > 0 {
+		if err := s.post(ctx, o.tenant, "invest_rest:"+o.ID, "investment_reversed", o.ID, []ledger.Posting{{Account: ledger.AccOrdersInTransit, Direction: ledger.Debit, Amount: rest},
+			{Account: wallet, Direction: ledger.Credit, Amount: rest}}); err != nil {
+			return err
+		}
+	}
+	for attempt := 0; ; attempt++ {
+		covered := min(cost, o.taken)
+		ps := []ledger.Posting{{Account: ledger.AccOrdersInTransit, Direction: ledger.Debit, Amount: covered}, {Account: ledger.BrokerSettlement(o.broker), Direction: ledger.Credit, Amount: cost}}
+		if missing := cost - covered; missing > 0 {
+			have, err := s.ledger.Balance(ctx, o.tenant, wallet)
+			if err != nil {
+				return err
+			}
+			if w := min(max(have, 0), missing); w > 0 {
+				ps = append(ps, ledger.Posting{Account: wallet, Direction: ledger.Debit, Amount: w})
+				covered, missing = covered+w, missing-w
+			}
+			if missing > 0 {
+				ps = append(ps, ledger.Posting{Account: ledger.MerchantRecoverable(o.MerchantID), Direction: ledger.Debit, Amount: missing})
+			}
+		}
+		// The last journal ends the order: until it is posted, all of this is done again.
+		err := s.postThen(ctx, o.tenant, "invest_buy:"+o.ID, "investment_buy", o.ID, append(ps, ledger.SafeguardRelease(covered)...), end)
+		if !errors.Is(err, ErrFunds) || attempt == 2 { // the wallet was spent between the two
+			return err
+		}
+	}
+}
+
+// ResumeInvestments finds out what became of orders without an outcome, and books it. An order the
+// broker never received is not placed again. It returns how many ended.
+func (s *Service) ResumeInvestments(ctx context.Context) (int, error) {
+	if s.broker == nil {
+		return 0, nil
+	}
+	return s.resume(ctx, `UPDATE investment_orders SET updated_at = now() WHERE id IN (SELECT id FROM investment_orders WHERE status = 'processing' AND updated_at < now() - interval '1 minute'
+		ORDER BY updated_at LIMIT 200 FOR UPDATE SKIP LOCKED) RETURNING tenant_id::text, id`, func(ctx context.Context, x openRow) (bool, error) {
+		o, err := s.investmentOrder(ctx, x.tenant, x.id)
+		if err != nil || o.Status != OrderProcessing {
+			return false, err
+		}
+		if o.broker != s.broker.Name() {
+			return false, fmt.Errorf("the broker %s is not configured", o.broker)
+		}
+		for i, leg := range o.legs {
+			if leg.State != "" {
+				continue
+			}
+			e, err := s.broker.Find(ctx, o.order(leg))
+			if leg = s.legDone(leg, e, err, o.askedAt); leg.State != "" {
+				s.keepLeg(ctx, o, i, leg)
+			}
+		}
+		o, err = s.concludeOrder(ctx, o)
+		return err == nil && o.Status != OrderProcessing, err
+	})
 }
 
 func assetBRL() assets.Asset { a, _ := assets.Get(assets.Base); return a }
@@ -288,13 +577,15 @@ func (s *Service) SettleInvestments(ctx context.Context, day time.Time) (int, er
 			ps = append([]ledger.Posting{{Account: ledger.AccSettlementBank, Direction: ledger.Debit, Amount: net},
 				{Account: ledger.MerchantWallet(x.merchant), Direction: ledger.Credit, Amount: net}}, ledger.SafeguardTopup(net)...)
 		}
-		if err := s.post(ctx, x.tenant, "invest_settle:"+x.id, "investment_settlement", x.id, ps); err != nil {
+		if err := s.postThen(ctx, x.tenant, "invest_settle:"+x.id, "investment_settlement", x.id, ps, func(ctx context.Context, tx pgx.Tx) error {
+			tag, err := tx.Exec(ctx, `UPDATE investment_orders SET status = 'settled', updated_at = now() WHERE id = $1 AND status = 'executed'`, x.id)
+			if err != nil || tag.RowsAffected() == 0 {
+				return err
+			}
+			return webhooks.Enqueue(ctx, tx, x.tenant, "investment.order.settled", map[string]any{"id": x.id, "merchant_id": x.merchant})
+		}); err != nil {
 			return n, err
 		}
-		if _, err := s.pool.Exec(ctx, `UPDATE investment_orders SET status = 'settled' WHERE id = $1`, x.id); err != nil {
-			return n, err
-		}
-		s.notify(ctx, x.tenant, "investment.order.settled", map[string]any{"id": x.id, "merchant_id": x.merchant})
 		n++
 	}
 	return n, nil
@@ -311,7 +602,7 @@ type Position struct {
 	Result   *int64 `json:"result"` // value − cost
 }
 
-// Positions lists a merchant's holdings at B3 and the orders not yet settled.
+// Positions lists a merchant's holdings at B3 and its last orders.
 func (s *Service) Positions(ctx context.Context, tenantID, merchantID string) ([]Position, []InvestmentOrder, error) {
 	rows, err := s.pool.Query(ctx, `SELECT ticker, quantity, cost FROM positions WHERE tenant_id = $1 AND merchant_id = $2 AND quantity > 0 ORDER BY ticker`, tenantID, merchantID)
 	if err != nil {
@@ -344,26 +635,18 @@ func (s *Service) Positions(ctx context.Context, tenantID, merchantID string) ([
 }
 
 func (s *Service) investmentOrders(ctx context.Context, tenantID, merchantID string) ([]InvestmentOrder, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id, ticker, side, quantity, price, gross, fees, status, trade_date, settles_on, broker_refs FROM investment_orders
-		WHERE tenant_id = $1 AND merchant_id = $2 ORDER BY created_at DESC LIMIT 50`, tenantID, merchantID)
+	rows, err := s.pool.Query(ctx, `SELECT `+orderCols+` FROM investment_orders WHERE tenant_id = $1 AND merchant_id = $2 ORDER BY created_at DESC LIMIT 50`, tenantID, merchantID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []InvestmentOrder{}
 	for rows.Next() {
-		o := InvestmentOrder{Object: "investment_order", MerchantID: merchantID}
-		var trade, settles time.Time
-		if err := rows.Scan(&o.ID, &o.Ticker, &o.Side, &o.Quantity, &o.Price, &o.Gross, &o.Fees, &o.Status, &trade, &settles, &o.Legs); err != nil {
+		o, err := scanOrder(rows)
+		if err != nil {
 			return nil, err
 		}
-		o.TradeDate, o.SettlesOn = trade.Format("2006-01-02"), settles.Format("2006-01-02")
-		if o.Side == "buy" {
-			o.Total = o.Gross + o.Fees
-		} else {
-			o.Total = o.Gross - o.Fees
-		}
-		out = append(out, o)
+		out = append(out, *o)
 	}
 	return out, rows.Err()
 }

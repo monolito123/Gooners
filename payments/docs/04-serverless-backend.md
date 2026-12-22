@@ -224,7 +224,8 @@ Chart of accounts (core subset):
 | `liability.merchant_payable.{merchant}` | credit | no | Earned by the merchant, not yet available |
 | `liability.merchant_wallet.{merchant}` | credit | no | Available e-money balance (safeguarded) |
 | `liability.merchant_reserve.{merchant}` | credit | no | Rolling reserve held against risk |
-| `liability.pix_in_transit` | credit | no | Payouts sent, not yet confirmed by SPI |
+| `liability.pix_in_transit` | credit | no | Payouts and Pix refunds sent, not yet confirmed by SPI |
+| `liability.orders_in_transit` | credit | no | Paid from wallets for crypto, foreign currency or shares, while the venue has not said what became of the order ([09 §2.1](09-digital-assets-international-b3.md#21-when-a-venue-does-not-answer)) |
 | `liability.scheme_payable.{visa,mastercard}` | credit | no | Refunds and chargebacks owed to the schemes |
 | `liability.funding.{credit_line,fidc}` | credit | no | Funding used for instant settlement |
 | `revenue.{mdr,advance_fees,payout_fees}` | credit | no | Platform revenue |
@@ -325,8 +326,9 @@ Invariants checked continuously by an independent verifier job (a separate codeb
 | L2 | Balances equal the sum of postings | Recompute per account and shard; compare with `balances` |
 | L3 | No forbidden negative balance | `balance >= 0` for every account with `allow_negative = false` |
 | L4 | The trial balance is zero | Debit-normal totals = credit-normal totals per currency |
-| L5 | Safeguarding (§3.6) | Σ(`merchant_wallet.*` + `merchant_reserve.*` + `pix_in_transit`) ≤ `asset.safeguarding_reserve`, after every journal |
-| L6 | Clearing ties out | Captured authorizations = journals of type `card_capture` per day ([01 §8.3](01-acquiring-engine.md#83-reconciliation-invariants)) |
+| L5 | Safeguarding (§3.6) | Σ(`merchant_wallet.*` + `merchant_reserve.*` + `pix_in_transit` + `orders_in_transit`) ≤ `asset.safeguarding_reserve`, after every journal |
+| L6 | Custody covers holdings ([09 §2](09-digital-assets-international-b3.md#2-one-ledger-many-assets)) | In each asset other than reais, Σ(`merchant_holding.*` + `asset_clearing.*` + `compliance_hold.*`) ≤ Σ `asset.custody.*` |
+| L7 | Clearing ties out | Captured authorizations = journals of type `card_capture` per day ([01 §8.3](01-acquiring-engine.md#83-reconciliation-invariants)) |
 
 ### 3.4 Posting catalogue
 
@@ -364,7 +366,7 @@ Platform-wide accounts (`revenue.mdr`, `scheme_receivable.visa`, `safeguarding_r
 
 The BCB rules for e-money issuers require client balances to be held in the CCME account or in federal securities. The ledger enforces this continuously, not only at month end:
 
-- **L5** is evaluated after every treasury journal and every 5 minutes. Σ(`merchant_wallet.*` + `merchant_reserve.*` + `pix_in_transit`) must be ≤ `safeguarding_reserve`. Payouts in flight still count as client money until the SPI confirms them.
+- **L5** is evaluated after every treasury journal and every 5 minutes. Σ(`merchant_wallet.*` + `merchant_reserve.*` + `pix_in_transit` + `orders_in_transit`) must be ≤ `safeguarding_reserve`. Payouts, refunds and purchases in flight still count as client money until their outcome is known.
 - Every `instant_release` emits a `safeguard_topup` request. Treasury batches the top-ups every 15 minutes during business hours, and the liquidity engine keeps a buffer (target 3% above liabilities) so instant releases never wait on a transfer.
 - Daily, the reserve account in the ledger is reconciled with the BCB statement of the CCME account and the Selic custody position. Any difference opens a P1 incident.
 

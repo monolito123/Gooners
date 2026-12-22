@@ -140,6 +140,8 @@ data class PaymentIntent(
 /** The card of a payment and, when it failed, why. */
 @Serializable
 data class Attempt(
+    /** Crypto only: where the payment stands (docs/02 §11.1). */
+    val status: String? = null,
     val card: CardView? = null,
     @SerialName("decline_code") val declineCode: String? = null,
     @SerialName("customer_message") val customerMessage: String? = null,
@@ -423,7 +425,10 @@ data class Conversion(
     val total: Long,
     val price: String,
     val venue: String = "",
+    /** quoted, processing while the venue has not said what became of it, executed, expired or failed (docs/09 §2.1). */
     val status: String,
+    /** Only this part was traded; the rest is back with the merchant. */
+    val partial: Boolean = false,
     @SerialName("expires_at") val expiresAt: String,
 )
 

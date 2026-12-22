@@ -237,6 +237,8 @@ class GoonersPayApi(
 
         suspend fun executeConversion(id: String): Conversion = once("/v1/conversions/$id/execute", null, Conversion.serializer())
 
+        suspend fun conversion(id: String): Conversion = call("GET", "/v1/conversions/$id", null, Conversion.serializer())
+
         /**
          * A card sale. With Play Integrity, the token is requested over this exact body and
          * travels in Play-Integrity-Token; the platform checks it was asked for this sale.

@@ -117,6 +117,25 @@ final class UnitTests: XCTestCase {
         XCTAssertTrue(Wording.calm(status: 422, detail: "insufficient funds: available 0 plus the 5000 that can be advanced within the merchant's limit is less than 9000")
             .contains("antecipado agora"))
         XCTAssertTrue(Wording.calm(status: 422, detail: "insufficient funds: the wallet holds less than 10").hasPrefix("Saldo insuficiente."))
+        XCTAssertEqual(Wording.calm(status: 422, detail: "invalid request: the amount is too small to convert: the exchange trades at least 0.00001 BTC and R$ 10.00"),
+                       "Quantia pequena demais. Nada foi cobrado. O mínimo na corretora é 0,00001 BTC e R$ 10,00.")
+        // What became of a conversion, of an order at B3 and of a payout.
+        var x = Conversion(id: "cv_1", side: "buy", asset: "BTC", amount: "0.00143", brlUnits: 50_000, fee: 500, total: 50_500, price: "350000", status: "executed", expiresAt: "")
+        XCTAssertEqual(Wording.conversion(x), "Comprado: 0,00143 BTC.")
+        (x.side, x.partial) = ("sell", true)
+        XCTAssertEqual(Wording.conversion(x), "Vendido: 0,00143 BTC. Só esta parte foi negociada; o resto voltou para o saldo.")
+        x.status = "processing"
+        XCTAssertTrue(Wording.conversion(x).hasPrefix("Em processamento") && Wording.conversion(x).hasSuffix("Não peça de novo."))
+        x.status = "failed"
+        XCTAssertEqual(Wording.conversion(x), "A conversão não foi feita. A quantia voltou para o saldo.")
+        var o = InvestmentOrder(id: "inv_1", ticker: "PETR4", side: "buy", quantity: 130, total: 5_000, status: "executed", settlesOn: "2026-11-01")
+        XCTAssertEqual(Wording.order(o, today: today), "Compra de 130 PETR4: liquida amanhã")
+        (o.side, o.status) = ("sell", "processing")
+        XCTAssertEqual(Wording.order(o, today: today), "Venda de 130 PETR4: em processamento")
+        o.status = "failed"
+        XCTAssertEqual(Wording.order(o, today: today), "Venda de 130 PETR4: não executada")
+        XCTAssertTrue(Wording.upcoming("2026-10-31", today: today) && !Wording.upcoming("2026-10-30", today: today) && !Wording.upcoming(nil, today: today))
+        XCTAssertEqual(["paid", "processing", "failed"].map(Wording.payout), ["enviado", "em andamento", "não foi feito; o valor voltou para o saldo"])
         XCTAssertEqual(Wording.calm(status: 0, detail: nil), "Sem resposta da goonersPAY. Confira a internet e tente de novo: o mesmo pedido não é feito duas vezes.")
         XCTAssertTrue(Wording.calm(status: 503, detail: "x").contains("não é feito duas vezes"))
         XCTAssertTrue(Wording.calm(status: 409, detail: "conflict: quote not found or already used").hasPrefix("Este pedido já foi feito."))

@@ -5,7 +5,7 @@
 //	platform serve                          run everything (configuration from the environment)
 //	platform migrate                        apply database migrations
 //	platform apikey -tenant UUID -name N    create an API key (printed once)
-//	platform verify-ledger                  check ledger invariants L1–L5 (exit 1 on violation)
+//	platform verify-ledger                  check ledger invariants L1–L6 (exit 1 on violation)
 //	platform release-due [-date YYYY-MM-DD] release receivables due on a date
 //	platform settle -tenant UUID -brand visa -report ID -amount CENTS -actor A   record a scheme settlement by hand
 //
@@ -39,7 +39,11 @@
 //	platform recon-exceptions -tenant UUID
 //	platform recon-resolve -tenant UUID -id N -resolution R -actor A
 //	platform recon-allocate -tenant UUID -amount CENTS -to ACCOUNT -reason R -actor A
-//	platform recon-custody                  compare the exchanges' balances with the ledger now
+//	platform recon-custody                  compare the venues' balances with the ledger now
+//	platform outcomes                       what a venue was asked for and never told the outcome of
+//	platform outcome-decide -id ID [-part N] -as done|failed [-ref R] [-txid T] [-executed AMOUNT] [-reais CENTS] [-fee AMOUNT] [-fee-asset CODE] -reason R -actor A
+//	platform deposit-decide -id VENUE/ID -as returned|credited [-merchant ID] -reason R -actor A   coins nobody waited for
+//	platform credit-decide -id PROVIDER/ID -as returned|credited [-merchant ID] -reason R -actor A   money from abroad that names no merchant
 //	platform decripto [-month YYYY-MM] [-out FILE]   write a month's DeCripto for filing
 //	platform decripto-filed -month YYYY-MM -sha256 H -receipt N -actor A
 //	platform compliance-cases -tenant T [-status open|all]   held deposits and travel-rule reviews
@@ -107,7 +111,7 @@ var log = slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: sl
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: platform serve|migrate|apikey|integrations|login|whoami|verify-ledger|release-due|settle|close-day|merchant-status|merchant-risk|merchant-tier|downgrades|downgrade-clear|root-rebinds|root-rebind|root-rebind-decide|root-rebind-code|app-versions|app-block|app-unblock|terminal-revoke|apikey-list|apikey-revoke|oauth-client|kyb|kyb-recheck|disputes-import|disputes-list|write-off|recon-card|recon-pix|recon-exceptions|recon-resolve|recon-allocate|recon-custody|decripto|decripto-filed|compliance-cases|compliance-decide|audit-verify")
+		fmt.Fprintln(os.Stderr, "usage: platform serve|migrate|apikey|integrations|login|whoami|verify-ledger|release-due|settle|close-day|merchant-status|merchant-risk|merchant-tier|downgrades|downgrade-clear|root-rebinds|root-rebind|root-rebind-decide|root-rebind-code|app-versions|app-block|app-unblock|terminal-revoke|apikey-list|apikey-revoke|oauth-client|kyb|kyb-recheck|disputes-import|disputes-list|write-off|recon-card|recon-pix|recon-exceptions|recon-resolve|recon-allocate|recon-custody|outcomes|outcome-decide|deposit-decide|credit-decide|decripto|decripto-filed|compliance-cases|compliance-decide|audit-verify")
 		os.Exit(2)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -192,7 +196,7 @@ func verifyLedger(ctx context.Context) error {
 		if len(v) > 0 {
 			return fmt.Errorf("%d violations", len(v))
 		}
-		log.Info("ledger invariants L1–L5 hold")
+		log.Info("ledger invariants L1–L6 hold")
 		return nil
 	})
 }
@@ -432,12 +436,7 @@ func serve(ctx context.Context) error {
 	if deps.Exchanges, err = exchanges(c); err != nil {
 		return err
 	}
-	switch {
-	case c.FXProvider == "wise":
-		deps.FX = &fx.Wise{BaseURL: c.WiseURL, Token: c.WiseToken, ProfileID: c.WiseProfile}
-	case c.FXProvider == "sandbox" || (c.FXProvider == "" && c.Env == config.Sandbox):
-		deps.FX = fx.NewMemory()
-	}
+	deps.FX = currencyProvider(c)
 	switch {
 	case c.BrokerURL != "":
 		cl := &brokerage.Client{BaseURL: c.BrokerURL, Token: c.BrokerToken, BrokerName: c.BrokerName}
@@ -824,6 +823,17 @@ func exchanges(c *config.Config) (*exchange.Router, error) {
 	}
 	log.Info("crypto venues", "venues", names)
 	return r, nil
+}
+
+// currencyProvider is where foreign currency is held and paid from, or nil.
+func currencyProvider(c *config.Config) fx.Provider {
+	switch {
+	case c.FXProvider == "wise":
+		return &fx.Wise{BaseURL: c.WiseURL, Token: c.WiseToken, ProfileID: c.WiseProfile}
+	case c.FXProvider == "sandbox" || (c.FXProvider == "" && c.Env == config.Sandbox):
+		return fx.NewMemory()
+	}
+	return nil
 }
 
 func attestor(ctx context.Context, c *config.Config) (payments.Attestor, error) {

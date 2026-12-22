@@ -2200,7 +2200,7 @@
                 "withdrawals"
               ]
             },
-            "description": "Send crypto the merchant holds to an outside address (payouts:write)\n\nFinal once sent. The address is checked against the network's format and screened against sanctions lists before anything moves: a listed address is refused with 403 address_refused, and a screening that cannot be completed with 503 (nothing is sent either way; every screening is recorded). The network fee is taken from the holding. The travel rule goes first (docs/09 §6.6): to another provider (destination_type exchange, beneficiary_vasp required) the receiving provider must accept the IVMS101 data before anything moves (422 travel_rule_rejected, or 503 without an answer); to a self-hosted wallet the request records the owner's declaration.\n",
+            "description": "Send crypto the merchant holds to an outside address (payouts:write)\n\nFinal once sent. The address is checked against the network's format and screened against sanctions lists before anything moves: a listed address is refused with 403 address_refused, and a screening that cannot be completed with 503 (nothing is sent either way; every screening is recorded). The network fee is taken from the holding. The travel rule goes first (docs/09 §6.6): to another provider (destination_type exchange, beneficiary_vasp required) the receiving provider must accept the IVMS101 data before anything moves (422 travel_rule_rejected, or 503 without an answer); to a self-hosted wallet the request records the owner's declaration.\n\nThe exchange may take the withdrawal without saying what became of it. It is then processing, the coins stay set aside, and the platform asks until it knows: read it again with GET, or wait for crypto.withdrawal.sent or crypto.withdrawal.failed. A second request with the same Idempotency-Key never sends the coins twice.\n",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"merchant_id\": \"mer_01M684RWYMZP1JMTS610WQYS3V\",\n  \"asset\": \"BTC\",\n  \"network\": \"bitcoin\",\n  \"address\": \"bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq\",\n  \"amount\": \"0.0001\",\n  \"destination_type\": \"exchange\",\n  \"beneficiary\": {\n    \"type\": \"natural\",\n    \"name\": \"João Pereira\",\n    \"document\": \"12345678909\",\n    \"country\": \"BR\"\n  },\n  \"beneficiary_vasp\": {\n    \"name\": \"Exchange Exemplo S.A.\",\n    \"lei\": \"506700GE1G29325QX363\",\n    \"country\": \"BR\"\n  }\n}",
@@ -2210,6 +2210,37 @@
                 }
               }
             }
+          }
+        },
+        {
+          "name": "A withdrawal, and what became of it",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Api-Version",
+                "value": "2026-10-01"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/crypto/withdrawals/:id",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "crypto",
+                "withdrawals",
+                ":id"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": ""
+                }
+              ]
+            },
+            "description": "A withdrawal, and what became of it"
           }
         },
         {
@@ -2345,7 +2376,7 @@
                 }
               ]
             },
-            "description": "Execute a quoted conversion\n\nIdempotent. Refused (410) after the quote expires, and (422) when the market moved more than the slippage guard or the holding does not cover a sale; nothing is charged then.\n"
+            "description": "Execute a quoted conversion\n\nIdempotent. Refused with 410 after the quote expires or when the market moved more than the slippage guard, and with 422 when the wallet or the holding does not cover it; nothing is charged then.\n\nThe venue may take the order without saying what became of it. The conversion is then processing, what the merchant gives stays set aside, and the platform asks until it knows: read the conversion again, or wait for conversion.executed or conversion.failed. A conversion is traded once, however often it is executed. When only part of it could be traded, partial is true, the amounts are of that part, and the rest is back with the merchant.\n"
           }
         },
         {
@@ -2409,7 +2440,7 @@
                 "payouts"
               ]
             },
-            "description": "Pay a beneficiary abroad from a foreign-currency balance (payouts:write)",
+            "description": "Pay a beneficiary abroad from a foreign-currency balance (payouts:write)\n\nThe amount and the fee leave the balance at once. While the provider has not said that the payment left, it is processing: read it again with GET, or wait for international.payout.sent or international.payout.failed. A second request with the same Idempotency-Key never pays twice. A bank abroad can still send a payment back days later: it then goes from sent to failed (failure_reason returned), and the amount and the fee are back in the balance.\n",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"merchant_id\": \"mer_01M684RWYMZP1JMTS610WQYS3V\",\n  \"currency\": \"USD\",\n  \"amount\": \"50.00\",\n  \"reference\": \"Invoice 7\",\n  \"beneficiary\": {\n    \"name\": \"Acme Inc\",\n    \"type\": \"business\",\n    \"country\": \"US\",\n    \"routing_number\": \"026009593\",\n    \"account_number\": \"12345678\"\n  }\n}",
@@ -2419,6 +2450,37 @@
                 }
               }
             }
+          }
+        },
+        {
+          "name": "A payment abroad, and what became of it",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Api-Version",
+                "value": "2026-10-01"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/international/payouts/:id",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "international",
+                "payouts",
+                ":id"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": ""
+                }
+              ]
+            },
+            "description": "A payment abroad, and what became of it"
           }
         },
         {
@@ -2550,7 +2612,7 @@
                 "orders"
               ]
             },
-            "description": "Buy or sell at B3 through the broker, in standard lots and the fractional market\n\nA buy is paid from the wallet now; a sale's proceeds arrive at settlement (D+2). A conservative profile cannot buy variable income (409); no profile on file is 404.\n",
+            "description": "Buy or sell at B3 through the broker, in standard lots and the fractional market\n\nA buy is paid from the wallet now; a sale's proceeds arrive at settlement (D+2). A conservative profile cannot buy variable income (409); no profile on file is 404.\n\nWhile the broker has not said what became of the order it is processing: a buy has the last price and 2% more set aside in the wallet, and a sale has its shares set aside. The outcome arrives with investment.order.executed or investment.order.failed, and in the positions. A second request with the same Idempotency-Key never trades twice.\n",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"merchant_id\": \"mer_01M684RWYMZP1JMTS610WQYS3V\",\n  \"ticker\": \"PETR4\",\n  \"side\": \"buy\",\n  \"quantity\": 150\n}",

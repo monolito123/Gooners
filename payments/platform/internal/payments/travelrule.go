@@ -383,7 +383,7 @@ func (s *Service) ReceiveTravelRule(ctx context.Context, in travelrule.Inbound) 
 			return nil, err
 		}
 		// The deposit came first and was settled or held on its senders alone: a name on a
-		// list now is a review (a deposit not yet recorded is held instead, in settleDeposit).
+		// list now is a review (a deposit not yet recorded is held instead, in decideDeposit).
 		ns, err := s.screenNames(ctx, tenant, in.IVMS101.Originator.OriginatorPerson)
 		reason, detail := ReasonNameMatch, map[string]any{"message": rec.ID, "matches": ns.matches(), "possible": ns.Possible,
 			"note": "the sending provider names an originator on a sanctions list, or resembling a name on one, after the deposit was recorded"}
@@ -406,13 +406,15 @@ func (s *Service) ReceiveTravelRule(ctx context.Context, in travelrule.Inbound) 
 // provider sent (received), the payer's declaration at the checkout (self_declared), or
 // nothing (missing: above the review value, a case asks compliance to look). Missing data
 // never holds the deposit: a customer paying from a self-hosted wallet is the common case at
-// a counter. It returns the originators identified, for name screening.
+// a counter. It returns the originators identified, for name screening; a deposit taken up again
+// gives the same.
 func (s *Service) depositTravelRule(ctx context.Context, venue string, d exchange.Deposit, tenantID, merchantID, piID string, value *int64) ([]travelrule.Person, error) {
 	var msgID, sealedMsg string
 	var payload []byte
-	err := s.pool.QueryRow(ctx, `SELECT id, ivms101, COALESCE(ivms101_sealed, '') FROM travel_rule_messages WHERE direction = 'inbound' AND status = 'received'
-		AND ((txid IS NOT NULL AND txid = NULLIF($1, '')) OR (asset = $2 AND network = $3 AND address = $4 AND memo = $5 AND units = $6))
-		ORDER BY (txid = NULLIF($1, '')) DESC NULLS LAST, created_at LIMIT 1`, d.TxID, d.Asset, d.Network, d.Address, d.Memo, d.Units).Scan(&msgID, &payload, &sealedMsg)
+	err := s.pool.QueryRow(ctx, `SELECT id, ivms101, COALESCE(ivms101_sealed, '') FROM travel_rule_messages WHERE direction = 'inbound'
+		AND ((status = 'received' AND ((txid IS NOT NULL AND txid = NULLIF($1, '')) OR (asset = $2 AND network = $3 AND address = $4 AND memo = $5 AND units = $6)))
+			OR (status = 'matched' AND deposit_exchange = $7 AND deposit_id = $8))
+		ORDER BY status, (txid = NULLIF($1, '')) DESC NULLS LAST, created_at LIMIT 1`, d.TxID, d.Asset, d.Network, d.Address, d.Memo, d.Units, venue, d.ID).Scan(&msgID, &payload, &sealedMsg)
 	if err == nil {
 		if payload, err = s.openPII(ctx, payload, sealedMsg, msgID); err != nil {
 			return nil, err
@@ -473,7 +475,12 @@ func (s *Service) payerDeclaration(ctx context.Context, venue string, d exchange
 	msg := travelrule.Message{Originator: travelrule.Originator{OriginatorPerson: []travelrule.Person{orig}},
 		Beneficiary: travelrule.Beneficiary{BeneficiaryPerson: []travelrule.Person{benef}}, BeneficiaryVASP: &travelrule.BeneficiaryVASP{BeneficiaryVASP: s.platformVASP()},
 		PayloadMetadata: &travelrule.PayloadMetadata{PayloadVersion: travelrule.PayloadVersion}}
-	return orig, s.saveTravel(ctx, tenantID, &TravelRuleMessage{ID: ids.New("tr"), Direction: "inbound", MerchantID: merchantID, Deposit: venue + "/" + d.ID,
+	id := ids.FromSeed("tr", []byte("declared\n"+venue+"/"+d.ID))
+	var before bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM travel_rule_messages WHERE id = $1)`, id).Scan(&before); err != nil || before {
+		return orig, err
+	}
+	return orig, s.saveTravel(ctx, tenantID, &TravelRuleMessage{ID: id, Direction: "inbound", MerchantID: merchantID, Deposit: venue + "/" + d.ID,
 		Asset: d.Asset, Network: d.Network, Address: d.Address, Memo: d.Memo, Units: d.Units, TxID: d.TxID, Counterparty: map[string]any{"self_hosted": true, "declared_by": "payer"},
 		Status: "self_declared"}, msg)
 }

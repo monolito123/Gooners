@@ -469,6 +469,16 @@ private fun ChargeTab(vm: MainViewModel) {
                 if (s.done) PrimaryButton("Nova venda", onClick = co::nextSale) else TextButton(co::nextSale, Modifier.fillMaxWidth(), border = controlBorder) { Text("Voltar ao teclado") }
             }
             is CheckoutState.Declined -> DeclinedView(s, co, vm.feedback)
+            is CheckoutState.Arriving -> {
+                // Paid by the customer, not yet a sale: no code to pay twice, no tone, and the cashier may go on.
+                Text(Wording.arrivingTitle(s.step), style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                Amount(s.amount)
+                Awaiting(Wording.arriving(s.step), s.offline, co, Wording.ARRIVING_OFFLINE)
+                Spacer(Modifier.weight(1f))
+                PrimaryButton("Nova venda", onClick = co::nextSale)
+                Hint("O teclado avisa quando este pagamento terminar.")
+            }
             is CheckoutState.Reviewing -> {
                 // Neither approved nor declined: no tone, no red, one calm next step.
                 Text("Pagamento em verificação", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onBackground,
@@ -490,15 +500,15 @@ private fun OpenSaleCard(s: OpenSale, co: CheckoutController) = SectionCard {
     when {
         s.end is CheckoutState.Approved -> SecondaryButton("Ver venda") { co.see(s) }
         s.end != null -> TextButton({ co.see(s) }, Modifier.fillMaxWidth(), border = controlBorder) { Text("OK") }
-        s.isCard -> TextButton(co.openSales::checkNow, Modifier.fillMaxWidth(), border = controlBorder) { Text("Conferir agora") }
+        s.isCard || s.step != null -> TextButton(co.openSales::checkNow, Modifier.fillMaxWidth(), border = controlBorder) { Text("Conferir agora") }
         else -> TextButton({ co.openSales.giveUp(s.intentId) }, Modifier.fillMaxWidth(), border = controlBorder) { Text("Cancelar cobrança") }
     }
 }
 
-/** Under a QR code: waiting for the customer or, without a connection, what that means. */
+/** Under a charge: waiting for the customer or, without a connection, what that means. */
 @Composable
-private fun Awaiting(text: String, offline: Boolean, co: CheckoutController) {
-    Text(if (offline) Wording.QR_OFFLINE else text, textAlign = TextAlign.Center, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+private fun Awaiting(text: String, offline: Boolean, co: CheckoutController, unheard: String = Wording.QR_OFFLINE) {
+    Text(if (offline) unheard else text, textAlign = TextAlign.Center, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
     if (offline) SecondaryButton("Conferir agora", onClick = co.openSales::checkNow)
 }
 
@@ -930,9 +940,8 @@ private fun AssetsTab(vm: MainViewModel) {
                 }
             }
         }
-        items(a.portfolio.orders.filter { it.status != "settled" }) { o ->
-            Hint("${if (o.side == "buy") "Compra" else "Venda"} de ${o.quantity} ${o.ticker}: liquida ${Wording.day(o.settlesOn, today)}")
-        }
+        // Orders under way, and for a few days those that were not executed.
+        items(a.portfolio.orders.filter { it.status != "settled" && (it.status != "failed" || it.settlesOn >= today.toString()) }) { o -> Hint(Wording.order(o, today)) }
         item {
             TextButton(vm::refreshAssets, border = controlBorder) { Text("Atualizar") }
             Spacer(Modifier.height(16.dp))
@@ -973,7 +982,10 @@ private fun ConvertCard(vm: MainViewModel, a: AssetsState, busy: Boolean) {
                 PrimaryButton("Confirmar", enabled = !busy, onClick = vm::confirmConversion)
                 TextButton(vm::cancelConversion, Modifier.fillMaxWidth(), border = controlBorder) { Text("Desistir") }
             }
-            a.done?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
+            a.result?.let {
+                Text(Wording.conversion(it), color = if (it.status == "executed") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            }
         }
     }
 }

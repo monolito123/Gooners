@@ -523,8 +523,9 @@ func (s *Service) endUnpaid(ctx context.Context, tenantID, id, reason string, cl
 			return fmt.Errorf("%w: the payment changed meanwhile", ErrConflict)
 		}
 		// Coins that still arrive for a canceled quote are late, like those for an expired one:
-		// operations settles them with the customer (docs/09 §3.1).
-		if _, err := tx.Exec(ctx, `UPDATE crypto_charges SET status = 'expired' WHERE payment_intent_id = $1 AND status = 'pending'`, id); err != nil {
+		// operations settles them with the customer (docs/09 §3.2).
+		if _, err := tx.Exec(ctx, `UPDATE crypto_charges SET status = CASE WHEN status = 'pending' AND deposit_id IS NOT NULL THEN 'late' ELSE 'expired' END, updated_at = now()
+			WHERE payment_intent_id = $1 AND status IN ('pending', 'confirming')`, id); err != nil {
 			return err
 		}
 		return webhooks.Enqueue(ctx, tx, tenantID, "payment_intent.canceled", canceledEvent(id, reason))

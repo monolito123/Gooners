@@ -156,7 +156,7 @@ Implemented in both cores (`CheckoutController` in Kotlin and Swift) and unit-te
 | **Prices before commitment** | "Receber agora" opens a quote with the exact fee in reais and the effective monthly rate, before any confirmation ([02 §7.1](02-api-reference.md#71-post-v1payoutsquotes)) |
 | **Progressive disclosure** | Details (MDR per transaction, interchange, Merkle proof) sit one tap down, for those who want them |
 | **Verifiable by default** | A small "verificado" badge on each daily statement opens the proof view: the statement's root in the public log ([03 §6](03-nostr-layer.md#6-verifiable-settlement-transparency-log)) |
-| **Calm errors** | Every error names what happened, what it means for the money, and the next step: "Pix demorando mais que o normal. Seu dinheiro está seguro; avisaremos quando cair." After a lost answer nobody knows what it means for the money, and the sentence says that, never "nada foi cobrado" |
+| **Calm errors** | Every error names what happened, what it means for the money, and the next step: "Pix demorando mais que o normal. Seu dinheiro está seguro; avisaremos quando cair." After a lost answer nobody knows what it means for the money, and the sentence says that, never "nada foi cobrado". A trade or transfer without an outcome reads "Em processamento", with what happens to the amount meanwhile and "Não peça de novo" |
 
 **As built: the day at a glance.** Under "Disponível agora", Dinheiro (and the console's Visão geral) shows **Hoje**, from `GET /v1/merchants/{id}/summary` ([02 §8.5](02-api-reference.md#85-get-v1merchantsidsummary)):
 
@@ -181,6 +181,7 @@ The words, figures, axis steps and comparisons come from the same functions in t
 | Approved | Check draws in 400 ms (`motion.approve`), amount scales 1.0 → 1.04 → 1.0 | Two rising notes | Success pattern |
 | Declined | Card shakes 2 px horizontally, once | One low note | Double pulse |
 | Under review (a crypto payment held while compliance checks who sent it) | None: plain text, neither the approval's mint nor the decline's coral | None | None. The screen says the payment arrived, is being checked and will reach the balance once cleared, and offers one action, Nova venda; it never says why ([09 §6.5](09-digital-assets-international-b3.md#65-screening-who-sends-each-deposit)) |
+| On its way (a crypto payment the network has not confirmed, or whose coins are being sold) | None: plain text and an even spinner | None | None. The screen says to wait with the goods until the confirmation, and offers Nova venda; the sound and the check come when it is approved |
 | Warning banner | Slides in 200 ms | None | None |
 
 With "reduce motion" on, the motions become cross-fades. Sounds follow the device's ring mode, except the approval tone, which the merchant can force on in settings because a busy counter often needs it.

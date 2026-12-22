@@ -91,6 +91,14 @@ struct ChargeView: View {
             if done { Button("Nova venda") { co.nextSale() }.buttonStyle(.primary) } else { Button("Voltar ao teclado") { co.nextSale() }.quietAction() }
         case let .declined(amount, message):
             DeclinedView(amount: amount, message: message, retry: co.back, next: co.nextSale)
+        case let .arriving(amount, step, offline):
+            // Paid by the customer, not yet a sale: no code to pay twice, no tone, and the cashier may go on.
+            Text(Wording.arrivingTitle(step)).font(.largeTitle.bold()).foregroundStyle(Theme.textPrimary)
+            AmountText(amount: amount)
+            Awaiting(text: Wording.arriving(step), offline: offline, unheard: Wording.arrivingOffline, checkNow: co.openSales.checkNow)
+            Spacer()
+            Button("Nova venda") { co.nextSale() }.buttonStyle(.primary)
+            Text("O teclado avisa quando este pagamento terminar.").font(.footnote).foregroundStyle(Theme.textSecondary)
         case let .reviewing(amount, message):
             // Neither approved nor declined: no tone, no red, one calm next step.
             Text("Pagamento em verificação").font(.largeTitle.bold()).foregroundStyle(Theme.textPrimary)
@@ -106,6 +114,8 @@ struct ChargeView: View {
         case let .approved(sale): AccessibilityNotification.Announcement("Aprovado, \(sale.amount.spoken())").post()
         case let .declined(_, message): AccessibilityNotification.Announcement("Não aprovado. \(message)").post()
         case let .cancelled(_, _, message, _): AccessibilityNotification.Announcement(message).post()
+        case let .arriving(_, step, offline):
+            AccessibilityNotification.Announcement(offline ? Wording.arrivingOffline : "\(Wording.arrivingTitle(step)). \(Wording.arriving(step))").post()
         case let .reviewing(_, message): AccessibilityNotification.Announcement("Pagamento em verificação. \(message)").post()
         case let .checking(_, unanswered): AccessibilityNotification.Announcement(unanswered ? Wording.unanswered : Wording.checking).post()
         case .pixQR(_, _, _, offline: true), .cryptoQR(_, _, offline: true): AccessibilityNotification.Announcement(Wording.qrOffline).post()
@@ -127,7 +137,7 @@ private struct OpenSaleCard: View {
             switch sale.end {
             case .approved?: Button("Ver venda") { checkout.see(sale) }.buttonStyle(.secondary)
             case .some: Button("OK") { checkout.see(sale) }.quietAction()
-            case nil where sale.isCard: Button("Conferir agora") { checkout.openSales.checkNow() }.quietAction()
+            case nil where sale.isCard || sale.step != nil: Button("Conferir agora") { checkout.openSales.checkNow() }.quietAction()
             case nil: Button("Cancelar cobrança") { checkout.openSales.giveUp(sale.intentID) }.quietAction()
             }
         }
@@ -137,15 +147,16 @@ private struct OpenSaleCard: View {
     }
 }
 
-/// Under a QR code: waiting for the customer or, without a connection, what that means.
+/// Under a charge: waiting for the customer or, without a connection, what that means.
 private struct Awaiting: View {
     let text: String
     let offline: Bool
+    var unheard = Wording.qrOffline
     let checkNow: @MainActor () -> Void
 
     var body: some View {
         if offline {
-            Text(Wording.qrOffline).multilineTextAlignment(.center)
+            Text(unheard).multilineTextAlignment(.center)
             Button("Conferir agora") { checkNow() }.buttonStyle(.secondary)
         } else {
             ProgressView(text)

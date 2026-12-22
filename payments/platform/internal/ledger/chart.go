@@ -21,6 +21,9 @@ const (
 	AccExpenseSchemeFees   = "expense.scheme_fees"
 	AccExpenseFraudLoss    = "expense.fraud_loss"
 	AccEquityCapital       = "equity.capital"
+	// AccOrdersInTransit holds the reais taken from wallets for orders whose outcome is not
+	// booked yet: conversions and purchases at B3. It is client money until then.
+	AccOrdersInTransit = "liability.orders_in_transit"
 	// AccReconSuspense holds settlement cash that reconciliation could not match, until an
 	// operator allocates it. It may swing either way and should be zero after resolution.
 	AccReconSuspense = "liability.recon_suspense"
@@ -63,7 +66,8 @@ func VenueFees(asset string) string { return "expense.venue_fees." + strings.ToL
 // BrokerSettlement is owed to a broker for purchases until they settle at B3 (D+2).
 func BrokerSettlement(broker string) string { return "liability.broker_settlement." + broker }
 
-// AssetClearing carries an asset between its arrival and its sale (a crypto payment).
+// AssetClearing carries an asset between its arrival and its sale (a crypto payment), or between
+// a merchant's holding and its sale (a conversion).
 func AssetClearing(asset string) string { return "liability.asset_clearing." + strings.ToLower(asset) }
 
 // ComplianceHold holds a crypto deposit compliance has not cleared: its sender is on a
@@ -76,11 +80,17 @@ func ComplianceHold(asset string) string {
 const (
 	AccRevenueConversionFees = "revenue.conversion_fees"
 	// AccConversionResult is the difference between the price promised and the price the
-	// venue gave: positive when the platform did better than quoted.
+	// venue gave: positive when the platform did better than quoted. AssetResult is the same in
+	// another asset.
 	AccConversionResult = "revenue.conversion_result"
 	// AccIOFPayable is IOF withheld on foreign exchange, owed to the Receita Federal.
 	AccIOFPayable = "liability.iof_payable"
 )
+
+// AssetResult is what conversions, payments and transfers leave the platform in an asset other
+// than reais, or cost it: what rounding to a venue's lots leaves over, a currency provider's
+// better rate, the difference between a venue's fee and the merchant's. It may be negative.
+func AssetResult(asset string) string { return AccConversionResult + "." + strings.ToLower(asset) }
 
 // Brands with scheme accounts.
 var Brands = []string{"visa", "mastercard", "elo"}

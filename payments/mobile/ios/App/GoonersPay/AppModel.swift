@@ -96,7 +96,8 @@ final class AppModel {
     var portfolio = Portfolio()
     /// A conversion quoted and waiting for confirmation; prices before commitment.
     var conversion: Conversion?
-    var conversionDone: String?
+    /// The last conversion confirmed, with what is known of it.
+    var conversionResult: Conversion?
 
     @ObservationIgnored let settings: AppSettings
     @ObservationIgnored let vault = KeyVault()
@@ -544,7 +545,7 @@ final class AppModel {
             try await vault.confirm("Confirmar o saque de \(Money(q.amount).format())")
             let p = try await a.payout(quoteID: q.id)
             quote = nil
-            lastPayout = "Saque \(Money(p.amount).format()): \(p.status)"
+            lastPayout = "Saque \(Money(p.amount).format()): \(Wording.payout(p.status))"
             balance = try await a.balance()
             entries = try await a.entries(limit: 20).data
         }
@@ -574,7 +575,7 @@ final class AppModel {
                 req = ConversionRequest(side: side, asset: asset, amount: amount.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: "."))
             }
             conversion = try await a.quoteConversion(req)
-            conversionDone = nil
+            conversionResult = nil
         }
     }
 
@@ -587,9 +588,23 @@ final class AppModel {
             try await vault.confirm("Confirmar: \(q.side == "buy" ? "comprar" : "vender") \(q.amount) \(q.asset)")
             let x = try await a.executeConversion(q.id)
             conversion = nil
-            conversionDone = (x.side == "buy" ? "Comprado: " : "Vendido: ") + "\(x.amount) \(x.asset)"
-            if let h = try? await a.holdings().data { holdings = h }
-            if let acc = try? await a.internationalAccounts().data { accounts = acc }
+            conversionResult = x
+            refreshAssets()
+            if x.status == "processing" { follow(x, a) }
+        }
+    }
+
+    /// Asks about a conversion the exchange has not answered for, until it has.
+    private func follow(_ x: Conversion, _ a: GoonersPayAPI.Authed) {
+        Task { [weak self] in
+            var x = x
+            while x.status == "processing" {
+                try await Task.sleep(for: .seconds(5))
+                guard let self, self.conversionResult?.id == x.id else { return }
+                if await a.live, let now = try? await a.conversion(x.id) { x = now }
+            }
+            self?.conversionResult = x
+            self?.refreshAssets()
         }
     }
 
@@ -686,6 +701,7 @@ final class AppModel {
         accounts = []
         portfolio = Portfolio()
         conversion = nil
+        conversionResult = nil
     }
 
     /// The hardware model ("iPhone16,1"): what the device list and the platform record.

@@ -10,16 +10,17 @@ Everything here is built and tested against simulators that behave like the venu
 
 | Capability | Platform | Web console | Apps | In production it needs |
 |------------|----------|-------------|------|------------------------|
-| Crypto payment, settled in reais | Unique-amount charges, deposit polling, sale at once, fee | Charge with QR and countdown | Checkout method (opt-in) | An exchange account and a VASP authorization (§6.1) |
+| Crypto payment, settled in reais | Unique-amount charges, deposits read every minute, the sale repeated until it is made, fee | Charge with QR and countdown | Checkout method (opt-in) | An exchange account and a VASP authorization (§6.1) |
 | Crypto prices, holdings, buy and sell | Router across Binance, Kraken and Coinbase | Markets, holdings, quote and confirm | Ativos: holdings, quote and confirm | Same |
-| Crypto withdrawal | Address checks per network, sanctions screening and the travel rule before anything moves, fees | Enviar cripto (with the destination's owner and provider) | Not in the apps (final once sent) | Same, plus withdrawal allow-lists at the venue and the lists or provider of §6.1 |
+| Crypto withdrawal | Address checks per network, sanctions screening and the travel rule before anything moves, fees; followed until the venue says it left | Enviar cripto (with the destination's owner and provider) | Not in the apps (final once sent) | Same, plus withdrawal allow-lists at the venue and the lists or provider of §6.1 |
 | Screening of deposit senders | Who sent each deposit, read from the chain; screened before the deposit settles; held for compliance on a hit or when it cannot be screened | Compliance: cases, release or block | The terminal shows "Pagamento em verificação" | A node or an analytics provider per network (§6.5) |
 | Travel rule | IVMS101.2023 with every withdrawal, accepted by the receiving provider before the coins move; the owner's declaration for self-hosted wallets; other providers' messages matched to deposits | Compliance: the messages; Cobrar: the payer's CPF (optional) | | A travel-rule network behind the adapter (§6.6) |
-| Custody reconciliation | Each venue's balances against the ledger, every night; unapplied deposits | | | The venues' read-only keys |
+| What a venue never answered (§2.1) | Asked about every minute until it is known; nothing is given back before, nothing is asked for twice | "Em processamento" | "Em processamento" | |
+| Custody reconciliation | The balances at each exchange and at the currency provider against the ledger, every night; unapplied deposits and credits | | | The venues' read-only keys |
 | DeCripto (monthly report to the Receita) | The file in the layout of ADE COPES 2/2025, written on the first days of each month | | | Filing at the Coleta Nacional with the company's e-CNPJ certificate |
 | Accounts abroad (USD, EUR, GBP) | Balances, bank details, references, credits | Accounts, details, simulated credit | Ativos: balances and details to copy | A câmbio institution and a Wise Platform contract (§6.2) |
 | Buying and selling foreign currency | Quotes with IOF apart | Converter | Ativos | Same |
-| Paying abroad | IBAN, ABA, sort code checks; reversal on failure | Pagar no exterior | Not in the apps | Same |
+| Paying abroad | IBAN, ABA, sort code checks; given back when it is refused, or when the bank abroad returns it | Pagar no exterior | Not in the apps | Same |
 | B3 shares, units, BDRs | Tickers, lots, fractional market, session, D+2, fees | Suitability, quote, order, portfolio | Ativos: positions | A broker (corretora) that is a B3 participant (§6.4) |
 
 ---
@@ -42,29 +43,58 @@ ETH is kept in gwei, not wei, so every amount fits a signed 64-bit integer; a wi
 |---------|---------|
 | `asset.custody.<venue>.<asset>` | What the platform holds at an exchange, a bank abroad or a broker |
 | `liability.merchant_holding.<merchant>.<asset>` | What it owes each merchant in that asset |
-| `liability.asset_clearing.<asset>` | A customer's crypto between its arrival and its sale |
+| `liability.asset_clearing.<asset>` | What is being sold: a customer's crypto between its arrival and its sale, a merchant's between the order and its outcome |
+| `liability.orders_in_transit` | Reais taken from wallets for a purchase (of crypto, of foreign currency, of shares) until its outcome is booked. It is client money until then |
 | `liability.broker_settlement.<broker>` | Owed to the broker for purchases until B3 settles them |
 | `liability.iof_payable` | IOF withheld on câmbio, owed to the Receita Federal |
 | `revenue.conversion_fees` | The visible fee on conversions and crypto payments |
 | `revenue.conversion_result` | The difference between the price promised and the price obtained (may be negative) |
+| `revenue.conversion_result.<asset>` | The same in another asset: what an order's rounding to the venue's lot leaves over, and transfer fees less what the venue charged for them |
 | `expense.venue_fees.<asset>` | What the exchange charged |
 | `liability.compliance_hold.<asset>` | A deposit compliance has not cleared (§6.5): held until a decision, frozen for good once blocked |
 
 Three invariants are checked by `ledger.Verify` after every test run and by the nightly job:
 
 - **L4**: the trial balance is zero **in each currency**.
-- **L5**: the safeguarded reais cover every merchant wallet and reserve (the rule that already applied, now with the crypto and B3 flows moving the reserve with the wallet).
-- **L6**: in each asset other than reais, the custody accounts cover the merchants' holdings: the platform never owes more bitcoin than it holds.
+- **L5**: the safeguarded reais cover every merchant wallet and reserve, and the client money on its way: refunds and payouts by Pix, and the orders above.
+- **L6**: in each asset other than reais, the custody accounts cover the merchants' holdings, what is being sold and what compliance holds: the platform never owes more bitcoin than it has.
 
 A crypto payment of R$ 9.000,00 in USDT, as the sandbox posts it (one journal in reais after the sale):
 
 | Account | Debit | Credit |
 |---------|------:|-------:|
-| `asset.custody.simex.brl` (proceeds of the sale) | 9.036,18 | |
+| `asset.custody.simex.brl` (proceeds of the sale, less the exchange's fee) | 9.035,65 | |
 | `liability.merchant_wallet.m` | | 8.865,00 |
 | `revenue.conversion_fees` (1.5%) | | 135,00 |
-| `revenue.conversion_result` (the spread the sale earned) | | 36,18 |
+| `revenue.conversion_result` (the spread the sale earned) | | 35,65 |
 | `asset.safeguarding_reserve` / `asset.settlement_bank` | 8.865,00 | 8.865,00 |
+
+The customer sent 1678.398709 USDT. The exchange trades in steps of 0.1, so 1678.3 were sold and 0.098709 stayed with the platform (`revenue.conversion_result.usdt`).
+
+### 2.1 When a venue does not answer
+
+An exchange, the currency provider and the broker are other companies' systems. They can carry out an order, a withdrawal or a payment and the answer can still be lost. The platform then must not give the money back, because it may have been spent, and must not ask again, because it would be spent twice. So everything it asks of them goes the same way (`internal/payments/outcomes.go`): conversions, the sale of a crypto payment, withdrawals, payments abroad and orders at B3.
+
+1. **Set aside.** One transaction takes what the merchant gives and writes a row that says what is about to be asked, under an ID of the platform's own. Money for a purchase waits in `liability.orders_in_transit`, an asset being sold in `liability.asset_clearing.<asset>`, and what is sent away leaves the holding and custody at once.
+2. **Ask, once.** The venue has a minute to answer, or less when the request that waits for it has less.
+3. **Book the answer.** Done: the venue's amounts, fees and number are kept first and booked next, so that a stop in between loses nothing. Refused: the merchant has everything back, and the row says why.
+4. **No answer.** The row stays `processing`, which is what the merchant sees, and a job asks every minute what became of it. Only what the venue has still never seen two minutes after it was asked counts as not received. Everything else waits for a real answer.
+
+A trade the venue filled in part is booked in part: the merchant gets that part at the promised price, and the rest back (`partial`).
+
+A failed one says why in its `failure_reason` ([02 §11](02-api-reference.md#11-crypto-accounts-abroad-and-b3)).
+
+How each venue is asked again:
+
+| Venue | An order or a conversion | A transfer |
+|-------|--------------------------|------------|
+| Binance | By our ID (`origClientOrderId`), open or ended; its fees from `myTrades` | By our ID (`withdrawOrderId`) in the withdrawals of the week from the asking |
+| Kraken | By `cl_ord_id`, a UUID made from our ID, among the open and then the closed orders. An order carries a deadline of ten seconds, so one that was held up does not trade later | By the number Kraken gave. Without it, the one withdrawal of that amount to that address at that time which no other withdrawal of ours has; when two fit, a person decides |
+| Coinbase | Among the product's orders of those minutes, by `client_order_id` | It is only traded with, never sent from |
+| Wise | The same quote under the same `X-idempotence-uuid` is the same conversion | Among the transfers created in the ten minutes around it, by `customerTransactionId`. One still waiting for its money is funded; a second funding answers `409` and changes nothing |
+| The broker | `GET /orders/{client_id}` (§5.2) | |
+
+Some outcomes no program can find out: a venue that closed the account, two withdrawals that look alike, a transfer the provider calls `unknown`. An operator settles those from the venue's own records, with a reason and their name: `platform outcomes` lists what is open, and `platform outcome-decide` says how it ended ([runbook §4.19](../integration/operations-runbook.md#419-a-trade-or-transfer-without-an-outcome)). The gauge `goonerspay_outcomes_unknown` counts what has had no outcome for 30 minutes, or for a day when the venue has accepted the transfer and is carrying it out.
 
 ---
 
@@ -74,15 +104,17 @@ A crypto payment of R$ 9.000,00 in USDT, as the sandbox posts it (one journal in
 
 The platform is a client of exchanges; it does not run an order book. Each adapter signs requests as the venue documents and is tested against a fake server that checks the signature.
 
-| Venue | Authentication | Order idempotency | Reference |
-|-------|----------------|-------------------|-----------|
-| Binance | `X-MBX-APIKEY` header; HMAC-SHA256 over the query string and body, with `timestamp` and `recvWindow` | `newClientOrderId`; a duplicate (-2010) is looked up by `origClientOrderId` | [Binance: request security](https://developers.binance.com/docs/binance-spot-api-docs/rest-api/request-security) |
-| Kraken | `API-Key`; `API-Sign` = base64(HMAC-SHA512(base64-decoded secret, path ‖ SHA-256(nonce ‖ body))) | `cl_ord_id`; withdrawals by named key (`KRAKEN_WITHDRAW_KEYS`) | [Kraken: Spot REST authentication](https://docs.kraken.com/api/docs/guides/spot-rest-auth) |
-| Coinbase Advanced Trade | A fresh ES256 JWT per request: `kid` = key name, random `nonce`, `iss` "cdp", `uri` "METHOD host/path", 120 s | `client_order_id` | [Coinbase: JWT authentication](https://docs.cdp.coinbase.com/get-started/authentication/jwt-authentication) |
+| Venue | Authentication | Our number on an order | Reference |
+|-------|----------------|------------------------|-----------|
+| Binance | `X-MBX-APIKEY` header; HMAC-SHA256 over the query string and body, with `timestamp` and `recvWindow` | `newClientOrderId`, unique among open orders only: once the first is filled, the same number trades again. So an order without an answer is looked up, never repeated | [Binance: request security](https://developers.binance.com/docs/binance-spot-api-docs/rest-api/request-security) |
+| Kraken | `API-Key`; `API-Sign` = base64(HMAC-SHA512(base64-decoded secret, path ‖ SHA-256(nonce ‖ body))) | `cl_ord_id`, a UUID made from the platform's ID, also unique among open orders only; withdrawals by named key (`KRAKEN_WITHDRAW_KEYS`) | [Kraken: Spot REST authentication](https://docs.kraken.com/api/docs/guides/spot-rest-auth) |
+| Coinbase Advanced Trade | A fresh ES256 JWT per request: `kid` = key name, random `nonce`, `iss` "cdp", `uri` "METHOD host/path", 120 s | `client_order_id`: a repeated one returns the first order | [Coinbase: JWT authentication](https://docs.cdp.coinbase.com/get-started/authentication/jwt-authentication) |
 
-`EXCHANGES=binance,kraken,coinbase` turns them on. The router asks each venue for its book and buys at the lowest ask and sells at the highest bid; `GET /v1/crypto/markets` shows both and where. Market orders are sized by quote amount for buys (so R$ 350,00 buys what R$ 350,00 buys) and by base amount for sales.
+`EXCHANGES=binance,kraken,coinbase` turns them on. The router asks each venue for its book and buys at the lowest ask and sells at the highest bid; `GET /v1/crypto/markets` shows both and where. A merchant's quote goes to the venue with the best price among those where the platform has what the trade needs.
 
-Before executing, the platform re-reads the book; if the price moved more than **1%** against the quote (the slippage guard), the conversion fails and nothing is charged.
+Market orders are sized in the asset, in the steps the venue trades it in (its lot). A sale is rounded down to a step. A purchase orders 0.15% more, since Binance takes its fee out of the coins, and is rounded up. What that leaves over is the platform's. An amount below the venue's smallest order is refused before anything moves.
+
+Before executing, the platform re-reads the book. If the price moved more than **1%** against the quote (the slippage guard), the quote ends (`410`) and nothing is charged.
 
 ### 3.2 A payment in crypto
 
@@ -96,23 +128,31 @@ sequenceDiagram
   P->>X: deposit address for USDT on tron
   P-->>A: next_action crypto_transfer: send exactly 1678.398739 USDT to T9eB…
   C->>X: transfer on Tron
-  loop every poll
-    P->>X: deposits since the charge
+  loop every minute
+    P->>X: the latest deposits, confirmed or not
   end
   P->>P: match by address, network and exact amount
-  P->>X: sell USDT for BRL (best bid)
+  P-->>A: payment_intent.processing (confirming) until the network confirms it
+  P->>P: screen who sent it (§6.5)
+  loop until it is sold
+    P->>X: sell USDT for BRL (market)
+  end
   P->>P: credit the merchant R$ (amount − 1.5%), receipt
 ```
 
 - **Price.** The charge converts the amount in reais at the best bid less a 0.5% spread (`CRYPTO_SPREAD_BPS`), so the sale on arrival covers it.
-- **Matching.** Several charges can share a deposit address, so each pending charge asks for a different amount: the platform adds a tail in the last decimals until no other pending charge to that address asks for the same. A deposit matches when address, network and amount are exactly a pending charge's, once the venue reports it confirmed. A transfer on another network or of another amount is not matched; it is recorded for operations to return or apply by hand.
-- **Expiry.** 15 minutes. An expired charge is canceled; a late transfer is not credited automatically.
-- **Settlement.** The asset is sold at once (`revenue.conversion_result` keeps the difference between the promised and the obtained price), and the merchant is credited in reais less the fee (`CRYPTO_FEE_BPS`, 150 by default). The receipt is a Nostr receipt like any other ([03](03-nostr-layer.md)).
+- **Matching.** Several charges can share a deposit address, so each pending charge asks for a different amount: the platform adds a tail in the last decimals until no other pending charge to that address asks for the same. A deposit matches when address, network and amount are exactly a charge's. An amount asked for within the last day is not asked for again, so a late or a second payment does not pay for someone else's sale.
+- **Paid in time.** A quote lasts 15 minutes, and what counts is when the payment is sent. A deposit the venue shows before the end keeps its price even when the network confirms it later, as a Bitcoin payment often does. The payment is then `processing`, can no longer be canceled, and settles once the deposit is confirmed. A transaction the wallet replaces with one that pays a higher fee is recognised.
+- **The end of a quote.** A quote nobody paid is canceled, but only once its venue's deposits were read after its end (or after 24 hours in which they could not be): an exchange that is down does not cancel a payment made in time. A payment the network has not confirmed after 72 hours is given up.
+- **Late, wrong or second transfers.** Coins no open charge matches are recorded and raised to operations (`unapplied_crypto_deposit`). An operator returns them at the exchange or, when customer and merchant agree, gives them to the merchant as coins (`platform deposit-decide`).
+- **Settlement.** The asset is sold at once, and the merchant is credited the payment's amount in reais less the fee (`CRYPTO_FEE_BPS`, 150 by default), whatever the market did meanwhile: `revenue.conversion_result` takes the difference. A sale the venue refuses is made again, after one minute, then two, up to every half hour; one without an answer is asked about first (§2.1). Coins too few for the venue to trade stay with the platform, and the merchant is paid all the same. The receipt is a Nostr receipt like any other ([03](03-nostr-layer.md)).
 - **Refunds.** A crypto payment is not refunded through `POST /v1/refunds` (`409`): the sender's address may belong to an exchange, and the asset's price has moved. The merchant returns crypto to an address the customer gives: buy it (`POST /v1/conversions`) and send it (`POST /v1/crypto/withdrawals`). The apps say so when "Cancelar venda" is tapped on a crypto sale.
 
 ### 3.3 Holdings, conversions and withdrawals
 
-A merchant may also keep crypto: buy with reais from the wallet, sell into it, and send it out. Every conversion is quoted first (30 seconds, the fee shown apart) and executed only on request; execution is idempotent. A withdrawal checks the address against the network (Bitcoin bech32 or base58, Ethereum and Polygon hex, Tron base58 `T…`, Solana base58), screens it against sanctions lists (§6.1), takes the network fee from the holding, and is final once the exchange accepts it. It also records its value in reais at the best price to sell at that moment, and whether it goes to a wallet no provider keeps or to an account at another provider (`destination_type`), which the DeCripto reports apart.
+A merchant may also keep crypto: buy with reais from the wallet, sell into it, and send it out. Every conversion is quoted first (30 seconds, the fee shown apart) and executed only on request. It trades once, however often it is executed.
+
+A withdrawal checks the address against the network (Bitcoin bech32 or base58, Ethereum and Polygon hex, Tron base58 `T…`, Solana base58), screens it against sanctions lists (§6.1) and takes the amount and the network fee from the holding. It is `processing` until the exchange says that the coins left, then `sent`, which is final; one the exchange refuses is given back with its fee. The exchange's own fee for the network may be at most twice what the merchant pays for it: above that nothing leaves (`network_fee`). It also records its value in reais at the best price to sell at that moment, and whether it goes to a wallet no provider keeps or to an account at another provider (`destination_type`), which the DeCripto reports apart.
 
 ---
 
@@ -120,7 +160,7 @@ A merchant may also keep crypto: buy with reais from the wallet, sell into it, a
 
 ### 4.1 Model
 
-Each merchant has a USD, EUR and GBP balance (accounts `liability.merchant_holding.<m>.usd` and so on) held at the platform's account with an electronic money institution abroad, today the Wise Platform API. Payers abroad pay into the platform's account in that currency with the merchant's **reference**, `GP` and ten hexadecimal characters derived from the merchant's ID (`merchant_fx_reference()` in migration 0014). The platform reads the account's movements, credits the merchant whose reference is on the payment, and leaves anything else for manual review.
+Each merchant has a USD, EUR and GBP balance (accounts `liability.merchant_holding.<m>.usd` and so on) held at the platform's account with an electronic money institution abroad, today the Wise Platform API. Payers abroad pay into the platform's account in that currency with the merchant's **reference**, `GP` and ten hexadecimal characters derived from the merchant's ID (`merchant_fx_reference()` in migration 0014). The platform reads the account's movements of the last 14 days, credits the merchant whose reference is on the payment, and raises anything else to operations (`unapplied_fx_credit`): an operator returns it at the provider, or credits the merchant it was meant for (`platform credit-decide`). The platform's own conversions on the statement are left out.
 
 | Call | Wise Platform API |
 |------|-------------------|
@@ -130,11 +170,13 @@ Each merchant has a USD, EUR and GBP balance (accounts `liability.merchant_holdi
 | Bank details to receive | The account details of each balance (IBAN and BIC, ABA routing and account, sort code) |
 | Paying abroad | Recipient (`POST /v1/accounts`), quote, `POST /v1/transfers` with the quote, then funding from the balance |
 
-The [Wise Platform API reference](https://docs.wise.com/api-reference/preview) and its [send-money guide](https://docs.wise.com/guides/product/send-money/use-cases/enterprise/send-money) describe the same four steps; every write carries an idempotency UUID derived from the platform's own operation ID, so a retry never pays twice.
+The [Wise Platform API reference](https://docs.wise.com/api-reference/preview) and its [send-money guide](https://docs.wise.com/guides/product/send-money/use-cases/enterprise/send-money) describe the same four steps. Every write that moves money carries a UUID made from the platform's own operation ID. A transfer created again under the same `customerTransactionId` is the first one, and funding it a second time is refused; a payment without an answer is looked up first all the same (§2.1).
 
 ### 4.2 Converting and paying
 
-Buying foreign currency with reais, or selling it into reais, is a conversion like §3.3 with IOF withheld and shown on the quote. A payment abroad debits the balance plus a fee in the same currency (USD 5.00, EUR 4.00, GBP 4.00), checks the beneficiary (IBAN by mod-97, ABA routing number by its checksum, UK sort code), and is reversed in full if the transfer fails.
+Buying foreign currency with reais, or selling it into reais, is a conversion like §3.3 with IOF withheld and shown on the quote. A payment abroad debits the balance plus a fee in the same currency (USD 5.00, EUR 4.00, GBP 4.00), checks the beneficiary (IBAN by mod-97, ABA routing number by its checksum, UK sort code), and is given back with its fee when the provider refuses it. It is `processing` until the provider says that the money left, then `sent`.
+
+The bank abroad can still send it back days later, for a closed account for example. The platform looks at each payment every six hours for 14 days, and gives a returned one back with its fee (`returned`). The provider's own charge is booked once it is known.
 
 ### 4.3 IOF
 
@@ -167,7 +209,9 @@ B3 is studying a move to D+1; the settlement rule is one function (`brokerage.Se
 
 ### 5.2 Brokers and prices
 
-goonersPAY is not a B3 participant. Orders go to a broker through a small contract (`BROKER_URL`): `GET /quotes/{ticker}` and `POST /orders`, idempotent by the platform's order ID, answered with the fills. Prices for display may come from [brapi.dev](https://brapi.dev/docs) (`BRAPI_TOKEN`); the price that counts is the broker's fill. Custody of the shares is at B3's depository in the merchant's name, through the broker; the platform's ledger mirrors positions and cash, not the custody itself.
+goonersPAY is not a B3 participant. Orders go to a broker through a small contract (`BROKER_URL`): `GET /quotes/{ticker}`; `POST /orders`, answered with the fills, where the same `client_id` trades once; and `GET /orders/{client_id}`, which says what became of an order: `404` when the broker never received it, `409` while it is open, `422` when it was refused. Prices for display may come from [brapi.dev](https://brapi.dev/docs) (`BRAPI_TOKEN`); the price that counts is the broker's fill. Custody of the shares is at B3's depository in the merchant's name, through the broker; the platform's ledger mirrors positions and cash, not the custody itself.
+
+A purchase sets aside the last price, the fees and 2% more until the broker answers, and the difference goes back with the fill. A sale sets the shares aside, so that they cannot be sold twice. When an order has two parts, a standard lot and the rest on the fractional market, and the first is refused, the second is not placed.
 
 ---
 
@@ -196,12 +240,13 @@ The platform writes the file itself (`internal/decripto`), in the national-provi
 | Operation | Records |
 |-----------|---------|
 | A crypto payment to a merchant | 0350 (code III, transfer in for the sale of goods or services, `TipoTransferenciaEntrada` 6) and 0110 (code I, the merchant sells the coins to the platform for the amount in reais, with the fee) |
+| A deposit given to a merchant by an operator (§3.2) | 0350, valued in reais when it arrived |
 | A conversion | 0110: buying, the merchant is the buyer and the platform the seller; selling, the reverse |
 | A withdrawal to an account at another provider | 0450 (code IV, `TipoTransferenciaSaida` 1), valued in reais when sent |
 | A withdrawal to a wallet no provider keeps | 0650 (code VI) |
 | December's file (delivered in January) | Also 1000/1010, each client's balance in reais and in each crypto-asset on 31 December, from the ledger's postings; and 2000/2999, the platform's CARF identification (constituted in Brazil, `CARF902`), with no reportable persons: its clients are Brazilian businesses |
 
-Record 0000 names the platform (`PLATFORM_DOCUMENT`, `REPORTING_NAME`, `REPORTING_URL`) and 9999 closes the file with the count and total of each record type. The file is written on the first days of each month for the previous one and kept with its SHA-256 (`decripto_reports`); `platform decripto -month YYYY-MM` writes it out for review, and once operations has transmitted it through the Coleta Nacional with the company's e-CNPJ certificate, `platform decripto-filed` records the receipt. A filed month is never rewritten: a correction is a rectifying file. Warnings (a withdrawal without a price in reais, a December balance of zero reais beside crypto, which the layout does not accept) are listed for operations to resolve before filing.
+Record 0000 names the platform (`PLATFORM_DOCUMENT`, `REPORTING_NAME`, `REPORTING_URL`) and 9999 closes the file with the count and total of each record type. The file is written on the first days of each month for the previous one and kept with its SHA-256 (`decripto_reports`); `platform decripto -month YYYY-MM` writes it out for review, and once operations has transmitted it through the Coleta Nacional with the company's e-CNPJ certificate, `platform decripto-filed` records the receipt. A filed month is never rewritten: a correction is a rectifying file. Warnings (a conversion or withdrawal that has no outcome yet (§2.1), a withdrawal without a price in reais, a December balance of zero reais beside crypto, which the layout does not accept) are listed for operations to resolve before filing.
 
 ### 6.4 B3 and the investor's profile
 
@@ -226,7 +271,7 @@ Each sender's screening is recorded in `address_screenings` with the purpose `de
 - **A hit**: the coins are booked to `liability.compliance_hold.<asset>` (custody against the hold), the charge waits (`held`; the intent shows `processing`, and the terminal says the payment is being checked, never why), and a compliance case opens (§6.7). A deposit no charge matches is held the same way, under the platform tenant. Funds from a person a sanctions list names are frozen, not returned: Law 13.810/2019 has the obliged entities of Law 9.613/1998 comply with UN Security Council sanctions without delay and without prior notice to the sanctioned, and report the assets to the Ministry of Justice and Public Security ([Lei 13.810/2019](https://www.planalto.gov.br/ccivil_03/_ato2019-2022/2019/lei/l13810.htm), [Resolução BCB 44/2020](https://www.ancord.org.br/wp-content/uploads/2020/11/Resolucao-BCB-n-44-de-24_11_2020.pdf)).
 - **Cannot be screened** (no lookup for the network, the node down, a list stale): the deposit is held exactly as for a hit, with the reason `screening_failed`. The job re-screens such deposits every ten minutes; one that comes back clear is released by the system and settles, one that hits becomes a sanctions case. An error is never a pass.
 
-The custody reconciliation counts held and blocked deposits as booked (they are in custody through the hold), not as unapplied; a deposit whose screening never finished (a crash between recording and deciding) is reported as unapplied with that reason. In the sandbox the in-memory exchange knows who sent each simulated deposit; `POST /v1/sandbox/crypto/payments/{id}` with `{"from": "TSanctionedTestAddressForSandbox12"}` shows a held payment.
+The custody reconciliation counts held and blocked deposits as booked (they are in custody through the hold), not as unapplied; a deposit whose screening was interrupted, by a restart for example, is taken up again within minutes, and until it is finished it is reported as unapplied with that reason (`goonerspay_deposits_unscreened` counts those older than 15 minutes). In the sandbox the in-memory exchange knows who sent each simulated deposit; `POST /v1/sandbox/crypto/payments/{id}` with `{"from": "TSanctionedTestAddressForSandbox12"}` shows a held payment.
 
 ### 6.6 The travel rule
 
@@ -298,14 +343,27 @@ Every basis-point setting accepts 0 to 2000. Production refuses the sandbox venu
 
 ## 8. Operations and what is left
 
-The periodic jobs run every minute under a lease, so one replica runs them: crypto deposits are polled and matched (a deposit that matches nothing is recorded in `crypto_deposits` for operations); expired crypto charges are canceled; credits into the accounts abroad are polled and applied by reference (a credit without a known reference is kept in `fx_credits` without a merchant, for operations); B3 trades are settled after D+2; deposits held because their senders could not be screened are screened again every ten minutes (§6.5); last month's DeCripto is written on the first days of the month. Operations procedures are in the [operations runbook](../integration/operations-runbook.md).
+The periodic jobs run every minute under a lease, so one replica runs them:
 
-**Custody reconciliation, every night after 02:00 Brasília.** For each venue the platform reads the account's balances (Binance `GET /api/v3/account`, Kraken `Balance`, Coinbase `GET /api/v3/brokerage/accounts`, every page; available plus held) and compares each asset with the sum of `asset.custody.<venue>.<asset>` across every tenant, plus the deposits the venue credited that the ledger has not applied. Before comparing, it records the venue's last week of deposits for every asset, so a transfer that arrived when no charge was waiting is found too. Each difference is a `custody_mismatch` exception (expected, actual, and the gap) and each unapplied deposit an `unapplied_crypto_deposit`, in the reconciliation queue under the platform tenant (`00000000-0000-0000-0000-000000000000`); `platform recon-custody` runs it on demand. A venue that cannot be read is an exception too (`custody_unreadable`), never a pass. In the sandbox the in-memory venue keeps balances as a real account would, so the end-to-end test proves the books and the venue agree after payments, conversions and withdrawals, and catches a coin that leaves without a journal.
+- the exchanges' deposits are read and matched, for charges that are open or ended in the last seven days (§3.2), and paid charges are sold;
+- crypto charges nobody paid are canceled;
+- conversions, withdrawals, payments abroad and B3 orders without an outcome are asked about (§2.1);
+- credits into the accounts abroad are read and applied by reference (§4.1);
+- deposits that could not be screened are screened again every ten minutes (§6.5);
+- payments abroad of the last 14 days are looked at every six hours, in case they came back (§4.2);
+- B3 trades are settled after D+2;
+- last month's DeCripto is written on the first days of the month.
+
+Operations procedures are in the [operations runbook](../integration/operations-runbook.md).
+
+**Custody reconciliation, every night after 02:00 Brasília.** For each exchange and for the currency provider the platform reads the account's balances (Binance `GET /api/v3/account`, Kraken `Balance`, Coinbase `GET /api/v3/brokerage/accounts`, every page, Wise's balances; available plus held) and compares each asset with the sum of `asset.custody.<venue>.<asset>` across every tenant, plus the deposits and credits that arrived and the ledger has not applied. Before comparing, it records the venue's last week of deposits for every asset, so a transfer that arrived when no charge was waiting is found too. Each difference is a `custody_mismatch` exception (expected, actual, the gap, and how many trades and transfers there have no outcome yet, which may explain it). Each unapplied deposit is an `unapplied_crypto_deposit` and each unapplied credit an `unapplied_fx_credit`, in the reconciliation queue under the platform tenant (`00000000-0000-0000-0000-000000000000`); `platform recon-custody` runs it on demand. A venue that cannot be read is an exception too (`custody_unreadable`), never a pass. In the sandbox the in-memory venue keeps balances as a real account would, so the end-to-end test proves the books and the venue agree after payments, conversions and withdrawals, and catches a coin that leaves without a journal.
 
 Before production, in order:
 
 1. The authorizations of §6 (or the partners that hold them), and contracts with the exchanges, the FX institution, the broker and a screening provider (or the lists' sources).
 2. The câmbio reporting the FX institution requires; the first DeCripto filings reviewed with the accountants before transmission.
-3. A contract with a travel-rule network (TRP, TRISA or a vendor) and its adapter to the contract of §6.6; nodes or an analytics provider for the senders of deposits on every network; the Central Bank's detailed requirements for the travel rule as they are published, and the reports of difficulties with counterparties the resolution asks for; a name-screening provider for fuzzy matches and aliases (the platform matches the SDN list's names exactly, as words); confirming the retention period against Circular BCB 3.978/2020.
+3. A contract with a travel-rule network (TRP, TRISA or a vendor) and its adapter to the contract of §6.6; nodes or an analytics provider for the senders of deposits on every network; the Central Bank's detailed requirements for the travel rule as they are published, and the reports of difficulties with counterparties the resolution asks for; a name-screening provider if §6.6's matching is not enough; confirming the retention period against Circular BCB 3.978/2020.
 4. Read-only keys at each venue for the custody reconciliation, separate from the trading keys.
 5. Classification by counsel of each flow under Resolution BCB 521 (domestic payment, câmbio, or international transfer).
+6. **Wise's access for a Brazilian account.** A personal API token cannot do what §4 needs: Wise says that funding transfers and reading balance statements through one is supported only for accounts based in the United States, Canada, Australia, New Zealand, Singapore and Malaysia ([personal API tokens](https://docs.wise.com/guides/developer/auth-and-security/personal-api-token)), and those two calls need strong customer authentication for a profile registered anywhere else ([SCA](https://docs.wise.com/guides/developer/auth-and-security/sca-and-2fa)). The contract with Wise has to say which credentials the platform gets, and how it reads statements and funds transfers without a person approving each one. The adapter does not answer Wise's authentication challenge.
+7. **Small real transactions before the first merchant.** The adapters follow the venues' documents and were never run against the venues. Some points the documents leave open: that Binance takes the network fee out of the amount asked for (the platform adds it); that a balance at Wise is its `amount` plus its `reservedAmount`; that the statement's number for a returned payment ends in the transfer's ID. Wise now documents its API by version (`2026Q4`), while the adapter calls the `/v1` to `/v4` paths. One purchase, one sale, one withdrawal and one payment abroad of small amounts, followed by `platform recon-custody`, settle them.

@@ -328,6 +328,8 @@ public final class GoonersPayAPI: Sendable {
 
         public func executeConversion(_ id: String) async throws -> Conversion { try await once("/v1/conversions/\(id)/execute") }
 
+        public func conversion(_ id: String) async throws -> Conversion { try await call("GET", "/v1/conversions/\(id)") }
+
         public func authorize(_ req: TerminalAuthorization) async throws -> TerminalResult {
             let (api, signer, path, body) = (api, signer, "/v1/terminal/authorizations", try encode(req))
             @Sendable func sell(_ headers: [String: String], via link: TerminalLink?) async throws -> TerminalResult {

@@ -87,6 +87,9 @@ public enum CheckoutState: Sendable, Equatable {
     /// The outcome of "Cancelar venda"; when it failed, sale is the sale to try again.
     case cancelled(Money, done: Bool, message: String, sale: Sale?)
     case declined(Money, message: String)
+    /// The customer has sent the crypto payment: the network confirms it, then the coins are sold
+    /// (step, docs/02 §11.1). The screen follows it, and the cashier may go on: the keypad does then.
+    case arriving(Money, step: String, offline: Bool = false)
     /// A crypto payment arrived and the platform is checking who sent it (docs/09 §6.5): the
     /// sale is neither done nor lost. The cashier goes on; it shows in Vendas once cleared.
     case reviewing(Money, message: String)
@@ -95,7 +98,7 @@ public enum CheckoutState: Sendable, Equatable {
         switch self {
         case let .entering(m, _), let .choosingMethod(m, _, _), let .preparing(m), let .waitingForCard(m, _, _), let .authorizing(m),
              let .checking(m, _), let .pixQR(m, _, _, _), let .cryptoQR(m, _, _), let .undoing(m), let .cancelled(m, _, _, _),
-             let .declined(m, _), let .reviewing(m, _): m
+             let .declined(m, _), let .arriving(m, _, _), let .reviewing(m, _): m
         case let .approved(s): s.amount
         }
     }
@@ -103,7 +106,7 @@ public enum CheckoutState: Sendable, Equatable {
     /// No sale is under way or just made: another screen may take this one's place.
     public var idle: Bool {
         switch self {
-        case .entering, .choosingMethod, .declined, .reviewing: true
+        case .entering, .choosingMethod, .declined, .arriving, .reviewing: true
         default: false
         }
     }
@@ -235,11 +238,11 @@ public final class CheckoutController {
     }
 
     /// The screen goes on to something else. A QR code is given up, so that a payment that comes
-    /// later goes back to the customer; a card that was sent may be charged, and is followed.
+    /// later goes back to the customer; a card or crypto that was sent may be paid, and is followed.
     private func leave() {
         guard let sale = onScreen else { return }
         onScreen = nil
-        if sale.isCard { openSales.release(sale.intentID) } else { openSales.giveUp(sale.intentID) }
+        if sale.isCard || openSales.step(sale.intentID) != nil { openSales.release(sale.intentID) } else { openSales.giveUp(sale.intentID) }
     }
 
     /// How a sale ended that the screen was not following.
@@ -311,7 +314,7 @@ public final class CheckoutController {
         leave()
         switch state {
         // After .checking too: that sale may have been charged, so the next one starts afresh.
-        case .checking, .approved, .undoing, .cancelled, .reviewing: state = entering()
+        case .checking, .approved, .undoing, .cancelled, .arriving, .reviewing: state = entering()
         default: state = entering(state.amount)
         }
     }
@@ -534,11 +537,17 @@ public final class CheckoutController {
     }
 
     /// Keeps a QR code on screen until it is paid or runs out. A lost connection ends nothing:
-    /// the customer pays with their own phone.
+    /// the customer pays with their own phone. Crypto the customer has sent takes the code away,
+    /// so that nobody pays it twice.
     private func awaitPayment(_ sale: OpenSale, _ qr: CheckoutState) async throws {
         state = qr
         try await Task.sleep(for: pixPoll)
         let pi = try await openSales.follow(sale) { heard in
+            if let step = openSales.step(sale.intentID) {
+                let now = CheckoutState.arriving(sale.amount, step: step, offline: !heard)
+                if state != now { state = now }
+                return
+            }
             switch state {
             case let .pixQR(m, id, code, offline) where offline == heard: state = .pixQR(m, intentID: id, brCode: code, offline: !heard)
             case let .cryptoQR(m, c, offline) where offline == heard: state = .cryptoQR(m, c, offline: !heard)
@@ -546,7 +555,9 @@ public final class CheckoutController {
             }
         }
         try Task.checkCancellation()
-        let end = Self.qrEnd(sale, pi)
+        var seen = sale
+        seen.step = openSales.step(sale.intentID)
+        let end = Self.qrEnd(seen, pi)
         close(sale, Self.qrResult(end))
         show(end)
     }
@@ -621,6 +632,8 @@ public final class CheckoutController {
         case "processing": .reviewing(sale.amount, message: cryptoReview)
         case "canceled", "failed":
             .declined(sale.amount, message: sale.method == .pix ? "O Pix expirou sem pagamento. Nenhum valor entrou. Gere um novo QR Code."
+                      : pi.latestAttempt?.status == "blocked" ? Wording.blocked
+                      : sale.step != nil ? Wording.unconfirmed
                       : "A cobrança em cripto expirou sem pagamento. Nenhum valor entrou. Gere outra.")
         default:
             .approved(Sale(amount: sale.amount, method: sale.label.isEmpty ? sale.method.label : sale.label, claimURL: pi.receipt?.claimUrl,

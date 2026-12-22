@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -59,10 +61,13 @@ func (b *Brapi) Quote(ctx context.Context, ticker string) (Quote, error) {
 
 // Client speaks the broker contract an adapter to a CVM-authorized broker implements:
 //
-//	GET  {base}/quotes/{ticker}  → Quote
-//	POST {base}/orders           ← Order, → Execution (idempotent by client_id)
+//	GET  {base}/quotes/{ticker}     → Quote
+//	POST {base}/orders              ← Order, → Execution (the same client_id trades once)
+//	GET  {base}/orders/{client_id}  → Execution
 //
-// with a bearer token. Quotes come from Quotes when set (brapi), else from the broker.
+// with a bearer token. A 4xx says that nothing was traded and nothing will be, except 404 on the
+// lookup: an order that was never received. An order still open answers 409. Quotes come from
+// Quotes when set (brapi), else from the broker.
 type Client struct {
 	BaseURL, Token, BrokerName string
 	Quotes                     *Brapi
@@ -91,15 +96,64 @@ func (c *Client) Place(ctx context.Context, o Order) (Execution, error) {
 	b, _ := json.Marshal(o)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.BaseURL, "/")+"/orders", bytes.NewReader(b))
 	if err != nil {
-		return Execution{}, err
+		return Execution{}, refused("%w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	for k, v := range c.auth() {
 		req.Header.Set(k, v)
 	}
 	var e Execution
-	err = send(c.HTTP, req, &e)
-	return e, err
+	if err := send(c.HTTP, req, &e); err != nil {
+		return Execution{}, verdict(err)
+	}
+	return e, e.answers(o)
+}
+
+// Find implements Broker.
+func (c *Client) Find(ctx context.Context, o Order) (Execution, error) {
+	var e Execution
+	err := getJSON(ctx, c.HTTP, strings.TrimRight(c.BaseURL, "/")+"/orders/"+url.PathEscape(o.ClientID), c.auth(), &e)
+	var se *statusError
+	switch {
+	case errors.As(err, &se) && se.Status == http.StatusNotFound:
+		return Execution{}, ErrNotFound
+	case errors.As(err, &se) && se.Status == http.StatusUnprocessableEntity:
+		return Execution{}, refused("%w", err) // it was refused when it was placed
+	case err != nil:
+		return Execution{}, err
+	}
+	return e, e.answers(o)
+}
+
+// answers checks that an execution is the one asked for: money is booked on its word.
+func (e Execution) answers(o Order) error {
+	if e.OrderID == "" || e.Ticker != o.Ticker || e.Quantity <= 0 || e.Quantity > o.Quantity || e.GrossCents <= 0 || e.FeesCents < 0 {
+		return fmt.Errorf("brokerage: the answer to order %s does not match it: %+v", o.ClientID, e)
+	}
+	return nil
+}
+
+// statusError is an answer other than 2xx.
+type statusError struct {
+	Status       int
+	Call, Detail string
+}
+
+func (e *statusError) Error() string {
+	return strings.TrimSpace(fmt.Sprintf("%s: HTTP %d %s", e.Call, e.Status, e.Detail))
+}
+
+// verdict tells the error of a request that did nothing from one that leaves its outcome open.
+func verdict(err error) error {
+	var se *statusError
+	var op *net.OpError
+	switch {
+	case errors.As(err, &op) && (op.Op == "dial" || op.Op == "proxyconnect"):
+		return refused("%w", err)
+	case errors.As(err, &se) && se.Status/100 == 4 && se.Status != http.StatusRequestTimeout && se.Status != http.StatusConflict:
+		return refused("%w", err)
+	}
+	return err
 }
 
 func (c *Client) auth() map[string]string {
@@ -131,7 +185,7 @@ func send(hc *http.Client, req *http.Request, out any) error {
 		return err
 	}
 	if resp.StatusCode >= 300 {
-		return fmt.Errorf("%s %s: HTTP %d %s", req.Method, req.URL.Path, resp.StatusCode, strings.TrimSpace(string(raw)))
+		return &statusError{Status: resp.StatusCode, Call: req.Method + " " + req.URL.Path, Detail: strings.TrimSpace(string(raw))}
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.UseNumber()

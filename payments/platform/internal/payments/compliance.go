@@ -18,6 +18,7 @@ import (
 	"github.com/monolito123/Gooners/payments/platform/internal/metrics"
 	"github.com/monolito123/Gooners/payments/platform/internal/screening"
 	"github.com/monolito123/Gooners/payments/platform/internal/travelrule"
+	"github.com/monolito123/Gooners/payments/platform/internal/webhooks"
 )
 
 // SenderLookup finds the addresses that funded a deposit (chain.Router).
@@ -301,42 +302,12 @@ func (s *Service) screenDeposit(ctx context.Context, tenantID, merchantID, venue
 	return v, nil
 }
 
-// holdDeposit keeps a deposit whose screening did not clear it out of the merchant's reach:
-// the coins are booked to a compliance hold (custody against liability.compliance_hold), the
-// charge waits (or stays late), and a case asks compliance to release or block it. Under Lei
-// 13.810/2019 the assets of a person a sanctions list names are frozen, not returned: a hit
-// is never sent back to the sender.
-func (s *Service) holdDeposit(ctx context.Context, venue string, d exchange.Deposit, tenantID, merchantID, piID, chargeStatus string, v depositVerdict) error {
-	custody, hold := ledger.Custody(venue, d.Asset), ledger.ComplianceHold(d.Asset)
-	if err := s.ensure(ctx, tenantID, custodyAcct(venue, d.Asset),
-		ledger.Account{ID: hold, Code: "liability.compliance_hold", Currency: d.Asset, NormalSide: ledger.Credit}); err != nil {
-		return err
-	}
-	subject := "deposit:" + venue + "/" + d.ID
-	if err := s.post(ctx, tenantID, "deposit_hold:"+venue+"/"+d.ID, "compliance_hold", subject, []ledger.Posting{
-		{Account: custody, Direction: ledger.Debit, Amount: d.Units}, {Account: hold, Direction: ledger.Credit, Amount: d.Units}}); err != nil {
-		return err
-	}
-	if _, err := s.pool.Exec(ctx, `UPDATE crypto_deposits SET screening = 'held' WHERE exchange = $1 AND deposit_id = $2`, venue, d.ID); err != nil {
-		return err
-	}
-	if piID != "" {
-		if chargeStatus == "pending" {
-			// The customer paid in time: the sale waits for compliance. The terminal shows the
-			// payment as processing; neither it nor the merchant is told why (no tipping off,
-			// Lei 9.613/1998 art. 11).
-			if _, err := s.pool.Exec(ctx, `UPDATE crypto_charges SET status = 'held', deposit_id = $2, txid = $3 WHERE payment_intent_id = $1`, piID, d.ID, d.TxID); err != nil {
-				return err
-			}
-			if _, err := s.pool.Exec(ctx, `UPDATE payment_intents SET status = $3, updated_at = now() WHERE tenant_id = $1 AND id = $2`, tenantID, piID, StatusProcessing); err != nil {
-				return err
-			}
-			s.notify(ctx, tenantID, "payment_intent.processing", map[string]any{"id": piID, "reason": "under_review"})
-		} else if _, err := s.pool.Exec(ctx, `UPDATE crypto_charges SET status = 'late', deposit_id = $2, txid = $3 WHERE payment_intent_id = $1`, piID, d.ID, d.TxID); err != nil {
-			return err
-		}
-	}
-	detail := map[string]any{"venue": venue, "deposit_id": d.ID, "network": d.Network, "address": d.Address, "txid": d.TxID, "senders": v.senders}
+// holdDeposit keeps a deposit whose screening did not clear it out of the merchant's reach. Under
+// Lei 13.810/2019 the assets of a person a sanctions list names are frozen, not returned: a hit is
+// never sent back to the sender. The case comes first, with a mark on the deposit: from then on it
+// is held whatever happens, and only compliance can let it go.
+func (s *Service) holdDeposit(ctx context.Context, venue string, r *recorded, v depositVerdict) error {
+	detail := map[string]any{"venue": venue, "deposit_id": r.ID, "network": r.Network, "address": r.Address, "txid": r.TxID, "senders": v.senders}
 	if len(v.matches) > 0 {
 		detail["matches"] = v.matches
 	}
@@ -346,27 +317,81 @@ func (s *Service) holdDeposit(ctx context.Context, venue string, d exchange.Depo
 	if len(v.errs) > 0 {
 		detail["errors"] = v.errs
 	}
-	c, err := s.openCase(ctx, tenantID, merchantID, CaseDepositScreening, v.reason, subject, piID, true, d.Asset, d.Units, detail)
-	if err != nil {
+	subject := "deposit:" + venue + "/" + r.ID
+	var c string
+	if err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE crypto_deposits SET screening = 'pending', updated_at = now() WHERE exchange = $1 AND deposit_id = $2 AND decided_at IS NULL`, venue, r.ID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return errDecided
+		}
+		c, err = openCase(ctx, tx, r.tenant, r.merchant, CaseDepositScreening, v.reason, subject, r.intent, true, r.Asset, r.Units, detail)
+		return err
+	}); err != nil {
 		return err
 	}
 	if v.reason == ReasonSanctionsHit || v.reason == ReasonNameMatch {
-		s.log.Warn("deposit from a sanctioned party held", "reason", v.reason, "case", c, "venue", venue, "deposit", d.ID, "matches", v.matches)
+		s.log.Warn("deposit from a sanctioned party held", "reason", v.reason, "case", c, "venue", venue, "deposit", r.ID, "matches", v.matches)
 	} else {
-		s.log.Error("deposit held: its senders could not be screened", "case", c, "venue", venue, "deposit", d.ID, "errors", v.errs)
+		s.log.Error("deposit held: its senders could not be screened", "case", c, "venue", venue, "deposit", r.ID, "errors", v.errs)
 	}
-	return nil
+	return s.bookHold(ctx, venue, r)
+}
+
+// bookHold books the coins of a deposit being held to a compliance hold (custody against
+// liability.compliance_hold). The payment they were for waits too. The terminal shows it as
+// processing: neither it nor the merchant is told why (no tipping off, Lei 9.613/1998 art. 11).
+func (s *Service) bookHold(ctx context.Context, venue string, r *recorded) error {
+	custody, hold := ledger.Custody(venue, r.Asset), ledger.ComplianceHold(r.Asset)
+	if err := s.ensure(ctx, r.tenant, custodyAcct(venue, r.Asset),
+		ledger.Account{ID: hold, Code: "liability.compliance_hold", Currency: r.Asset, NormalSide: ledger.Credit}); err != nil {
+		return err
+	}
+	subject := "deposit:" + venue + "/" + r.ID
+	return s.postThen(ctx, r.tenant, "deposit_hold:"+venue+"/"+r.ID, "compliance_hold", subject, []ledger.Posting{
+		{Account: custody, Direction: ledger.Debit, Amount: r.Units}, {Account: hold, Direction: ledger.Credit, Amount: r.Units}}, func(ctx context.Context, tx pgx.Tx) error {
+		if err := markDeposit(ctx, tx, venue, r.ID, "held"); err != nil {
+			return err
+		}
+		var known bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM compliance_cases WHERE kind = $1 AND subject = $2)`, CaseDepositScreening, subject).Scan(&known); err != nil {
+			return err
+		}
+		if !known { // interrupted before the case and the mark were one: a person decides
+			if _, err := openCase(ctx, tx, r.tenant, r.merchant, CaseDepositScreening, ReasonScreeningFailed, subject, r.intent, true, r.Asset, r.Units,
+				map[string]any{"venue": venue, "deposit_id": r.ID, "network": r.Network, "address": r.Address, "txid": r.TxID, "errors": []string{nameUnscreened + "the screening was interrupted"}}); err != nil {
+				return err
+			}
+		}
+		if r.status != ChargeConfirming {
+			return markLate(ctx, tx, r)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE crypto_charges SET status = 'held', updated_at = now() WHERE payment_intent_id = $1 AND status = 'confirming'`, r.intent); err != nil {
+			return err
+		}
+		return webhooks.Enqueue(ctx, tx, r.tenant, "payment_intent.processing", map[string]any{"id": r.intent, "reason": "under_review"})
+	})
 }
 
 // openCase records a case once per kind, reason and subject, and tells the tenant one exists.
-func (s *Service) openCase(ctx context.Context, tenantID, merchantID, kind, reason, subject, piID string, holds bool, asset string, units int64, detail map[string]any) (string, error) {
+func (s *Service) openCase(ctx context.Context, tenantID, merchantID, kind, reason, subject, piID string, holds bool, asset string, units int64, detail map[string]any) (id string, err error) {
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		id, err = openCase(ctx, tx, tenantID, merchantID, kind, reason, subject, piID, holds, asset, units, detail)
+		return err
+	})
+	return id, err
+}
+
+func openCase(ctx context.Context, tx pgx.Tx, tenantID, merchantID, kind, reason, subject, piID string, holds bool, asset string, units int64, detail map[string]any) (string, error) {
 	d, _ := json.Marshal(detail)
 	id := ids.New("cc")
 	var unitsArg *int64
 	if units != 0 {
 		unitsArg = &units
 	}
-	err := s.pool.QueryRow(ctx, `INSERT INTO compliance_cases (id, tenant_id, merchant_id, kind, reason, subject, payment_intent_id, holds_funds, asset, units, detail)
+	err := tx.QueryRow(ctx, `INSERT INTO compliance_cases (id, tenant_id, merchant_id, kind, reason, subject, payment_intent_id, holds_funds, asset, units, detail)
 		VALUES ($1, $2, NULLIF($3, ''), $4, $5, $6, NULLIF($7, ''), $8, NULLIF($9, ''), $10, $11)
 		ON CONFLICT (kind, reason, subject) DO UPDATE SET updated_at = now() RETURNING id`,
 		id, tenantID, merchantID, kind, reason, subject, piID, holds, asset, unitsArg, d).Scan(&id)
@@ -374,8 +399,7 @@ func (s *Service) openCase(ctx context.Context, tenantID, merchantID, kind, reas
 		return "", err
 	}
 	mCases.Inc(reason)
-	s.notify(ctx, tenantID, "compliance.case_opened", map[string]any{"id": id, "kind": kind, "reason": reason, "holds_funds": holds})
-	return id, nil
+	return id, webhooks.Enqueue(ctx, tx, tenantID, "compliance.case_opened", map[string]any{"id": id, "kind": kind, "reason": reason, "holds_funds": holds})
 }
 
 // ---------------------------------------------------------------- decisions
@@ -455,67 +479,54 @@ func depositOf(c *ComplianceCase) (venue, depositID string, ok bool) {
 	return strings.Cut(strings.TrimPrefix(c.Subject, "deposit:"), "/")
 }
 
-// heldDeposit reads back a held deposit as the venue reported it.
-func (s *Service) heldDeposit(ctx context.Context, c *ComplianceCase) (exchange.Exchange, exchange.Deposit, string, error) {
-	venueName, depID, ok := depositOf(c)
+// heldDeposit reads back the deposit a case is about.
+func (s *Service) heldDeposit(ctx context.Context, c *ComplianceCase) (string, *recorded, error) {
+	venue, id, ok := depositOf(c)
 	if !ok {
-		return nil, exchange.Deposit{}, "", fmt.Errorf("case %s names no deposit", c.ID)
+		return "", nil, fmt.Errorf("case %s names no deposit", c.ID)
 	}
-	d := exchange.Deposit{ID: depID, Confirmed: true}
-	var screeningStatus string
-	if err := s.pool.QueryRow(ctx, `SELECT asset, units, COALESCE(network, ''), COALESCE(address, ''), memo, COALESCE(txid, ''), screening FROM crypto_deposits
-		WHERE exchange = $1 AND deposit_id = $2`, venueName, depID).Scan(&d.Asset, &d.Units, &d.Network, &d.Address, &d.Memo, &d.TxID, &screeningStatus); err != nil {
-		return nil, d, "", err
-	}
-	d.Asset = strings.TrimSpace(d.Asset)
-	if s.exchanges == nil {
-		return nil, d, screeningStatus, ErrCryptoDisabled
-	}
-	v, ok := s.exchanges.Venue(venueName)
-	if !ok {
-		return nil, d, screeningStatus, fmt.Errorf("%w: venue %s is not configured", ErrUnavailable, venueName)
-	}
-	return v, d, screeningStatus, nil
+	r, err := s.recordedDeposit(ctx, venue, id)
+	return venue, r, err
 }
 
+// releaseDeposit undoes the hold of a deposit. A payment that waited goes on: the customer paid in
+// time and the wait was the platform's, so the merchant receives the intent's amount, whatever the
+// market did meanwhile (the result account absorbs it). Any other deposit is operations' now.
+// Every step can be repeated, so a release that stopped halfway is simply asked again.
 func (s *Service) releaseDeposit(ctx context.Context, tenantID string, c *ComplianceCase) error {
-	venue, d, st, err := s.heldDeposit(ctx, c)
+	venue, r, err := s.heldDeposit(ctx, c)
 	if err != nil {
 		return err
 	}
-	if st != "held" && st != "released" {
-		return fmt.Errorf("%w: the deposit is %s", ErrConflict, st)
+	if r.screening != "held" && r.screening != "released" {
+		return fmt.Errorf("%w: the deposit is %s", ErrConflict, r.screening)
 	}
-	// Each step is idempotent, so a release that failed halfway (the venue refused the sale)
-	// is simply asked again.
-	if err := s.post(ctx, tenantID, "deposit_release:"+venue.Name()+"/"+d.ID, "compliance_release", c.Subject, []ledger.Posting{
-		{Account: ledger.ComplianceHold(d.Asset), Direction: ledger.Debit, Amount: d.Units}, {Account: ledger.Custody(venue.Name(), d.Asset), Direction: ledger.Credit, Amount: d.Units}}); err != nil {
+	if err := s.postThen(ctx, tenantID, "deposit_release:"+venue+"/"+r.ID, "compliance_release", c.Subject, []ledger.Posting{
+		{Account: ledger.ComplianceHold(r.Asset), Direction: ledger.Debit, Amount: r.Units}, {Account: ledger.Custody(venue, r.Asset), Direction: ledger.Credit, Amount: r.Units}},
+		func(ctx context.Context, tx pgx.Tx) error {
+			tag, err := tx.Exec(ctx, `UPDATE crypto_deposits SET screening = 'released', updated_at = now() WHERE exchange = $1 AND deposit_id = $2 AND screening = 'held'`, venue, r.ID)
+			if err != nil || tag.RowsAffected() == 0 || r.status == ChargeHeld {
+				return err
+			}
+			return s.raiseDeposit(ctx, tx, venue, r)
+		}); err != nil {
 		return err
 	}
-	if _, err := s.pool.Exec(ctx, `UPDATE crypto_deposits SET screening = 'released' WHERE exchange = $1 AND deposit_id = $2`, venue.Name(), d.ID); err != nil {
-		return err
-	}
-	if c.PaymentIntentID == "" {
+	if r.status != ChargeHeld {
 		return nil
 	}
-	var chargeStatus, merchantID string
-	if err := s.pool.QueryRow(ctx, `SELECT status, merchant_id FROM crypto_charges WHERE payment_intent_id = $1`, c.PaymentIntentID).Scan(&chargeStatus, &merchantID); err != nil {
+	if err := s.acceptDeposit(ctx, venue, r, ChargeHeld, "released"); err != nil {
 		return err
 	}
-	if chargeStatus != "held" {
-		return nil // paid late: an ordinary unapplied deposit now, for operations
-	}
-	// The customer paid in time and the wait was the platform's: the merchant receives the
-	// intent's amount, whatever the market did meanwhile (the result account absorbs it).
-	if _, err := s.settleCharge(ctx, venue, d, c.PaymentIntentID, tenantID, merchantID); err != nil {
-		return fmt.Errorf("%w: released, but the sale failed (ask again to retry): %v", ErrUnavailable, err)
+	if _, err := s.sellCharge(ctx, tenantID, r.intent); err != nil {
+		s.log.Error("sell a released crypto payment", "payment_intent", r.intent, "err", err) // ResumeCryptoSales goes on
 	}
 	return nil
 }
 
 func (s *Service) blockDeposit(ctx context.Context, tenantID string, c *ComplianceCase) error {
-	venueName, depID, _ := depositOf(c)
-	tag, err := s.pool.Exec(ctx, `UPDATE crypto_deposits SET screening = 'blocked' WHERE exchange = $1 AND deposit_id = $2 AND screening = 'held'`, venueName, depID)
+	venue, id, _ := depositOf(c)
+	tag, err := s.pool.Exec(ctx, `UPDATE crypto_deposits SET screening = 'blocked', updated_at = now() WHERE exchange = $1 AND deposit_id = $2 AND screening IN ('held', 'blocked')`, venue, id)
 	if err != nil {
 		return err
 	}
@@ -525,7 +536,7 @@ func (s *Service) blockDeposit(ctx context.Context, tenantID string, c *Complian
 	if c.PaymentIntentID == "" {
 		return nil
 	}
-	if _, err := s.pool.Exec(ctx, `UPDATE crypto_charges SET status = 'blocked' WHERE payment_intent_id = $1 AND status = 'held'`, c.PaymentIntentID); err != nil {
+	if _, err := s.pool.Exec(ctx, `UPDATE crypto_charges SET status = 'blocked', updated_at = now() WHERE payment_intent_id = $1 AND status = 'held'`, c.PaymentIntentID); err != nil {
 		return err
 	}
 	if err := s.endUnpaid(ctx, tenantID, c.PaymentIntentID, "compliance", false, StatusProcessing); err != nil && !errors.Is(err, ErrConflict) {
@@ -576,15 +587,15 @@ func (s *Service) RescreenHeldDeposits(ctx context.Context) (int, error) {
 			_, _ = s.pool.Exec(ctx, `UPDATE compliance_cases SET updated_at = now() WHERE id = $1`, it.c.ID)
 			continue
 		}
-		venue, d, st, err := s.heldDeposit(ctx, it.c)
-		if err != nil || st != "held" {
+		venue, d, err := s.heldDeposit(ctx, it.c)
+		if err != nil || d.screening != "held" {
 			continue
 		}
-		v, err := s.screenDeposit(ctx, it.tenant, it.c.MerchantID, venue.Name(), d)
+		v, err := s.screenDeposit(ctx, it.tenant, it.c.MerchantID, venue, d.Deposit)
 		if err != nil {
 			return done, err
 		}
-		_, _ = s.pool.Exec(ctx, `UPDATE crypto_deposits SET senders = $3 WHERE exchange = $1 AND deposit_id = $2`, venue.Name(), d.ID, v.senders)
+		_, _ = s.pool.Exec(ctx, `UPDATE crypto_deposits SET senders = $3 WHERE exchange = $1 AND deposit_id = $2`, venue, d.ID, v.senders)
 		switch v.reason {
 		case "":
 			if _, err := s.DecideCase(ctx, it.tenant, it.c.ID, CaseRelease, "re-screened after the screening outage: every sender is clear", "system"); err != nil {
@@ -604,11 +615,15 @@ func (s *Service) RescreenHeldDeposits(ctx context.Context) (int, error) {
 	return done, nil
 }
 
+// nameUnscreened starts the error of a case about a name nobody could screen: screening the senders
+// again says nothing about it, so a person decides.
+const nameUnscreened = "originator's name: "
+
 // nameFailed reports whether a held deposit's screening failed on the originator's name.
 func nameFailed(c *ComplianceCase) bool {
 	errs, _ := c.Detail["errors"].([]any)
 	for _, e := range errs {
-		if str, _ := e.(string); strings.HasPrefix(str, "originator's name") {
+		if str, _ := e.(string); strings.HasPrefix(str, nameUnscreened) {
 			return true
 		}
 	}

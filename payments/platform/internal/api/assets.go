@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"time"
 
 	"github.com/monolito123/Gooners/payments/platform/internal/fx"
 	"github.com/monolito123/Gooners/payments/platform/internal/payments"
@@ -114,18 +115,43 @@ func (s *Server) cryptoWithdrawal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cw, err := s.svc.WithdrawCrypto(r.Context(), from(r.Context()).tenantID, payments.CryptoWithdrawalRequest{MerchantID: m, Asset: in.Asset, Network: in.Network,
-		Address: in.Address, Memo: in.Memo, Amount: in.Amount, DestinationType: in.DestinationType, Beneficiary: in.Beneficiary, BeneficiaryVASP: in.BeneficiaryVASP})
+		Address: in.Address, Memo: in.Memo, Amount: in.Amount, DestinationType: in.DestinationType, Beneficiary: in.Beneficiary, BeneficiaryVASP: in.BeneficiaryVASP,
+		Key: r.Header.Get("Idempotency-Key")})
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	var tr any
-	if cw.TravelRule != nil {
-		tr = map[string]any{"id": cw.TravelRule.ID, "status": cw.TravelRule.Status, "reference": cw.TravelRule.Reference}
-	}
-	writeJSON(w, http.StatusCreated, map[string]any{"id": cw.ID, "object": "crypto_withdrawal", "merchant_id": m, "asset": cw.Asset, "network": cw.Network,
+	writeJSON(w, http.StatusCreated, withdrawalJSON(cw))
+}
+
+func withdrawalJSON(cw *payments.CryptoWithdrawal) map[string]any {
+	out := map[string]any{"id": cw.ID, "object": "crypto_withdrawal", "merchant_id": cw.MerchantID, "asset": cw.Asset, "network": cw.Network,
 		"address": cw.Address, "amount": cw.Amount, "network_fee_units": cw.FeeUnits, "venue": cw.Venue, "status": cw.Status,
-		"destination_type": cw.DestinationType, "value_brl": cw.ValueBRL, "travel_rule": tr})
+		"destination_type": cw.DestinationType, "value_brl": cw.ValueBRL, "travel_rule": nil, "created_at": cw.CreatedAt.UTC().Format(time.RFC3339)}
+	if cw.TravelRule != nil {
+		out["travel_rule"] = map[string]any{"id": cw.TravelRule.ID, "status": cw.TravelRule.Status, "reference": cw.TravelRule.Reference}
+	}
+	if cw.TxID != "" {
+		out["txid"] = cw.TxID
+	}
+	if cw.FailureReason != "" {
+		out["failure_reason"] = cw.FailureReason
+	}
+	return out
+}
+
+func (s *Server) getCryptoWithdrawal(w http.ResponseWriter, r *http.Request) {
+	p := from(r.Context())
+	cw, err := s.svc.GetCryptoWithdrawal(r.Context(), p.tenantID, r.PathValue("id"))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if p.merchantID != "" && cw.MerchantID != p.merchantID {
+		notYours(w, r)
+		return
+	}
+	writeJSON(w, http.StatusOK, withdrawalJSON(cw))
 }
 
 func (s *Server) internationalAccounts(w http.ResponseWriter, r *http.Request) {
@@ -156,12 +182,27 @@ func (s *Server) internationalPayout(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	p, err := s.svc.PayAbroad(r.Context(), from(r.Context()).tenantID, m, in.Currency, in.Amount, in.Reference, in.Beneficiary)
+	p, err := s.svc.PayAbroad(r.Context(), from(r.Context()).tenantID, payments.PayoutAbroad{MerchantID: m, Currency: in.Currency, Amount: in.Amount, Reference: in.Reference,
+		Beneficiary: in.Beneficiary, Key: r.Header.Get("Idempotency-Key")})
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, p)
+}
+
+func (s *Server) getInternationalPayout(w http.ResponseWriter, r *http.Request) {
+	p := from(r.Context())
+	x, err := s.svc.GetInternationalPayout(r.Context(), p.tenantID, r.PathValue("id"))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if p.merchantID != "" && x.MerchantID != p.merchantID {
+		notYours(w, r)
+		return
+	}
+	writeJSON(w, http.StatusOK, x)
 }
 
 func (s *Server) investmentQuote(w http.ResponseWriter, r *http.Request) {
@@ -221,7 +262,8 @@ func (s *Server) investmentOrder(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	o, err := s.svc.Invest(r.Context(), from(r.Context()).tenantID, m, in.Ticker, in.Side, in.Quantity)
+	o, err := s.svc.Invest(r.Context(), from(r.Context()).tenantID, payments.InvestmentRequest{MerchantID: m, Ticker: in.Ticker, Side: in.Side, Quantity: in.Quantity,
+		Key: r.Header.Get("Idempotency-Key")})
 	if err != nil {
 		s.fail(w, r, err)
 		return

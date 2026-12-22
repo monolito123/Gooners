@@ -161,6 +161,8 @@ public struct PaymentIntent: Codable, Sendable, Equatable {
 
 /// The card of a payment and, when it failed, why.
 public struct Attempt: Codable, Sendable, Equatable {
+    /// Crypto only: where the payment stands (docs/02 §11.1).
+    public var status: String?
     public var card: CardView?
     public var declineCode: String?
     public var customerMessage: String?
@@ -485,7 +487,10 @@ public struct Conversion: Codable, Sendable, Equatable, Identifiable {
     public var total: Int64
     public var price: String
     public var venue: String?
+    /// quoted, processing while the venue has not said what became of it, executed, expired or failed (docs/09 §2.1).
     public var status: String
+    /// Only this part was traded; the rest is back with the merchant.
+    public var partial: Bool?
     public var expiresAt: String
 }
 

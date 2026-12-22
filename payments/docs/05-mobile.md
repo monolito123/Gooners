@@ -109,6 +109,11 @@ stateDiagram-v2
   Checking --> Entering: "Nova venda" after 20 s, followed on the keypad
   PixQr --> Approved: Pix notification
   PixQr --> Entering: "Cancelar" (the charge is canceled)
+  Preparing --> CryptoQr: Cripto
+  CryptoQr --> Arriving: the transfer was seen
+  CryptoQr --> Entering: "Cancelar" (the charge is canceled)
+  Arriving --> Approved: confirmed and sold for reais
+  Arriving --> Entering: "Nova venda", followed on the keypad
   Approved --> Entering: next sale (auto after 4 s)
   Declined --> Method: try another method
 ```
@@ -179,6 +184,8 @@ class CheckoutViewModel @Inject constructor(
 - **Asked, not assumed.** After a lost connection or an error the app shows "Conferindo a venda…" and reads the payment every 2 seconds until it has ended ([02 §4.5](02-api-reference.md#45-post-v1terminalauthorizations-card-present-cde)). An approval is shown as the approval it was, and stays until the cashier has read it. A failure is shown in the platform's words. A payment its card never reached is canceled, so that nothing still on its way charges anybody.
 - **The counter goes on.** After 20 seconds without an answer the screen says that nobody knows yet, and offers "Nova venda". The sale becomes a card above the keypad. The app keeps asking, at most every 15 seconds and also after a restart, and puts the result there: "Ver venda" opens it, to hand over the receipt or to cancel.
 - **A QR code outlasts the connection.** The customer pays with their own phone, so the code stays, with a line that says so. "Cancelar" reaches the platform at once, or as soon as there is a connection, and money that still arrives goes back to the customer ([02 §4.4](02-api-reference.md#44-pix)).
+- **Crypto on its way.** Once the platform has seen the customer's transfer, the QR code goes away, so nobody pays it twice, and the screen waits: "Aguardando a rede" until the network confirms it, "Pagamento recebido" while the coins are sold ([02 §11.1](02-api-reference.md#111-a-payment-in-crypto)). It tells the cashier to hand the goods over only after the confirmation. "Nova venda" moves the sale to the keypad, where its card says how it ended. A payment compliance holds may take days, so the app says so and leaves it to Vendas.
+- **An exchange that does not answer.** A conversion without an outcome reads "Em processamento", and the app asks about it every 5 seconds until it reads bought, sold in part or not done ([09 §2.1](09-digital-assets-international-b3.md#21-when-a-venue-does-not-answer)). An order at B3 says in the list whether it is under way, settles on a day or was not executed.
 - **Asked twice is done once.** "Cancelar venda", a payout, a conversion and the creation of a QR code keep their `Idempotency-Key` until the platform has answered, so "Tente de novo" is the same request. "Cancelar venda" reverses a card sale on its day and refunds it afterwards.
 - **No surprise fingerprint.** An expired session is renewed, for which the phone asks for a finger or a face, only for the sale on screen or when the cashier taps "Conferir agora". What runs in the background never asks.
 - **One tap, one sale.** The sheet gives way to "Preparando a venda…" at the first tap, so a second one starts nothing.

@@ -3,8 +3,11 @@ package brokerage
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -75,6 +78,25 @@ func TestMemoryAndHTTP(t *testing.T) {
 	if _, err := m.Quote(ctx, "ZZZZ3"); err == nil {
 		t.Fatal("an unknown ticker")
 	}
+	if _, err := m.Place(ctx, Order{ClientID: "o2", Ticker: "ZZZZ3", Side: "buy", Quantity: 1}); !errors.Is(err, ErrRefused) {
+		t.Fatalf("an order for one is refused: %v", err)
+	}
+	for _, x := range []struct {
+		trouble     Trouble
+		place, find error
+	}{{LoseAnswer, errNoAnswer, nil}, {LoseAsking, errNoAnswer, ErrNotFound}, {Refuse, ErrRefused, ErrRefused}} {
+		o := Order{ClientID: string(x.trouble), Ticker: "PETR4", Side: "buy", Quantity: 100}
+		m.Next(x.trouble)
+		if _, err := m.Place(ctx, o); !errors.Is(err, x.place) {
+			t.Errorf("%s: %v", x.trouble, err)
+		}
+		if e, err := m.Find(ctx, o); !errors.Is(err, x.find) || err == nil && e.GrossCents != 385000 {
+			t.Errorf("%s, looked for: %+v %v", x.trouble, e, err)
+		}
+	}
+	if n := m.Orders(); n != 2 {
+		t.Fatalf("%d orders carried out, want 2", n)
+	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/quote/PETR4":
@@ -104,5 +126,65 @@ func TestMemoryAndHTTP(t *testing.T) {
 	}
 	if _, err := (&Brapi{BaseURL: srv.URL}).Quote(ctx, "PETR4"); err == nil {
 		t.Fatal("brapi without a token")
+	}
+}
+
+// A broker's answers: which of them say that nothing was traded.
+func TestOrderAnswers(t *testing.T) {
+	ctx := context.Background()
+	var mu sync.Mutex
+	status, body, asked := 200, "", ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		asked = r.Method + " " + r.URL.Path
+		if status == 0 {
+			conn, _, _ := w.(http.Hijacker).Hijack()
+			_ = conn.Close()
+			return
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+	c := &Client{BaseURL: srv.URL + "/", Token: "bt", BrokerName: "partner"}
+	o := Order{ClientID: "inv_1-0", Ticker: "PETR4", Side: "buy", Quantity: 100}
+	const good = `{"order_id":"B1","client_id":"inv_1-0","ticker":"PETR4","side":"buy","quantity":100,"price":"38.50","gross":385000,"fees":116}`
+	for _, x := range []struct {
+		status      int
+		body        string
+		place, find error // nil: neither of the two known ones
+	}{
+		{422, "suspended", ErrRefused, ErrRefused}, {403, "", ErrRefused, nil}, {404, "", ErrRefused, ErrNotFound},
+		{409, "open", nil, nil}, {408, "", nil, nil}, {500, "", nil, nil}, {0, "", nil, nil},
+		{200, `{}`, nil, nil}, {200, strings.Replace(good, "PETR4", "VALE3", 1), nil, nil}, {200, strings.Replace(good, `"quantity":100`, `"quantity":200`, 1), nil, nil},
+	} {
+		mu.Lock()
+		status, body = x.status, x.body
+		mu.Unlock()
+		for call, want := range map[string]error{"POST /orders": x.place, "GET /orders/inv_1-0": x.find} {
+			do := c.Place
+			if strings.HasPrefix(call, "GET") {
+				do = c.Find
+			}
+			_, err := do(ctx, o)
+			if err == nil || errors.Is(err, ErrRefused) != (want == ErrRefused) || errors.Is(err, ErrNotFound) != (want == ErrNotFound) {
+				t.Errorf("%s answered %d %s: %v", call, x.status, x.body, err)
+			}
+			mu.Lock()
+			if asked != call {
+				t.Errorf("asked %s, want %s", asked, call)
+			}
+			mu.Unlock()
+		}
+	}
+	mu.Lock()
+	status, body = 200, good
+	mu.Unlock()
+	if e, err := c.Find(ctx, o); err != nil || e.OrderID != "B1" || e.GrossCents != 385000 {
+		t.Fatalf("found %+v %v", e, err)
+	}
+	if _, err := (&Client{BaseURL: "http://127.0.0.1:1"}).Place(ctx, o); !errors.Is(err, ErrRefused) {
+		t.Fatalf("no connection: it was never placed: %v", err)
 	}
 }

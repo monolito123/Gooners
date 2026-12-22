@@ -244,7 +244,7 @@ const reconKind = {
   unmatched_chargeback: 'Chargeback sem aviso', unexpected_reversal: 'Reversão inesperada', unsettled_capture: 'Captura sem liquidação',
   unidentified_pix: 'Pix sem txid conhecido', not_at_psp: 'Pix que o PSP não lista', replay_failed: 'Reprocessamento falhou',
   pix_not_returned: 'Pix fora de hora que o banco não devolveu',
-  custody_mismatch: 'Custódia diferente do razão', unapplied_crypto_deposit: 'Depósito cripto sem cobrança', custody_unreadable: 'Saldos da corretora ilegíveis',
+  custody_mismatch: 'Custódia diferente do razão', unapplied_crypto_deposit: 'Depósito cripto sem cobrança', unapplied_fx_credit: 'Crédito do exterior sem lojista', custody_unreadable: 'Saldos ilegíveis na corretora ou no banco no exterior',
 };
 const reconRun = { card_settlement: 'Liquidação de cartões', pix_daily: 'Pix do dia', custody: 'Custódia' };
 
@@ -537,13 +537,16 @@ views.recon = async () => {
   const l = await api('GET', tenantPath('recon-exceptions'));
   const rows = l.data.map((x) => {
     const res = reasonField('Resolução (o que foi feito)', 'devolvido ao patrocinador, chamado 881…');
+    const decide = { unapplied_crypto_deposit: 'deposit-decide', unapplied_fx_credit: 'credit-decide' }[x.kind];
     return h('div', { class: 'list-item' }, h('div', { class: 'what' }, h('strong', {}, reconKind[x.kind] || x.kind), ' ', badge(reconRun[x.run] || x.run, 'info'),
       h('div', { class: 'muted small' }, `#${x.id} · ${x.reference}${x.expected != null ? ' · esperado ' + brl(x.expected) : ''}${x.actual != null ? ' · recebido ' + brl(x.actual) : ''} · ${when(x.created_at)}`),
       x.detail ? h('div', { class: 'small' }, x.detail) : null),
-    h('div', { class: 'resolve' }, res.field, h('div', { class: 'actions' }, h('button', { type: 'button', onclick: async (e) => {
-      if (!needReason(res)) return;
-      if (await act(e.target, () => api('POST', tenantPath(`recon-exceptions/${x.id}/resolve`), { resolution: res.value() }))) rerender(`Exceção #${x.id} resolvida.`);
-    } }, 'Marcar como resolvida'))));
+    // Money nobody was waiting for ends with the record of what became of it; closed by hand, it comes back the next night.
+    decide ? h('div', { class: 'muted small' }, 'Encerra-se registrando o que foi feito com o dinheiro (runbook §4.19): ', h('code', {}, `platform ${decide} -id ${x.reference} -as returned|credited …`))
+      : h('div', { class: 'resolve' }, res.field, h('div', { class: 'actions' }, h('button', { type: 'button', onclick: async (e) => {
+        if (!needReason(res)) return;
+        if (await act(e.target, () => api('POST', tenantPath(`recon-exceptions/${x.id}/resolve`), { resolution: res.value() }))) rerender(`Exceção #${x.id} resolvida.`);
+      } }, 'Marcar como resolvida'))));
   });
   return [card('Exceções de conciliação', muted('O que a conciliação do relatório de liquidação, do Pix e da custódia não conseguiu casar (runbook §5). Mover dinheiro do suspense (recon-allocate) continua no comando, com o seu SSO.'),
     rows.length ? rows : muted('Nenhuma exceção aberta.'))];

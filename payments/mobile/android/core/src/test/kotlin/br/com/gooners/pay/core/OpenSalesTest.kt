@@ -387,6 +387,91 @@ class OpenSalesTest {
         assertEquals(1, asked("POST $PAYMENT/cancel"))
     }
 
+    /** Starts a crypto sale and leaves its QR code on screen. */
+    private suspend fun CheckoutController.cryptoSale() {
+        answers["POST $PAYMENT/confirm"] = {
+            payment = intent("requires_action", ""","next_action":{"type":"crypto_transfer","asset":"BTC","network":"bitcoin","address":"bc1q","amount":"0.00012858","expires_at":"2030-01-01T00:00:00Z"}""")
+            ok(payment)
+        }
+        sell(PayMethod.CRYPTO)
+        reaches<CheckoutState.CryptoQr>()
+    }
+
+    private fun sent(status: String, step: String) = intent(status, ""","latest_attempt":{"status":"$step"}""")
+
+    /** The customer sent it: the code goes away at once, and the screen waits for the network and the sale of the coins. */
+    @Test
+    fun aCryptoPaymentIsFollowedUntilItIsReais() = runBlocking {
+        val a = authed()
+        val c = phone({ a })
+        c.cryptoSale()
+        payment = sent("processing", "confirming")
+        assertEquals(CheckoutState.Arriving(Money(4_500), "confirming"), c.reaches<CheckoutState.Arriving>())
+        answers["GET $PAYMENT"] = { lost() }
+        withTimeout(5_000) { c.state.first { it == CheckoutState.Arriving(Money(4_500), "confirming", offline = true) } }
+        answers.remove("GET $PAYMENT")
+        payment = sent("processing", "selling")
+        withTimeout(5_000) { c.state.first { it == CheckoutState.Arriving(Money(4_500), "selling") } }
+        payment = sent("captured", "paid")
+        assertEquals("USDT (Tron)", c.reaches<CheckoutState.Approved>().method)
+        assertEquals(listOf("approved"), results())
+        assertEquals(0, asked("POST $PAYMENT/cancel"))
+    }
+
+    /** The cashier goes on, or closes the app, while the network confirms: the keypad says how it ended. */
+    @Test
+    fun aCryptoPaymentLeftBehindIsFollowed() = runBlocking {
+        val a = authed()
+        val before = phone({ a })
+        before.cryptoSale()
+        payment = sent("processing", "confirming")
+        before.reaches<CheckoutState.Arriving>()
+        before.nextSale()
+        assertEquals(CheckoutState.Entering(Money.zero(), PayMethod.CRYPTO), before.state.value)
+        assertEquals(Wording.arriving("confirming"), before.openSales.list.value.single { it.showsOnKeypad }.words)
+        scopes.forEach { it.cancel() }
+
+        val c = phone({ a })
+        assertEquals(Wording.arriving("confirming"), c.openSales.list.value.single { it.showsOnKeypad }.words)
+        payment = sent("captured", "paid")
+        assertEquals("A venda foi aprovada.", c.ended().words)
+        assertEquals(0, asked("POST $PAYMENT/cancel"))
+        assertEquals(listOf("approved"), results())
+    }
+
+    /** The cashier takes the code away as the customer sends the coins: the platform no longer cancels it, and the keypad says so. */
+    @Test
+    fun cryptoSentAsTheCodeWasTakenAwayIsShown() = runBlocking {
+        val a = authed()
+        val c = phone({ a })
+        c.cryptoSale()
+        answers["POST $PAYMENT/cancel"] = { payment = sent("processing", "confirming"); refused(409, "already_paid") }
+        c.back()
+        val open = withTimeout(5_000) { c.openSales.list.first { l -> l.any { it.showsOnKeypad && it.givenUp } } }.single()
+        assertEquals(Wording.arriving("confirming"), open.words)
+        payment = sent("captured", "paid")
+        assertTrue(c.ended().words.startsWith("O cliente pagou depois de você cancelar."))
+    }
+
+    @Test
+    fun aCryptoPaymentThatCameToNothingSaysWhy() = runBlocking {
+        val a = authed()
+        val c = phone({ a })
+        for ((step, words) in listOf("expired" to Wording.UNCONFIRMED, "blocked" to Wording.BLOCKED)) {
+            c.nextSale()
+            c.cryptoSale()
+            payment = sent("processing", "confirming")
+            c.reaches<CheckoutState.Arriving>()
+            payment = sent("canceled", step)
+            assertEquals(words, c.reaches<CheckoutState.Declined>().message)
+        }
+        c.nextSale()
+        c.cryptoSale()
+        payment = sent("canceled", "expired") // nobody ever sent anything
+        assertTrue(c.reaches<CheckoutState.Declined>().message.startsWith("A cobrança em cripto expirou sem pagamento."))
+        assertEquals(listOf("canceled", "canceled", "canceled"), results())
+    }
+
     /** The charge was made, but the app never got its code. */
     @Test
     fun aChargeNobodySawIsGivenUp() = runBlocking {

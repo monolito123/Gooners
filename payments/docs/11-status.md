@@ -19,7 +19,7 @@ A row is a feature, not an amount of work: "Built" counts the ledger and a sound
 
 Two other measures:
 
-- **The API.** The contract has 79 operations. 76 are built and exercised by tests; 3 are marked planned (two for stored cards, one for sub-ledger accounts).
+- **The API.** The contract has 81 operations. 78 are built and exercised by tests; 3 are marked planned (two for stored cards, one for sub-ledger accounts).
 - **Connections to the outside world.** Of the 35 [integration points](../integration/integration-points.md#1-at-a-glance), 21 are fully built, 7 partly, 4 speak a contract that needs a translator to the chosen provider, 2 are files people move, and 1 (online card payments) is missing.
 
 **Nothing here has touched real money.** No sponsor, bank, card network or store has been connected yet. Before a first real sale come the contracts and credentials in the last column, the deployment, the certification tests and an independent penetration test ([08 §2](08-roadmap-risks.md#2-certification-and-licensing), [security assessment §4](../integration/security-assessment.md#4-residual-risks-and-next-steps)).
@@ -70,7 +70,7 @@ Two other measures:
 | Instant settlement: a price by risk, exposure limits, a rolling reserve, automatic downgrades | [07 §1.3–1.4](07-enhancements.md#14-eligibility-limits-and-reserves) | Built | The real cost of money |
 | Card receivables: the payment schedule, and registration before any advance | [07 §1.6](07-enhancements.md#16-registrar-interplay) | Built | The registrar's contract, and a translator to its API |
 | Reconciling the sponsor's settlement and chargeback files | [01 §8.3](01-acquiring-engine.md#83-reconciliation-invariants) | Built | A converter from the sponsor's formats |
-| Accounts in dollars, euros and pounds; paying abroad | [09 §4](09-digital-assets-international-b3.md#4-accounts-abroad) | Built | A câmbio institution and a Wise contract |
+| Accounts in dollars, euros and pounds; paying abroad | [09 §4](09-digital-assets-international-b3.md#4-accounts-abroad) | Built | A câmbio institution and a partnership with Wise: its ordinary API token cannot fund transfers from a Brazilian account ([09 §8](09-digital-assets-international-b3.md#8-operations-and-what-is-left)) |
 | Holding, converting and withdrawing crypto | [09 §3.3](09-digital-assets-international-b3.md#33-holdings-conversions-and-withdrawals) | Built | An authorized exchange account |
 | B3 shares: orders, positions, settlement | [09 §5](09-digital-assets-international-b3.md#5-b3) | Built | A broker, and a translator to its API |
 | Scheduled payouts | [00 §6.1](00-executive-summary.md#61-products) | To build | |

@@ -38,9 +38,9 @@ public enum Wording {
         "chargeback_won": "Contestação ganha", "payout_send": "Saque por Pix", "payout_confirm": "Saque confirmado",
         "payout_returned": "Saque devolvido", "scheme_settlement": "Liquidação da bandeira", "crypto_settle": "Pagamento em cripto",
         "crypto_deposit": "Depósito em cripto", "crypto_sale": "Venda de cripto", "crypto_withdrawal": "Envio de cripto",
-        "crypto_withdrawal_reversed": "Envio de cripto devolvido", "conversion": "Conversão", "fx_credit": "Recebido do exterior",
+        "crypto_withdrawal_reversed": "Envio de cripto devolvido", "conversion": "Conversão", "conversion_reversed": "Devolução de conversão", "fx_credit": "Recebido do exterior",
         "international_payout": "Pagamento no exterior", "international_payout_reversed": "Pagamento no exterior devolvido",
-        "investment_buy": "Compra na B3", "investment_settlement": "Liquidação na B3",
+        "investment_buy": "Compra na B3", "investment_reversed": "Devolução de compra na B3", "investment_settlement": "Liquidação na B3",
         "instant_release": "Venda liberada na hora", "scheduled_release": "Venda liberada na data", "transfer": "Transferência",
         "reserve_release": "Reserva de garantia devolvida", "shortfall_recovery": "Valor em aberto quitado",
         "suspense_allocation": "Acerto de conciliação",
@@ -90,10 +90,21 @@ public enum Wording {
     /// Under a QR code while there is no connection.
     public static let qrOffline = "Sem resposta da goonersPAY. O cliente pode pagar mesmo assim; a tela muda quando a conexão voltar."
 
-    /// What the keypad says of a sale that went on without the cashier; result is its own message, when it has one.
-    public static func openSale(card: Bool, givenUp: Bool, approved: Bool, result: String?) -> String {
+    /// A crypto payment the customer has sent, by the step it is at (Attempt.status, docs/02 §11.1).
+    public static func arrivingTitle(_ step: String?) -> String { step == "selling" ? "Pagamento recebido" : "Aguardando a rede" }
+    public static func arriving(_ step: String?) -> String {
+        step == "selling" ? "As moedas chegaram e estão sendo vendidas por reais. A venda entra no saldo assim que terminar."
+            : "O pagamento apareceu, e a rede ainda não o confirmou. Entregue o produto só depois da confirmação; em Bitcoin isso pode passar de uma hora."
+    }
+    public static let arrivingOffline = "Sem resposta da goonersPAY. O pagamento continua em andamento; a tela muda quando a conexão voltar."
+    public static let unconfirmed = "A rede não confirmou o pagamento a tempo. Nenhum valor entrou. Faça outra cobrança."
+    public static let blocked = "O pagamento não passou na verificação de segurança. Nenhum valor entrou. Fale com o suporte."
+
+    /// What the keypad says of a sale that went on without the cashier; result is its own message, when it has one, step a crypto payment's.
+    public static func openSale(card: Bool, givenUp: Bool, approved: Bool, result: String?, step: String? = nil) -> String {
         if approved { return givenUp ? "O cliente pagou depois de você cancelar. Veja a venda para ficar com ela ou devolver o valor." : "A venda foi aprovada." }
         if let result { return result }
+        if let step { return arriving(step) }
         return card ? "Ainda sem resposta. O app continua conferindo se a venda passou." : "O QR Code continua valendo. O app avisa aqui se o cliente pagar."
     }
 
@@ -124,6 +135,42 @@ public enum Wording {
         case "insufficient_funds": return "O saldo da loja não cobre a devolução. A venda continua valendo. Tente de novo quando entrar dinheiro."
         case "refund_failed": return "O banco recusou a devolução. A venda continua valendo. Tente de novo mais tarde ou fale com o suporte."
         default: return "Esta venda não pode ser cancelada pelo app. Ela continua valendo. Fale com o suporte."
+        }
+    }
+
+    /// What became of a conversion (docs/09 §2.1).
+    public static func conversion(_ x: Conversion) -> String {
+        switch x.status {
+        case "executed":
+            return (x.side == "buy" ? "Comprado: " : "Vendido: ") + "\(x.amount.replacingOccurrences(of: ".", with: ",")) \(x.asset)."
+                + (x.partial == true ? " Só esta parte foi negociada; o resto voltou para o saldo." : "")
+        case "processing": return "Em processamento: a resposta da corretora ainda não chegou. A quantia fica reservada, e o app avisa aqui. Não peça de novo."
+        default: return "A conversão não foi feita. A quantia voltou para o saldo."
+        }
+    }
+
+    /// An order at B3, in a line (docs/09 §5).
+    public static func order(_ o: InvestmentOrder, today: DateComponents) -> String {
+        let what = "\(o.side == "buy" ? "Compra" : "Venda") de \(o.quantity) \(o.ticker): "
+        return switch o.status {
+        case "processing": what + "em processamento"
+        case "failed": what + "não executada"
+        case "settled": what + "liquidada"
+        default: what + "liquida \(day(o.settlesOn ?? "", today: today))"
+        }
+    }
+
+    /// Whether a date as the API sends it is today or later.
+    public static func upcoming(_ iso: String?, today: DateComponents) -> Bool {
+        (iso ?? "") >= String(format: "%04d-%02d-%02d", today.year ?? 0, today.month ?? 0, today.day ?? 0)
+    }
+
+    /// What became of a payout.
+    public static func payout(_ status: String) -> String {
+        switch status {
+        case "paid": "enviado"
+        case "processing": "em andamento"
+        default: "não foi feito; o valor voltou para o saldo"
         }
     }
 
@@ -158,6 +205,10 @@ public enum Wording {
             return "O valor passa do que pode ser antecipado agora. Nada foi cobrado. Use um valor menor ou espere a data das vendas."
         }
         if d.contains("insufficient funds") || d.contains("holds less than") { return "Saldo insuficiente. Nada foi cobrado. Use um valor menor." }
+        if let r = d.range(of: " trades at least ") {
+            let least = d[r.upperBound...].replacingOccurrences(of: " and ", with: " e ").replacingOccurrences(of: #"(\d)\.(\d)"#, with: "$1,$2", options: .regularExpression)
+            return "Quantia pequena demais. Nada foi cobrado. O mínimo na corretora é \(least)."
+        }
         if d.contains("already used") { return "Este pedido já foi feito. Confira o extrato em Dinheiro antes de repetir." }
         if d.contains("still in progress") { return "Este pedido ainda está em andamento. Espere um instante e confira." }
         switch status {

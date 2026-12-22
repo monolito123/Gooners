@@ -92,7 +92,8 @@ data class AssetsState(
     val portfolio: Portfolio = Portfolio(),
     /** A conversion quoted and waiting for confirmation; prices before commitment. */
     val quote: Conversion? = null,
-    val done: String? = null,
+    /** The last conversion confirmed, with what is known of it. */
+    val result: Conversion? = null,
 )
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
@@ -460,7 +461,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val q = _money.value.quote ?: return@run
         unlocker.confirm(UnlockReason.PAYOUT)
         val p = a.payout(q.id)
-        _money.update { it.copy(quote = null, lastPayout = "Saque ${Money(p.amount).format()}: ${p.status}") }
+        _money.update { it.copy(quote = null, lastPayout = "Saque ${Money(p.amount).format()}: ${Wording.payout(p.status)}") }
         refreshMoney()
     }
 
@@ -484,7 +485,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         } else {
             ConversionRequest(side, asset, amount = amount.trim().replace(',', '.'))
         }
-        _assets.update { it.copy(quote = a.quoteConversion(req), done = null) }
+        _assets.update { it.copy(quote = a.quoteConversion(req), result = null) }
     }
 
     /** The sandbox's stand-in for the customer's wallet. */
@@ -499,9 +500,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val a = authed ?: return@run
         val q = _assets.value.quote ?: return@run
         unlocker.confirm(UnlockReason.PAYOUT)
-        val x = a.executeConversion(q.id)
-        _assets.update { it.copy(quote = null, done = (if (x.side == "buy") "Comprado: " else "Vendido: ") + "${x.amount} ${x.asset}") }
+        var x = a.executeConversion(q.id)
+        _assets.update { it.copy(quote = null, result = x) }
         refreshAssets()
+        if (x.status == "processing") viewModelScope.launch { // the exchange has not answered: asked about until it has
+            while (x.status == "processing") {
+                delay(5_000)
+                if (a.live) x = runCatching { a.conversion(x.id) }.getOrDefault(x)
+            }
+            _assets.update { if (it.result?.id == x.id) it.copy(result = x) else it }
+            refreshAssets()
+        }
     }
 
     // ---- settings ----

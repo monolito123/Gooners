@@ -73,9 +73,9 @@ struct AssetsView: View {
                         }
                     }
                 }
-                ForEach(model.portfolio.orders.filter { $0.status != "settled" }) { o in
-                    Text("\(o.side == "buy" ? "Compra" : "Venda") de \(o.quantity) \(o.ticker): liquida \(Wording.day(o.settlesOn ?? "", today: today))")
-                        .font(.footnote).foregroundStyle(Theme.textSecondary)
+                // Orders under way, and for a few days those that were not executed.
+                ForEach(model.portfolio.orders.filter { $0.status != "settled" && ($0.status != "failed" || Wording.upcoming($0.settlesOn, today: today)) }) { o in
+                    Text(Wording.order(o, today: today)).font(.footnote).foregroundStyle(Theme.textSecondary)
                 }
             }
         }
@@ -110,7 +110,7 @@ struct AssetsView: View {
                     .buttonStyle(.primary)
                     .disabled(model.busy || amount.trimmingCharacters(in: .whitespaces).isEmpty)
             }
-            if let done = model.conversionDone { Text(done).foregroundStyle(Theme.positive) }
+            if let x = model.conversionResult { Text(Wording.conversion(x)).foregroundStyle(x.status == "executed" ? Theme.positive : Theme.textPrimary) }
         }
     }
 

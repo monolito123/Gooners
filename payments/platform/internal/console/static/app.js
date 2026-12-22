@@ -91,8 +91,9 @@ function explain(e) {
     case 422:
       if (e.body && e.body.code === 'travel_rule_rejected') return ['A instituição de destino recusou a transferência.', 'Nada foi enviado. Confira com o destinatário o nome e a conta informados. ' + d];
       if (e.body && e.body.code === 'refund_failed') return ['O estorno foi recusado.', 'O cliente não recebeu nada, e o valor voltou para o saldo do lojista. Combine com o cliente outra forma de devolver.'];
-      if (/insufficient funds|holds less than/.test(d)) return ['Saldo insuficiente.', 'Nada foi cobrado. Use um valor menor ou receba antes.'];
+      if ((e.body && e.body.code === 'insufficient_funds') || /insufficient funds|holds less than/.test(d)) return ['Saldo insuficiente.', 'Nada foi cobrado. Use um valor menor ou receba antes.'];
       if (/suitability|profile/.test(d)) return ['Falta o perfil de investidor.', 'Responda o questionário de perfil antes de investir.'];
+      if (/ trades at least /.test(d)) return ['Quantia pequena demais.', `Nada foi cobrado. O mínimo na corretora é ${d.split(' trades at least ')[1].replace(' and ', ' e ').replace(/(\d)\.(\d)/g, '$1,$2')}.`];
       return ['Algo no pedido não confere.', d];
     case 503: return ['Um parceiro não respondeu.', 'Nenhum dinheiro saiu. Tente de novo em instantes. ' + d];
     default: return ['A plataforma não concluiu o pedido.', `Tente de novo: o mesmo pedido não é feito duas vezes. ${d} (HTTP ${e.status})`];
@@ -182,6 +183,7 @@ function banner() {
 /** Runs an action with its button disabled; shows the outcome as a calm banner. */
 async function act(btn, fn, ok) {
   if (btn) btn.disabled = true;
+  document.getElementById('flash')?.replaceChildren(); // what was said about the request before
   try {
     const r = await fn();
     if (ok) flash('success', ok, '');
@@ -194,6 +196,12 @@ async function act(btn, fn, ok) {
   } finally {
     if (btn) btn.disabled = false;
   }
+}
+
+/** Redraws the page, then says what happened: a message shown before would go with the old page. */
+async function rerender(kind, title, detail) {
+  await render();
+  flash(kind, title, detail || '');
 }
 
 function countdown(expiresAt, el, onEnd, ended = 'Cotação expirada: peça outra') {
@@ -331,8 +339,8 @@ const ENTRY = {
   pix_refund_confirm: 'Estorno por Pix confirmado', pix_refund_returned: 'Estorno por Pix devolvido', pix_med_return: 'Devolução Pix (MED)', chargeback: 'Contestação',
   chargeback_won: 'Contestação ganha', payout_send: 'Saque por Pix', payout_confirm: 'Saque confirmado', payout_returned: 'Saque devolvido', scheme_settlement: 'Liquidação da bandeira',
   crypto_settle: 'Pagamento em cripto', crypto_deposit: 'Depósito em cripto', crypto_sale: 'Venda de cripto', crypto_withdrawal: 'Envio de cripto',
-  crypto_withdrawal_reversed: 'Envio de cripto devolvido', conversion: 'Conversão', fx_credit: 'Recebido do exterior', international_payout: 'Pagamento no exterior',
-  international_payout_reversed: 'Pagamento no exterior devolvido', investment_buy: 'Compra na B3', investment_settlement: 'Liquidação na B3',
+  crypto_withdrawal_reversed: 'Envio de cripto devolvido', conversion: 'Conversão', conversion_reversed: 'Devolução de conversão', fx_credit: 'Recebido do exterior', international_payout: 'Pagamento no exterior',
+  international_payout_reversed: 'Pagamento no exterior devolvido', investment_buy: 'Compra na B3', investment_reversed: 'Devolução de compra na B3', investment_settlement: 'Liquidação na B3',
   instant_release: 'Venda liberada na hora', scheduled_release: 'Venda liberada na data', transfer: 'Transferência', reserve_release: 'Reserva de garantia devolvida',
   shortfall_recovery: 'Valor em aberto quitado', suspense_allocation: 'Acerto de conciliação',
 };
@@ -485,6 +493,17 @@ const CANCELED = {
 const LATE = { pending: 'em devolução ao cliente', returned: 'devolvido ao cliente', failed: 'o banco não conseguiu devolver; a operação da goonersPAY está cuidando' };
 const lateText = (p) => `${brl(p.amount)} (${p.cause === 'paid_twice' ? 'pago de novo' : 'pago depois do cancelamento'}): ${LATE[p.status]}`;
 
+// Where a crypto payment stands once the transfer was seen (docs/02 §11.1).
+const CRYPTO_STEP = {
+  confirming: ['Aguardando a rede', 'O pagamento apareceu e a rede ainda não o confirmou; em Bitcoin isso pode passar de uma hora. Entregue o produto só depois da confirmação. O fim do prazo não cancela mais a cobrança: acompanhe em Pagamentos.'],
+  selling: ['Pago, em conversão', 'As moedas chegaram e estão sendo vendidas por reais. O valor entra assim que a venda terminar; acompanhe em Pagamentos.'],
+  held: ['Em verificação', 'O pagamento chegou e passa por uma verificação de segurança. O valor entra assim que ela terminar; acompanhe em Pagamentos.'],
+};
+const CRYPTO_STATE = {
+  confirming: 'a rede ainda não confirmou', selling: 'em conversão para reais', held: 'em verificação de segurança', blocked: 'recusado pela verificação de segurança',
+  late: 'chegou depois do prazo; a operação da goonersPAY está cuidando',
+};
+
 function showCharge(out, pi) {
   const a = pi.next_action || {};
   const status = h('p', { 'aria-live': 'polite' }, badge('Aguardando o pagamento', 'warn'));
@@ -496,7 +515,7 @@ function showCharge(out, pi) {
   }
   if (a.type === 'crypto_transfer') {
     const timer = h('span', { class: 'muted' });
-    countdown(a.expires_at, timer);
+    countdown(a.expires_at, timer, null, 'O prazo acabou: conferindo se o pagamento chegou…');
     body.push(qr(a.uri || a.address), kv([['Envie exatamente', `${a.amount} ${a.asset}`], ['Rede', a.network], ['Endereço', a.address], ['Memo', a.memo], ['Cotação', `${price(a.price)} por ${a.asset}`]]),
       h('p', {}, timer), copyButton(a.address, 'Copiar endereço'));
     if (S.env !== 'production') {
@@ -506,11 +525,16 @@ function showCharge(out, pi) {
     }
   }
   out.replaceChildren(card(null, ...body));
-  // Once it is over there is nothing left to pay: only the amount and how it ended stay.
+  // Once the customer paid, or it is over, there is nothing left to pay: only the amount and what is known stay.
+  let open = true;
+  const say = (...words) => {
+    status.replaceChildren(...words);
+    if (open) out.replaceChildren(card(null, body[0], status));
+    open = false;
+  };
   const end = (...words) => {
     clearInterval(poll);
-    status.replaceChildren(...words);
-    out.replaceChildren(card(null, body[0], status));
+    say(...words);
   };
   const poll = setInterval(async () => {
     try {
@@ -520,7 +544,8 @@ function showCharge(out, pi) {
       } else if (now.status === 'canceled' || now.status === 'failed') {
         end(badge('Não concluído', 'bad'), now.cancellation_reason === 'expired' ? ' A cobrança expirou sem pagamento.' : ' A cobrança foi cancelada; nenhum valor entrou.');
       } else if (now.status === 'processing' && pi.channel === 'crypto') {
-        status.replaceChildren(badge('Em verificação', 'warn'), ' O pagamento chegou e passa por uma verificação de segurança. O valor entra assim que ela terminar; acompanhe em Pagamentos.');
+        const [label, text] = CRYPTO_STEP[now.latest_attempt?.status] || CRYPTO_STEP.confirming;
+        say(badge(label, 'warn'), ' ', text);
       }
     } catch {
       /* keep polling */
@@ -571,7 +596,7 @@ views.payments = async () => {
     const cancelable = ['requires_payment_method', 'requires_action', 'captured'].includes(pi.status);
     out.replaceChildren(card(`Pagamento ${pi.id}`,
       kv([['Situação', statusOf(pi.status)[0]], ['Valor', brl(pi.amount)], ['Capturado', brl(pi.amount_captured)], ['Estornado', brl(pi.amount_refunded)], ['Forma', how(pi)],
-        ['Motivo do cancelamento', CANCELED[pi.cancellation_reason]], ['Pix fora de hora', pi.late_payments?.map(lateText).join('; ')],
+        ['Pagamento em cripto', pi.channel === 'crypto' ? CRYPTO_STATE[pi.latest_attempt?.status] : null], ['Motivo do cancelamento', CANCELED[pi.cancellation_reason]], ['Pix fora de hora', pi.late_payments?.map(lateText).join('; ')],
         ['Lojista', pi.merchant_id], ['Criado', when(pi.created_at)], ['Recibo (Nostr)', pi.receipt?.nostr_event_id]]),
       h('details', {}, h('summary', {}, 'Detalhes técnicos'), h('pre', { class: 'mono small' }, JSON.stringify(pi, null, 2))),
       refundable && h('div', { class: 'row' }, field('Estornar (R$)', refund)),
@@ -715,6 +740,34 @@ views.risk = async () => {
   return card('Análise de risco', h('p', { class: 'muted' }, 'Vendas que o escudo antifraude aprovou mas reteve, e terminais que ele congelou.'), field('Mostrar', status), out);
 };
 
+// ---- what became of something asked of an exchange, of the bank abroad or of the broker (docs/09 §2.1)
+
+const FAILED = {
+  refused: 'A instituição não aceitou o pedido.', not_received: 'O pedido não chegou à instituição.', network_fee: 'A taxa da rede está alta demais agora; tente mais tarde.',
+  returned: 'O banco no exterior devolveu o pagamento.', canceled: 'A operação da goonersPAY encerrou o pedido.',
+};
+const failedText = (x, back) => `${FAILED[x.failure_reason] || ''} ${back}`.trim();
+const WAITING = 'A resposta da instituição ainda não chegou. A quantia fica reservada, e a plataforma confere a cada minuto. Não peça de novo.';
+
+/** Shows how a request ended, or keeps asking until that is known. say: done, partial and back (what a partial or no execution means for the money), note(x) and rows(x). */
+function follow(out, first, path, say) {
+  const show = (x) => {
+    const [label, tone, text] = x.status === 'processing' ? ['Em processamento', 'warn', WAITING] : x.status === 'failed' ? ['Não foi feito', 'bad', failedText(x, say.back)]
+      : [say.done, 'ok', x.partial ? say.partial : say.note && say.note(x)];
+    out.replaceChildren(card(null, h('p', { 'aria-live': 'polite' }, badge(label, tone), ' ', text || ''), kv([...say.rows(x), ['Identificador', x.id]])));
+    return x.status !== 'processing';
+  };
+  if (show(first)) return;
+  const poll = setInterval(async () => {
+    try {
+      if (show(await api('GET', path))) clearInterval(poll);
+    } catch {
+      /* keep asking */
+    }
+  }, 5000);
+  S.timers.push(poll);
+}
+
 // ---- conversions (crypto and foreign currency share the quote → confirm flow)
 
 function conversionForm(assetsList, title, note) {
@@ -737,8 +790,13 @@ function conversionForm(assetsList, title, note) {
       if (!q) return;
       const timer = h('span', { class: 'muted' });
       const confirm = h('button', { class: 'primary', type: 'button', onclick: async (ev2) => {
-        const x = await act(ev2.target, () => api('POST', `/v1/conversions/${q.id}/execute`), 'Conversão concluída.');
-        if (x) out.replaceChildren(card('Concluído', kv([['Ativo', `${x.amount} ${x.asset}`], ['Total', brl(x.total)]])));
+        const x = await act(ev2.target, () => api('POST', `/v1/conversions/${q.id}/execute`));
+        if (x) {
+          follow(out, x, `/v1/conversions/${q.id}`, {
+            done: 'Conversão concluída', partial: 'Só esta parte foi negociada; o resto voltou para o saldo.', back: 'A quantia voltou para o saldo.',
+            rows: (r) => [['Ativo', `${r.amount} ${r.asset}`], [q.side === 'buy' ? 'Sai da conta' : 'Entra na conta', r.status === 'failed' ? null : brl(r.total)]],
+          });
+        }
       } }, 'Confirmar');
       out.replaceChildren(card('Confira antes de confirmar', kv([
         [q.side === 'buy' ? 'Você recebe' : 'Você vende', `${q.amount} ${q.asset}`], ['Preço', price(q.price)], ['Valor', brl(q.brl_units)], ['Tarifa', brl(q.fee)],
@@ -760,6 +818,7 @@ views.crypto = async () => {
   const vaspRow = h('div', { class: 'row', hidden: true }, field('Corretora de destino', w.vaspName), field('LEI da corretora', w.vaspLEI), field('País', w.vaspCountry));
   w.owner.addEventListener('change', () => { ownerRow.hidden = w.owner.value === 'self'; });
   w.kind.addEventListener('change', () => { vaspRow.hidden = w.kind.value !== 'exchange'; });
+  const sent = h('div');
   const withdrawal = () => {
     const body = { merchant_id: S.merchant.id, asset: w.asset.value, network: w.network.value, address: w.address.value.trim(), memo: w.memo.value.trim(),
       amount: parseQuantity(w.amount.value), destination_type: w.kind.value };
@@ -784,8 +843,14 @@ views.crypto = async () => {
       h('div', { class: 'actions' }, h('button', { class: 'danger', type: 'button', onclick: async (ev) => {
         if (!(Number(parseQuantity(w.amount.value)) > 0)) return badQuantity();
         const r = await act(ev.target, withdrawal);
-        if (r) flash('success', 'Envio solicitado.', r.travel_rule ? (r.travel_rule.status === 'accepted' ? 'A corretora de destino aceitou os dados da regra de viagem.' : 'A declaração do titular ficou registrada.') : '');
-      } }, 'Enviar'))),
+        if (r) {
+          follow(sent, r, `/v1/crypto/withdrawals/${r.id}`, {
+            done: 'Enviado', back: 'A quantia e a taxa da rede voltaram para o saldo.',
+            note: (x) => (x.travel_rule ? (x.travel_rule.status === 'accepted' ? 'A corretora de destino aceitou os dados da regra de viagem.' : 'A declaração do titular ficou registrada.') : ''),
+            rows: (x) => [['Quantia', `${x.amount} ${x.asset}`], ['Rede', x.network], ['Endereço', x.address], ['Transação', x.txid]],
+          });
+        }
+      } }, 'Enviar')), sent),
   ];
 };
 
@@ -796,6 +861,7 @@ views.international = async () => {
     name: input({}), type: select([['business', 'Empresa'], ['private', 'Pessoa']]), country: input({ maxlength: 2, placeholder: 'US' }),
     iban: input({ placeholder: 'EUR/GBP' }), bic: input({}), routing: input({ placeholder: 'ABA (USD)' }), account: input({}), sort: input({ placeholder: 'GBP' }) };
   const credit = { currency: select([['USD', 'USD'], ['EUR', 'EUR'], ['GBP', 'GBP']]), amount: input({ value: '100.00' }) };
+  const sent = h('div');
   return [
     h('div', { class: 'grid' }, accts.data.map((a) => card(`Conta em ${a.currency}`, h('div', { class: 'hero money' }, `${a.amount} ${a.currency}`),
       h('h3', {}, 'Para receber do exterior'), kv([['Titular', a.receive.holder], ['Banco', a.receive.bank], ['IBAN', a.receive.iban], ['BIC/SWIFT', a.receive.bic], ['Routing (ABA)', a.receive.routing_number],
@@ -804,19 +870,54 @@ views.international = async () => {
     card('Pagar no exterior', h('div', { class: 'row' }, field('Moeda', p.currency), field('Valor', p.amount), field('Referência', p.reference)),
       h('div', { class: 'row' }, field('Beneficiário', p.name), field('Tipo', p.type), field('País', p.country)),
       h('div', { class: 'row' }, field('IBAN', p.iban), field('BIC', p.bic), field('Routing', p.routing), field('Conta', p.account), field('Sort code', p.sort)),
-      h('div', { class: 'actions' }, h('button', { class: 'primary', type: 'button', onclick: (ev) => !(Number(parseQuantity(p.amount.value)) > 0) ? badQuantity() : act(ev.target, () => api('POST', '/v1/international/payouts', {
-        merchant_id: S.merchant.id, currency: p.currency.value, amount: parseQuantity(p.amount.value), reference: p.reference.value,
-        beneficiary: { name: p.name.value, type: p.type.value, country: p.country.value.toUpperCase(), iban: p.iban.value, bic: p.bic.value, routing_number: p.routing.value, account_number: p.account.value, sort_code: p.sort.value },
-      }), 'Pagamento enviado.') }, 'Enviar pagamento'))),
+      h('div', { class: 'actions' }, h('button', { class: 'primary', type: 'button', onclick: async (ev) => {
+        if (!(Number(parseQuantity(p.amount.value)) > 0)) return badQuantity();
+        const r = await act(ev.target, () => api('POST', '/v1/international/payouts', {
+          merchant_id: S.merchant.id, currency: p.currency.value, amount: parseQuantity(p.amount.value), reference: p.reference.value,
+          beneficiary: { name: p.name.value, type: p.type.value, country: p.country.value.toUpperCase(), iban: p.iban.value, bic: p.bic.value, routing_number: p.routing.value, account_number: p.account.value, sort_code: p.sort.value },
+        }));
+        if (r) {
+          follow(sent, r, `/v1/international/payouts/${r.id}`, {
+            done: 'Pagamento enviado', back: 'O valor e a tarifa voltaram para o saldo.', note: () => 'Se o banco no exterior devolver o pagamento, o valor e a tarifa voltam para o saldo.',
+            rows: (x) => [['Beneficiário', x.beneficiary.name], ['Valor', `${x.amount} ${x.currency}`], ['Tarifa', `${x.fee} ${x.currency}`], ['Referência', x.reference]],
+          });
+        }
+      } }, 'Enviar pagamento')), sent),
     S.env !== 'production' ? card('Sandbox: receber do exterior', h('div', { class: 'row' }, field('Moeda', credit.currency), field('Valor', credit.amount)),
-      h('div', { class: 'actions' }, h('button', { type: 'button', onclick: async (ev) => (await act(ev.target, () => api('POST', '/v1/sandbox/international/credits', { merchant_id: S.merchant.id, currency: credit.currency.value, amount: parseQuantity(credit.amount.value) || credit.amount.value, payer: 'Cliente no exterior' }), 'Crédito recebido.')) && render() }, 'Simular crédito'))) : null,
+      h('div', { class: 'actions' }, h('button', { type: 'button', onclick: async (ev) => (await act(ev.target, () => api('POST', '/v1/sandbox/international/credits', { merchant_id: S.merchant.id, currency: credit.currency.value, amount: parseQuantity(credit.amount.value) || credit.amount.value, payer: 'Cliente no exterior' }))) && rerender('success', 'Crédito recebido.') }, 'Simular crédito'))) : null,
   ];
 };
+
+/** What became of an order at the broker, as a message. */
+function orderText(x) {
+  const back = x.side === 'buy' ? 'ao saldo' : 'à carteira';
+  if (x.status === 'processing') return ['info', 'Ordem em processamento.', WAITING];
+  if (x.status === 'failed') return ['error', 'A ordem não foi executada.', failedText(x, `${x.side === 'buy' ? 'O valor voltou' : 'As ações voltaram'} ${back}.`)];
+  return ['success', 'Ordem executada.', x.partial ? `Só uma parte foi negociada: ${x.quantity} ${x.ticker}. O resto voltou ${back}.` : ''];
+}
+const orderBadge = (x) => (x.status === 'processing' ? badge('em processamento', 'warn')
+  : x.status === 'failed' ? [badge('não executada', 'bad'), h('br'), h('span', { class: 'muted small' }, FAILED[x.failure_reason] || '')]
+    : [x.status === 'settled' ? badge('liquidada', 'ok') : badge(`liquida ${relDay(x.settles_on)}`, 'warn'), x.partial ? [' ', badge('parcial', 'info')] : null]);
 
 views.investments = async () => {
   if (!S.merchant) return needMerchant();
   const prof = await api('GET', `/v1/investments/profile?merchant_id=${S.merchant.id}`).catch(() => null);
-  const pf = await api('GET', `/v1/investments/positions?merchant_id=${S.merchant.id}`);
+  const wallet = h('div');
+  let poll = null;
+  const loadWallet = async () => {
+    const pf = await api('GET', `/v1/investments/positions?merchant_id=${S.merchant.id}`);
+    wallet.replaceChildren(card('Carteira', pf.positions.length ? h('div', { class: 'table-wrap' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Ativo'), h('th', { class: 'num' }, 'Qtd.'), h('th', { class: 'num' }, 'Custo'), h('th', { class: 'num' }, 'Valor'), h('th', { class: 'num' }, 'Resultado'))),
+      h('tbody', {}, pf.positions.map((p) => h('tr', {}, h('td', {}, p.ticker, h('br'), h('span', { class: 'muted small' }, p.name || '')), h('td', { class: 'num' }, p.quantity), h('td', { class: 'num' }, brl(p.cost)),
+        h('td', { class: 'num' }, p.value != null ? brl(p.value) : '—'), h('td', { class: 'num ' + ((p.result || 0) >= 0 ? 'pos' : 'neg') }, p.result != null ? brl(p.result) : '—'))))))
+      : h('p', { class: 'muted' }, 'Sem posições.'),
+      pf.orders.length ? [h('h3', {}, 'Ordens'), h('div', { class: 'table-wrap' }, h('table', {}, h('tbody', {}, pf.orders.map((x) => h('tr', {}, h('td', {}, `${x.side === 'buy' ? 'Compra' : 'Venda'} ${x.quantity} ${x.ticker}`),
+        h('td', { class: 'num' }, x.status === 'failed' || !x.total ? '—' : brl(x.total)), h('td', {}, orderBadge(x)))))))] : null));
+    // An order the broker has not answered for is looked at again until it has.
+    const open = pf.orders.some((x) => x.status === 'processing');
+    if (open && !poll) S.timers.push(poll = setInterval(() => loadWallet().catch(() => {}), 5000));
+    if (!open) poll = clearInterval(poll);
+  };
+  await loadWallet();
   const q = (name, opts) => {
     const sel = select(opts.map((o, i) => [String(i), o]), { name });
     sel.value = String(prof?.answers?.[name] ?? 0); // the answers on file, so a change starts from them
@@ -830,7 +931,7 @@ views.investments = async () => {
     card('Perfil de investidor', prof ? h('p', {}, 'Seu perfil: ', badge(prof.profile, prof.profile === 'conservador' ? 'warn' : 'ok')) : h('p', { class: 'muted' }, 'Responda para investir (Resolução CVM 30).'),
       h('div', { class: 'row' }, field('Por quanto tempo o dinheiro pode ficar investido?', answers.horizon), field('Quanto de perda você aceita?', answers.tolerance), field('Experiência com renda variável', answers.experience)),
       h('div', { class: 'actions' }, h('button', { type: 'button', onclick: async (ev) => (await act(ev.target, () => api('PUT', '/v1/investments/profile', { merchant_id: S.merchant.id,
-        answers: { horizon: +answers.horizon.value, tolerance: +answers.tolerance.value, experience: +answers.experience.value } }), 'Perfil salvo.')) && render() }, 'Salvar perfil'))),
+        answers: { horizon: +answers.horizon.value, tolerance: +answers.tolerance.value, experience: +answers.experience.value } }))) && rerender('success', 'Perfil salvo.') }, 'Salvar perfil'))),
     card('Ordem na B3', h('p', { class: 'muted' }, 'Ações negociam em lotes de 100; o que sobrar vai ao mercado fracionário (ex.: PETR4F). A compra sai da conta agora; a venda entra em D+2.'),
       h('div', { class: 'row' }, field('Ticker', o.ticker), field('Operação', o.side), field('Quantidade', o.qty)), quoteOut,
       h('div', { class: 'actions' },
@@ -838,14 +939,14 @@ views.investments = async () => {
           const x = await act(ev.target, () => api('GET', `/v1/investments/quotes/${encodeURIComponent(o.ticker.value.trim().toUpperCase())}`));
           if (x) quoteOut.textContent = `${x.ticker} · ${x.name}: ${price(x.last)} (lote ${x.lot}). Estimativa para ${o.qty.value}: ${brl(Math.round(Number(x.last) * 100 * Number(o.qty.value)))} mais taxas da B3. ${x.market_open ? 'Pregão aberto.' : 'Pregão fechado.'}`;
         } }, 'Cotar'),
-        h('button', { class: 'primary', type: 'button', onclick: async (ev) => (await act(ev.target, () => api('POST', '/v1/investments/orders', { merchant_id: S.merchant.id, ticker: o.ticker.value.trim().toUpperCase(),
-          side: o.side.value, quantity: parseInt(o.qty.value, 10) }), 'Ordem executada.')) && render() }, 'Enviar ordem'))),
-    card('Carteira', pf.positions.length ? h('div', { class: 'table-wrap' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Ativo'), h('th', { class: 'num' }, 'Qtd.'), h('th', { class: 'num' }, 'Custo'), h('th', { class: 'num' }, 'Valor'), h('th', { class: 'num' }, 'Resultado'))),
-      h('tbody', {}, pf.positions.map((p) => h('tr', {}, h('td', {}, p.ticker, h('br'), h('span', { class: 'muted small' }, p.name || '')), h('td', { class: 'num' }, p.quantity), h('td', { class: 'num' }, brl(p.cost)),
-        h('td', { class: 'num' }, p.value != null ? brl(p.value) : '—'), h('td', { class: 'num ' + ((p.result || 0) >= 0 ? 'pos' : 'neg') }, p.result != null ? brl(p.result) : '—'))))))
-      : h('p', { class: 'muted' }, 'Sem posições.'),
-      pf.orders.length ? [h('h3', {}, 'Ordens'), h('div', { class: 'table-wrap' }, h('table', {}, h('tbody', {}, pf.orders.map((x) => h('tr', {}, h('td', {}, `${x.side === 'buy' ? 'Compra' : 'Venda'} ${x.quantity} ${x.ticker}`),
-        h('td', { class: 'num' }, brl(x.total)), h('td', {}, x.status === 'settled' ? badge('liquidada', 'ok') : badge(`liquida ${relDay(x.settles_on)}`, 'warn')))))))] : null),
+        h('button', { class: 'primary', type: 'button', onclick: async (ev) => {
+          const x = await act(ev.target, () => api('POST', '/v1/investments/orders', { merchant_id: S.merchant.id, ticker: o.ticker.value.trim().toUpperCase(), side: o.side.value, quantity: parseInt(o.qty.value, 10) }));
+          if (!x) return;
+          flash(...orderText(x));
+          o.ticker.value = '';
+          loadWallet().catch(() => {});
+        } }, 'Enviar ordem'))),
+    wallet,
   ];
 };
 

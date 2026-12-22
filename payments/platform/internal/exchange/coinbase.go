@@ -29,6 +29,8 @@ type Coinbase struct {
 	Key     *ecdsa.PrivateKey
 	Client  *http.Client
 	Now     func() time.Time
+
+	lots lotCache
 }
 
 // ParseCoinbaseKey reads the EC private key Coinbase issues (PEM, SEC 1 or PKCS #8).
@@ -112,13 +114,13 @@ func (c *Coinbase) do(ctx context.Context, method, path string, q url.Values, bo
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
-	return doJSON(httpClient(c.Client), req, out, func(b []byte) error {
+	return doJSON(httpClient(c.Client), req, out, func(status int, b []byte) error {
 		var e struct {
 			Error   string `json:"error"`
 			Message string `json:"message"`
 		}
 		if json.Unmarshal(b, &e) == nil && (e.Error != "" || e.Message != "") {
-			return fmt.Errorf("coinbase: %s %s", e.Error, e.Message)
+			return fmt.Errorf("coinbase: %s %s: %w", e.Error, e.Message, &statusError{status, method, path})
 		}
 		return nil
 	})
@@ -146,16 +148,74 @@ func (c *Coinbase) Book(ctx context.Context, base, quote string) (Book, error) {
 	return Book{Exchange: c.Name(), Base: base, Quote: quote, Bid: pb.Bids[0].Price, Ask: pb.Asks[0].Price, At: time.Now()}, nil
 }
 
+// Lot implements Exchange (GET /api/v3/brokerage/products/{product_id}).
+func (c *Coinbase) Lot(ctx context.Context, base, quote string) (Lot, error) {
+	return c.lots.get(base+"-"+quote, func() (Lot, error) {
+		var r struct {
+			Step     string `json:"base_increment"`
+			Min      string `json:"base_min_size"`
+			MinQuote string `json:"quote_min_size"`
+		}
+		if err := c.do(ctx, http.MethodGet, "/api/v3/brokerage/products/"+base+"-"+quote, nil, nil, &r); err != nil {
+			return Lot{}, err
+		}
+		var l Lot
+		var err error
+		if l.Step, err = size(r.Step, base); err != nil {
+			return Lot{}, err
+		}
+		if l.Min, err = size(r.Min, base); err != nil {
+			return Lot{}, err
+		}
+		l.MinQuote, err = size(r.MinQuote, quote)
+		return l, err
+	})
+}
+
+// coinbaseOrder is an order as Coinbase shows it.
+type coinbaseOrder struct {
+	OrderID       string `json:"order_id"`
+	ClientOrderID string `json:"client_order_id"`
+	Status        string `json:"status"`
+	FilledSize    string `json:"filled_size"`
+	FilledValue   string `json:"filled_value"`
+	TotalFees     string `json:"total_fees"`
+}
+
+// fill reads an order that ended. A canceled or expired one can have traded in part.
+func (c *Coinbase) fill(o Order, r coinbaseOrder) (Fill, error) {
+	f := Fill{Exchange: c.Name(), OrderID: r.OrderID, ClientID: o.ClientID, FeeAsset: o.Quote}
+	switch r.Status {
+	case "FILLED", "CANCELLED", "EXPIRED", "FAILED":
+	default: // PENDING, OPEN, QUEUED and the like
+		return Fill{}, fmt.Errorf("coinbase: order %s is still %s", r.OrderID, r.Status)
+	}
+	var err error
+	if f.BaseUnits, err = size(r.FilledSize, o.Base); err != nil {
+		return Fill{}, err
+	}
+	if f.QuoteUnits, err = size(r.FilledValue, o.Quote); err != nil {
+		return Fill{}, err
+	}
+	if f.FeeUnits, err = size(r.TotalFees, o.Quote); err != nil {
+		return Fill{}, err
+	}
+	if f.BaseUnits == 0 {
+		return Fill{}, refused("coinbase: order %s is %s with nothing executed", r.OrderID, r.Status)
+	}
+	return f, nil
+}
+
 // Market implements Exchange: a market IOC order, then its historical record for the fill.
 func (c *Coinbase) Market(ctx context.Context, o Order) (Fill, error) {
 	if err := o.validate(); err != nil {
 		return Fill{}, err
 	}
-	size := map[string]string{}
+	amount := map[string]string{}
 	if o.BaseUnits > 0 {
-		size["base_size"] = trimmed(o.BaseUnits, o.Base)
+		amount["base_size"] = trimmed(o.BaseUnits, o.Base)
 	} else {
-		size["quote_size"] = trimmed(o.QuoteUnits, o.Quote)
+		amount["quote_size"] = trimmed(o.QuoteUnits, o.Quote)
 	}
 	var placed struct {
 		Success         bool `json:"success"`
@@ -165,39 +225,63 @@ func (c *Coinbase) Market(ctx context.Context, o Order) (Fill, error) {
 		ErrorResponse struct {
 			Error   string `json:"error"`
 			Message string `json:"message"`
+			Reason  string `json:"new_order_failure_reason"`
 		} `json:"error_response"`
 	}
 	req := map[string]any{"client_order_id": o.ClientID, "product_id": o.Base + "-" + o.Quote, "side": strings.ToUpper(o.Side),
-		"order_configuration": map[string]any{"market_market_ioc": size}}
+		"order_configuration": map[string]any{"market_market_ioc": amount}}
 	if err := c.do(ctx, http.MethodPost, "/api/v3/brokerage/orders", nil, req, &placed); err != nil {
-		return Fill{}, err
+		return Fill{}, verdict(err)
 	}
 	if !placed.Success {
-		return Fill{}, fmt.Errorf("coinbase: %s %s", placed.ErrorResponse.Error, placed.ErrorResponse.Message)
+		e := placed.ErrorResponse
+		return Fill{}, refused("coinbase: %s %s %s", e.Error, e.Reason, e.Message)
 	}
-	id := placed.SuccessResponse.OrderID
-	var h struct {
-		Order struct {
-			Status      string `json:"status"`
-			FilledSize  string `json:"filled_size"`
-			FilledValue string `json:"filled_value"`
-			TotalFees   string `json:"total_fees"`
-		} `json:"order"`
-	}
-	if err := c.do(ctx, http.MethodGet, "/api/v3/brokerage/orders/historical/"+url.PathEscape(id), nil, nil, &h); err != nil {
-		return Fill{}, err
-	}
-	if h.Order.Status != "FILLED" {
-		return Fill{}, fmt.Errorf("coinbase: order %s is %s", id, h.Order.Status)
-	}
-	f := Fill{Exchange: c.Name(), OrderID: id, ClientID: o.ClientID, FeeAsset: o.Quote}
-	var err error
-	if f.BaseUnits, err = decimal(h.Order.FilledSize, o.Base); err == nil {
-		if f.QuoteUnits, err = decimal(h.Order.FilledValue, o.Quote); err == nil {
-			f.FeeUnits, err = decimal(h.Order.TotalFees, o.Quote)
+	path := "/api/v3/brokerage/orders/historical/" + url.PathEscape(placed.SuccessResponse.OrderID)
+	for attempt := 0; ; attempt++ { // a market order ends at once; give it a moment
+		var h struct {
+			Order coinbaseOrder `json:"order"`
+		}
+		if err := c.do(ctx, http.MethodGet, path, nil, nil, &h); err != nil {
+			return Fill{}, err
+		}
+		f, err := c.fill(o, h.Order)
+		if err == nil || errors.Is(err, ErrRefused) || attempt == 4 {
+			return f, err
+		}
+		select {
+		case <-ctx.Done():
+			return Fill{}, ctx.Err()
+		case <-time.After(200 * time.Millisecond):
 		}
 	}
-	return f, err
+}
+
+// FindOrder implements Exchange. Coinbase does not filter orders by the client's ID, but shows it:
+// the product's orders of those minutes are read through.
+func (c *Coinbase) FindOrder(ctx context.Context, o Order) (Fill, error) {
+	q := url.Values{"product_ids": {o.Base + "-" + o.Quote}, "limit": {"250"},
+		"start_date": {o.PlacedAt.Add(-5 * time.Minute).UTC().Format(time.RFC3339)}, "end_date": {o.PlacedAt.Add(5 * time.Minute).UTC().Format(time.RFC3339)}}
+	for range 100 {
+		var r struct {
+			Orders  []coinbaseOrder `json:"orders"`
+			HasNext bool            `json:"has_next"`
+			Cursor  string          `json:"cursor"`
+		}
+		if err := c.do(ctx, http.MethodGet, "/api/v3/brokerage/orders/historical/batch", q, nil, &r); err != nil {
+			return Fill{}, err
+		}
+		for _, x := range r.Orders {
+			if x.ClientOrderID == o.ClientID {
+				return c.fill(o, x)
+			}
+		}
+		if !r.HasNext || r.Cursor == "" {
+			return Fill{}, ErrNotFound
+		}
+		q.Set("cursor", r.Cursor)
+	}
+	return Fill{}, errors.New("coinbase: more than 100 pages of orders in ten minutes")
 }
 
 // DepositAddress implements Exchange (not through Advanced Trade).
@@ -211,8 +295,13 @@ func (c *Coinbase) Deposits(context.Context, string, time.Time) ([]Deposit, erro
 }
 
 // Withdraw implements Exchange (not through Advanced Trade).
-func (c *Coinbase) Withdraw(context.Context, Withdrawal) (string, error) {
-	return "", fmt.Errorf("%w: coinbase withdrawals go through the v2 wallet API", ErrUnsupported)
+func (c *Coinbase) Withdraw(context.Context, Withdrawal) (Transfer, error) {
+	return Transfer{}, refused("%w: coinbase withdrawals go through the v2 wallet API", ErrUnsupported)
+}
+
+// FindWithdrawal implements Exchange (not through Advanced Trade).
+func (c *Coinbase) FindWithdrawal(context.Context, Withdrawal) (Transfer, error) {
+	return Transfer{}, ErrNotFound
 }
 
 // Balances implements Exchange (GET /api/v3/brokerage/accounts, every page): available plus

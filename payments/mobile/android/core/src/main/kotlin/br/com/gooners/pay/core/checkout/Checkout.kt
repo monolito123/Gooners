@@ -95,13 +95,18 @@ sealed interface CheckoutState {
     data class Cancelled(val amount: Money, val done: Boolean, val message: String, val sale: Approved? = null) : CheckoutState
     data class Declined(val amount: Money, val message: String) : CheckoutState
     /**
+     * The customer has sent the crypto payment: the network confirms it, then the coins are sold
+     * (step, docs/02 §11.1). The screen follows it, and the cashier may go on: the keypad does then.
+     */
+    data class Arriving(val amount: Money, val step: String, val offline: Boolean = false) : CheckoutState
+    /**
      * A crypto payment arrived and the platform is checking who sent it (docs/09 §6.5): the
      * sale is neither done nor lost. The cashier goes on; the sale shows in Vendas once cleared.
      */
     data class Reviewing(val amount: Money, val message: String) : CheckoutState
 
     /** No sale is under way or just made: another screen may take this one's place. */
-    val idle: Boolean get() = this is Entering || this is ChoosingMethod || this is Declined || this is Reviewing
+    val idle: Boolean get() = this is Entering || this is ChoosingMethod || this is Declined || this is Arriving || this is Reviewing
 }
 
 /** Issues the terminal's trace numbers, 000001..999999; the app persists the counter. */
@@ -438,21 +443,24 @@ class CheckoutController(
 
     /**
      * Keeps a QR code on screen until it is paid or runs out. A lost connection ends nothing:
-     * the customer pays with their own phone.
+     * the customer pays with their own phone. Crypto the customer has sent takes the code away,
+     * so that nobody pays it twice.
      */
     private suspend fun awaitPayment(sale: OpenSale, qr: CheckoutState) {
         _state.value = qr
         delay(pixPollMillis)
         val pi = openSales.follow(sale) { heard ->
+            val step = openSales.step(sale.intentId)
             _state.update {
-                when (it) {
-                    is CheckoutState.PixQr -> it.copy(offline = !heard)
-                    is CheckoutState.CryptoQr -> it.copy(offline = !heard)
+                when {
+                    step != null -> CheckoutState.Arriving(sale.amount, step, offline = !heard)
+                    it is CheckoutState.PixQr -> it.copy(offline = !heard)
+                    it is CheckoutState.CryptoQr -> it.copy(offline = !heard)
                     else -> it
                 }
             }
         }
-        val end = qrEnd(sale, pi)
+        val end = qrEnd(sale.copy(step = openSales.step(sale.intentId)), pi)
         close(sale, qrResult(end))
         show(end)
     }
@@ -479,12 +487,12 @@ class CheckoutController(
 
     /**
      * The screen goes on to something else. A QR code is given up, so that a payment that comes
-     * later goes back to the customer; a card that was sent may be charged, and is followed.
+     * later goes back to the customer; a card or crypto that was sent may be paid, and is followed.
      */
     private fun leave() {
         val sale = onScreen ?: return
         onScreen = null
-        if (sale.isCard) openSales.release(sale.intentId) else openSales.giveUp(sale.intentId)
+        if (sale.isCard || openSales.step(sale.intentId) != null) openSales.release(sale.intentId) else openSales.giveUp(sale.intentId)
     }
 
     /** How a sale ended that the screen was not following. */
@@ -566,9 +574,12 @@ class CheckoutController(
         /** What a Pix or crypto charge shows once it has ended. */
         private fun qrEnd(sale: OpenSale, pi: PaymentIntent): CheckoutState = when (pi.status) {
             "processing" -> CheckoutState.Reviewing(sale.amount, CRYPTO_REVIEW)
-            "canceled", "failed" -> CheckoutState.Declined(sale.amount,
-                if (sale.method == PayMethod.PIX) "O Pix expirou sem pagamento. Nenhum valor entrou. Gere um novo QR Code."
-                else "A cobrança em cripto expirou sem pagamento. Nenhum valor entrou. Gere outra.")
+            "canceled", "failed" -> CheckoutState.Declined(sale.amount, when {
+                sale.method == PayMethod.PIX -> "O Pix expirou sem pagamento. Nenhum valor entrou. Gere um novo QR Code."
+                pi.latestAttempt?.status == "blocked" -> Wording.BLOCKED
+                sale.step != null -> Wording.UNCONFIRMED
+                else -> "A cobrança em cripto expirou sem pagamento. Nenhum valor entrou. Gere outra."
+            })
             else -> CheckoutState.Approved(sale.amount, sale.label.ifEmpty { sale.method.label }, pi.receipt?.claimUrl, null, true,
                 intentId = sale.intentId, paidWith = sale.method)
         }
@@ -602,6 +613,7 @@ class CheckoutController(
             is CheckoutState.Undoing -> Money.zero()
             is CheckoutState.Cancelled -> Money.zero()
             is CheckoutState.Declined -> s.amount
+            is CheckoutState.Arriving -> Money.zero()
             is CheckoutState.Reviewing -> Money.zero()
         }
     }

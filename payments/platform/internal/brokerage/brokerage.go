@@ -53,11 +53,28 @@ type Execution struct {
 type Broker interface {
 	Name() string
 	Quote(ctx context.Context, ticker string) (Quote, error)
+	// Place sends an order; the same ClientID trades once. ErrRefused means that nothing was
+	// traded and nothing will be. After any other error it may have been: Find tells.
 	Place(ctx context.Context, o Order) (Execution, error)
+	// Find is what an order asked for before did. ErrNotFound is one the broker has never seen,
+	// final only from LostAfter on: a request on its way can still arrive.
+	Find(ctx context.Context, o Order) (Execution, error)
 }
 
-// ErrMarketClosed is an order outside the trading session.
-var ErrMarketClosed = errors.New("brokerage: B3 is closed")
+var (
+	// ErrRefused is an order the broker did not carry out and will not.
+	ErrRefused = errors.New("brokerage: refused")
+	// ErrNotFound is an order the broker has no record of.
+	ErrNotFound = errors.New("brokerage: the broker has no record of the order")
+)
+
+// LostAfter is how long after an order without an answer a missing record means that the broker
+// never received it.
+const LostAfter = 2 * time.Minute
+
+func refused(format string, args ...any) error {
+	return fmt.Errorf("%w: %w", ErrRefused, fmt.Errorf(format, args...))
+}
 
 // ---------------------------------------------------------------- B3 rules
 
@@ -187,14 +204,43 @@ func Fees(gross int64) int64 { return (gross*B3FeeBasisPointsX100 + 999_999) / 1
 // Memory is a broker in memory: last prices the operator sets, fills at them, B3's fees
 // and no brokerage fee. The session check is the caller's.
 type Memory struct {
-	mu     sync.Mutex
-	prices map[string]Quote
-	fills  map[string]Execution
+	mu      sync.Mutex
+	prices  map[string]Quote
+	fills   map[string]Execution
+	refused map[string]bool // by client ID
+	next    []Trouble       // what goes wrong with the next orders
 }
+
+// Trouble is what goes wrong with an order.
+type Trouble string
+
+// The troubles a real broker gives.
+const (
+	None       Trouble = ""
+	LoseAnswer Trouble = "lose_answer" // it is carried out, and the answer never comes
+	LoseAsking Trouble = "lose_asking" // it never arrives
+	Refuse     Trouble = "refuse"
+)
+
+// Next sets what goes wrong with the next orders, in order.
+func (m *Memory) Next(ts ...Trouble) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.next = append(m.next, ts...)
+}
+
+// Orders is how many orders were carried out.
+func (m *Memory) Orders() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.fills)
+}
+
+var errNoAnswer = errors.New("sandbox: no answer")
 
 // NewMemory returns a broker with the sandbox's reference prices.
 func NewMemory() *Memory {
-	m := &Memory{prices: map[string]Quote{}, fills: map[string]Execution{}}
+	m := &Memory{prices: map[string]Quote{}, fills: map[string]Execution{}, refused: map[string]bool{}}
 	for t, v := range map[string][2]string{
 		"PETR4": {"PETROBRAS PN", "38.50"}, "VALE3": {"VALE ON", "61.20"}, "ITUB4": {"ITAUUNIBANCO PN", "34.10"},
 		"BBAS3": {"BRASIL ON", "27.80"}, "WEGE3": {"WEG ON", "52.40"}, "BOVA11": {"ISHARES BOVA CI", "127.50"},
@@ -235,24 +281,51 @@ func (m *Memory) Quote(_ context.Context, ticker string) (Quote, error) {
 
 // Place implements Broker.
 func (m *Memory) Place(ctx context.Context, o Order) (Execution, error) {
-	m.mu.Lock()
-	if e, ok := m.fills[o.ClientID]; ok {
-		m.mu.Unlock()
-		return e, nil
-	}
-	m.mu.Unlock()
 	q, err := m.Quote(ctx, o.Ticker)
 	if err != nil {
-		return Execution{}, err
+		return Execution{}, refused("%w", err)
 	}
 	gross, err := Cost(o.Quantity, q.Last)
 	if err != nil {
-		return Execution{}, err
+		return Execution{}, refused("%w", err)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if e, ok := m.fills[o.ClientID]; ok {
+		return e, nil
+	}
+	if m.refused[o.ClientID] {
+		return Execution{}, refused("sandbox: the order was refused")
+	}
+	trouble := None
+	if len(m.next) > 0 {
+		trouble, m.next = m.next[0], m.next[1:]
+	}
+	switch trouble {
+	case LoseAsking:
+		return Execution{}, errNoAnswer
+	case Refuse:
+		m.refused[o.ClientID] = true
+		return Execution{}, refused("sandbox: the order was refused")
 	}
 	e := Execution{OrderID: ids.New("brk"), ClientID: o.ClientID, Ticker: o.Ticker, Side: o.Side, Quantity: o.Quantity, Price: q.Last,
 		GrossCents: gross, FeesCents: Fees(gross)}
-	m.mu.Lock()
 	m.fills[o.ClientID] = e
-	m.mu.Unlock()
+	if trouble == LoseAnswer {
+		return Execution{}, errNoAnswer
+	}
 	return e, nil
+}
+
+// Find implements Broker.
+func (m *Memory) Find(_ context.Context, o Order) (Execution, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if e, ok := m.fills[o.ClientID]; ok {
+		return e, nil
+	}
+	if m.refused[o.ClientID] {
+		return Execution{}, refused("sandbox: the order was refused")
+	}
+	return Execution{}, ErrNotFound
 }
