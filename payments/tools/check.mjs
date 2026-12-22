@@ -157,7 +157,10 @@ check(!verifyInclusion(hexToBytes(sc.lines[1].receipt_event_id), 0, proof.statem
 const prevRoot = examples['7715-transparency-root-2026-10-28.json'];
 check(rootContent.prev === prevRoot.id && rootEv.tags.some((t) => t[0] === 'e' && t[1] === prevRoot.id && t[3] === 'prev'), 'root chain: 2026-10-29 → 2026-10-28');
 const K = Object.fromEntries(examples['keys.json'].keys.map((k) => [k.role, k.pubkey]));
-check(statement.pubkey === K['platform-receipts'] && rootEv.pubkey === K['platform-transparency'], 'statement and root signed by the published platform keys');
+const head = examples['7716-audit-head.json'];
+const headBefore = examples['7716-audit-head-first.json'];
+check(JSON.parse(head.content).prev === headBefore.id && head.tags.some((t) => t[0] === 'e' && t[1] === headBefore.id && t[3] === 'prev'), 'audit heads: each names the one before');
+check(statement.pubkey === K['platform-receipts'] && [rootEv, head].every((e) => e.pubkey === K['platform-transparency']), 'statement, root and audit head signed by the published platform keys');
 {
   const { inner, seal, wrap } = examples['14-merchant-notice.json'];
   const shown = docJson.find((j) => j.doc.endsWith('03-nostr-layer.md') && j.value.kind === 14)?.value;

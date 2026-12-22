@@ -113,7 +113,7 @@ var log = slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: sl
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: platform serve|migrate|apikey|integrations|login|whoami|verify-ledger|release-due|settle|close-day|merchant-status|merchant-risk|merchant-tier|downgrades|downgrade-clear|root-rebinds|root-rebind|root-rebind-decide|root-rebind-code|app-versions|app-block|app-unblock|terminal-revoke|apikey-list|apikey-revoke|oauth-client|kyb|kyb-recheck|disputes-import|disputes-list|dispute-show|dispute-filed|write-off|recon-card|recon-pix|recon-exceptions|recon-resolve|recon-allocate|recon-custody|nostr-republish|outcomes|outcome-decide|deposit-decide|credit-decide|decripto|decripto-filed|compliance-cases|compliance-decide|audit-verify")
+		fmt.Fprintln(os.Stderr, "usage: platform serve|migrate|apikey|integrations|login|whoami|verify-ledger|release-due|settle|close-day|merchant-status|merchant-risk|merchant-tier|downgrades|downgrade-clear|root-rebinds|root-rebind|root-rebind-decide|root-rebind-code|app-versions|app-block|app-unblock|terminal-revoke|apikey-list|apikey-revoke|oauth-client|kyb|kyb-recheck|disputes-import|disputes-list|dispute-show|dispute-filed|write-off|recon-card|recon-pix|recon-exceptions|recon-resolve|recon-allocate|recon-custody|nostr-republish|outcomes|outcome-decide|deposit-decide|credit-decide|decripto|decripto-filed|compliance-cases|compliance-decide|audit-verify|audit-accept")
 		os.Exit(2)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -573,7 +573,7 @@ func serve(ctx context.Context) error {
 			deps.TravelRule = travelrule.Sandbox{}
 		}
 	}
-	svc := payments.New(payments.Config{Env: c.Env, AcquirerID: c.AcquirerID, PixKey: c.PixKey, RelayURL: firstOr(c.RelaysPublic, ""), InboxAddress: inboxAddress(c.PublicURL), RootMirrors: c.RootMirrors, MaxPaymentAmount: c.MaxPaymentAmount, TransparencyPadTo: c.TransparencyPadTo, PlatformDocument: c.PlatformDocument, RiskMode: c.RiskMode,
+	svc := payments.New(payments.Config{Env: c.Env, AcquirerID: c.AcquirerID, PixKey: c.PixKey, RelayURL: firstOr(c.RelaysPublic, ""), InboxAddress: inboxAddress(c.PublicURL), RootMirrors: c.RootMirrors, TransparencyKeys: c.FormerTransparencyKeys, MaxPaymentAmount: c.MaxPaymentAmount, TransparencyPadTo: c.TransparencyPadTo, PlatformDocument: c.PlatformDocument, RiskMode: c.RiskMode,
 		Limits: c.Advances.Limits, ReserveDays: c.Advances.ReserveDays, Programmes: c.Advances.Programmes, RebindHold: c.RebindHold,
 		ReportingName: c.ReportingName, ReportingURL: c.ReportingURL, PlatformLEI: c.PlatformLEI, TravelRuleThreshold: c.TravelRuleThreshold, TravelRuleReview: c.TravelRuleReview, TravelRuleRetention: c.TravelRuleRetention,
 		CryptoFeeBps: c.CryptoFeeBps, CryptoSpreadBps: c.CryptoSpreadBps, FXFeeBps: c.FXFeeBps, FXSpreadBps: c.FXSpreadBps, IOFOutBps: c.IOFOutBps, IOFInBps: c.IOFInBps,

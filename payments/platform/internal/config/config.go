@@ -26,6 +26,7 @@ import (
 	"github.com/monolito123/Gooners/payments/platform/internal/pricing"
 	"github.com/monolito123/Gooners/payments/platform/internal/risk"
 	"github.com/monolito123/Gooners/payments/platform/internal/travelrule"
+	"github.com/monolito123/Gooners/payments/platform/pkg/nostr"
 )
 
 // Environments.
@@ -113,7 +114,7 @@ type Config struct {
 	// InboxSecret is the key that writes to merchants on Nostr (docs/03 §5), in the sandbox; the
 	// signer holds it elsewhere.
 	InboxSecret        []byte
-	TransparencySecret []byte // signs the daily public roots (kind 7715)
+	TransparencySecret []byte // signs the daily public roots (kind 7715) and the audit trail's heads (7716)
 
 	// Key custody (integration/hsm.md). KEKProvider is local (VAULT_KEK_HEX: the sandbox), aws-kms
 	// or gcp-kms, with KEKKeyID. Card data from terminals: the phones' development format
@@ -209,7 +210,7 @@ type Config struct {
 	// OTSExplorer the Esplora API their blocks are read from (your own node's, or a public one).
 	OTSCalendars []string
 	OTSExplorer  string
-	// The audit trail's daily copies (integration point 33): an S3 bucket created with Object
+	// The audit trail's hourly copies (integration point 33): an S3 bucket created with Object
 	// Lock (AWS_REGION), a key prefix, and an endpoint only for S3-compatible stores.
 	AuditExportBucket, AuditExportPrefix, AuditExportEndpoint string
 	// ReportingName and ReportingURL identify the platform in the DeCripto (record 0000).
@@ -245,9 +246,12 @@ type Config struct {
 	// when the platform publishes through private ones; the same as Relays by default.
 	RelaysPublic []string
 	// RootMirrors are public relays that somebody else runs, which get the daily transparency
-	// roots too: the platform cannot take back what is on them (docs/03 §6.6).
+	// roots and the hourly heads of the audit trail too: the platform cannot take back what is on
+	// them (docs/03 §6.6).
 	RootMirrors []string
-	ClaimBase   string
+	// FormerTransparencyKeys (hex) signed the roots and heads from before the key was changed.
+	FormerTransparencyKeys []string
+	ClaimBase              string
 
 	BootstrapTenant  string
 	BootstrapCapital int64
@@ -529,6 +533,12 @@ func Read() (*Config, error) {
 	if c.RelaysPublic = list("RELAYS_PUBLIC"); len(c.RelaysPublic) == 0 {
 		c.RelaysPublic = c.Relays
 	}
+	for _, k := range list("TRANSPARENCY_FORMER_KEYS") {
+		if k, err = nostr.ParsePublicKey(k); err != nil {
+			return nil, fmt.Errorf("config: TRANSPARENCY_FORMER_KEYS: %w", err)
+		}
+		c.FormerTransparencyKeys = append(c.FormerTransparencyKeys, k)
+	}
 	for name, dst := range map[string]*float64{"RATE_LIMIT_PER_SECOND": &c.RatePerSecond, "RATE_LIMIT_BURST": &c.RateBurst, "AUTH_FAILURES_PER_MINUTE": &c.AuthFailuresPerMinute} {
 		if v := os.Getenv(name); v != "" {
 			if *dst, err = strconv.ParseFloat(v, 64); err != nil || *dst <= 0 {
@@ -697,7 +707,7 @@ func (c *Config) Validate() error {
 		case len(c.Operators.Domains) == 0 && c.Operators.Group == "":
 			return errors.New("config: OPERATOR_OIDC_DOMAINS or OPERATOR_OIDC_GROUP must limit who operates production; any account the identity provider knows would do otherwise")
 		case c.AuditExportBucket == "":
-			return errors.New("config: production copies the audit trail to WORM storage every day: set AUDIT_EXPORT_BUCKET (an S3 bucket created with Object Lock) and AWS_REGION")
+			return errors.New("config: production copies the audit trail to WORM storage every hour: set AUDIT_EXPORT_BUCKET (an S3 bucket created with Object Lock) and AWS_REGION")
 		case c.KYBRegistry != "brasilapi":
 			return errors.New("config: production checks every new merchant's CNPJ at the Receita Federal before it sells: set KYB_REGISTRY=brasilapi (KYB_REGISTRY_URL for a self-hosted minhareceita)")
 		case len(c.SanctionsLists) == 0:

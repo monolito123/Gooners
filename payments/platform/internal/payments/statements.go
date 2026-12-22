@@ -226,11 +226,7 @@ func (s *Service) CloseDay(ctx context.Context, day time.Time) (*TransparencyRoo
 			start, rootEv.ID, hex.EncodeToString(log.Root), len(log.Leaves), prev, rootJSON); err != nil {
 			return err
 		}
-		roots := []addressee{{role: forEverybody}}
-		for _, m := range s.cfg.RootMirrors {
-			roots = append(roots, addressee{role: forEverybody, relays: []string{m}})
-		}
-		if err := s.keepEvent(ctx, tx, rootEv, "", "", "", roots); err != nil {
+		if err := s.keepEvent(ctx, tx, rootEv, "", "", "", s.everybody(nil)); err != nil {
 			return err
 		}
 		for _, x := range out {

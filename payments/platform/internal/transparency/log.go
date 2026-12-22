@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -21,6 +22,12 @@ const (
 	KindRoot = 7715
 	// LogName names the log in every root.
 	LogName = "goonerspay-settlement-v1"
+	// KindAuditHead is the hourly public head of the operations audit trail (docs/03 §6.3a).
+	KindAuditHead = 7716
+	// AuditLogName names the trail in every head.
+	AuditLogName = "goonerspay-audit-v1"
+	// AuditHeadLife is how long relays keep an hourly head: the daily roots cover its rows for good.
+	AuditHeadLife = 31 * 24 * time.Hour
 	// DefaultPadTo is the production tree size granularity (docs/03 §6.4).
 	DefaultPadTo = 4096
 	leafPrefix   = "goonerspay/v1/statement-leaf"
@@ -232,6 +239,38 @@ func RootEventWithAudit(date string, l *Log, prevEventID, relay, padding string,
 		return nil, err
 	}
 	return &nostr.Event{CreatedAt: at.Unix(), Kind: KindRoot, Tags: tags, Content: content}, nil
+}
+
+// AuditHeadEvent is the unsigned kind 7716: the hash of the audit trail's last row, after the head
+// published before (its event's ID, "" for the first). How many rows there are stays private.
+func AuditHeadEvent(head, prevEventID, relay string, at, expires time.Time) (*nostr.Event, error) {
+	var prev any
+	tags := [][]string{{"log", AuditLogName}, {"expiration", strconv.FormatInt(expires.Unix(), 10)}}
+	if prevEventID != "" {
+		prev = prevEventID
+		tags = append(tags, []string{"e", prevEventID, relay, "prev"})
+	}
+	content, err := nostr.CanonicalJSON(map[string]any{"v": 1, "log": AuditLogName, "head": head, "prev": prev})
+	if err != nil {
+		return nil, err
+	}
+	return &nostr.Event{CreatedAt: at.Unix(), Kind: KindAuditHead, Tags: tags, Content: content}, nil
+}
+
+// AuditHeadIn is the head of the audit trail that a daily root or an hourly head publishes; "" in a
+// root that has none.
+func AuditHeadIn(ev *nostr.Event) string {
+	var c struct {
+		Head  string    `json:"head"`
+		Audit AuditHead `json:"audit"`
+	}
+	if json.Unmarshal([]byte(ev.Content), &c) != nil {
+		return ""
+	}
+	if ev.Kind == KindAuditHead {
+		return c.Head
+	}
+	return c.Audit.Head
 }
 
 // Padding describes the padding rule in the root's content.

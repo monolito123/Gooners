@@ -17,6 +17,7 @@ Who ran it comes from the company's identity provider. Run `platform login` once
 | When | What | How |
 |------|------|-----|
 | Every minute | Payments, cancellations and refunds a stopped server left halfway (§4.17), Pix whose notification never came (§4.8), Pix charges nobody paid in time and Pix that arrived too late (§4.18), crypto deposits and the sale of crypto payments, payouts, trades and transfers whose outcome nobody told (§4.19), scheduled receivable releases, receipts the signer owes, dispute deadlines and their two reminders (§4.6), recovery of what merchants owe (from their wallets, then their reserves), reserves past their 90 days | `platform serve`. One replica runs them at a time (lease in `job_leases`) |
+| Every hour | The audit trail: its new rows to write-once storage, and its head signed and published (§6) | Automatic. `platform audit-verify` compares the trail with what was published; so does the job, every night |
 | 06:00 | Pix reconciliation of the previous day against `GET /pix`, and a look at every Pix of the last 100 days with a return, for returns nobody told the platform about | Automatic. Re-run the first with `platform recon-pix -tenant … -date YYYY-MM-DD` |
 | When the sponsor's settlement report arrives | Card settlement reconciliation | `platform recon-card -tenant … -report <report id> -date … -file report.csv` |
 | When the sponsor's chargeback file arrives | Chargeback intake and outcomes | `platform disputes-import -tenant … -file chargebacks.csv` |
@@ -87,9 +88,12 @@ The platform serves Prometheus metrics on `METRICS_ADDR` (internal network only)
 | `goonerspay_payments_interrupted` by `channel` | Above 0 for 10 minutes | §4.17: the job that ends them is not running, or fails |
 | `goonerspay_payments_given_up_total` by `reason` | `connection_lost` above 1% of card sales over an hour; any rise of `processing_error` | §4.17: approved cards that were given back because the terminal had left, or because the platform could not write the sale |
 | `goonerspay_receipts_missing` | Above 0 for 15 minutes | The receipts' signer is down ([signer](hsm.md)), or does not sign kind 7712 (`SIGNER_KINDS`). Sales and payouts go on; receipts and the notes on them are signed when it is back, and a sale without one at 01:00 goes to the next day's statement |
-| `goonerspay_nostr_late` by `relays` | `platform`: above 0 for 5 minutes. `named`: above 0 for a day | §4.20. `platform`: customers' QR codes find no receipt. `named`: a public mirror does not take the daily root, or a merchant's own relay does not take its messages |
+| `goonerspay_nostr_late` by `relays` | `platform`: above 0 for 5 minutes. `named`: above 0 for a day | §4.20. `platform`: customers' QR codes find no receipt. `named`: a public mirror does not take the daily root or the audit trail's heads, or a merchant's own relay does not take its messages |
 | `goonerspay_nostr_abandoned` by `relays` | Any rise that `goonerspay_nostr_too_large_total` does not explain | §4.20: copies were given up after 72 hours. Send them again once the relays are back |
 | `goonerspay_nostr_too_large_total` | Never by itself | A merchant sold more than about 180 times in a day: its statement is read from the API, not from the relay ([03 §6.2](../docs/03-nostr-layer.md#62-formulas)) |
+| `goonerspay_audit_chain_failures_total` | Any rise | §6: the audit trail was altered. A security incident |
+| `goonerspay_audit_unpublished_seconds` | Above 7200 | §6: the hourly head is not being signed. The transparency signer is down, or does not sign kind 7716 (`SIGNER_KINDS`) |
+| `goonerspay_audit_exports_total` with `result="error"` | Rising for an hour | §6: the audit trail's new rows do not reach the write-once storage |
 | `goonerspay_webhook_backlog`, `goonerspay_webhook_abandoned` | Backlog growing for 15 minutes; any new abandoned delivery | A partner's endpoint is failing. Tell the partner; deliveries retry for 72 hours |
 | `goonerspay_recon_exceptions_open` | Any, at 09:00 | Work the queue (§5) |
 | `goonerspay_recon_suspense_centavos` | Not zero at the end of the day | Allocate it (§5) |
@@ -452,16 +456,26 @@ SELECT * FROM ops_audit WHERE target = 'mer_…' ORDER BY at;
 
 Journals are never edited. A correction is a new journal, and every manual posting (`recon-allocate`, `write-off`, `settle`) has an audit row naming the operator. Compliance decisions (`compliance_case.release`, `.block`, `.close`) and webhook secret rotations are audited too.
 
-The trail is a hash chain and append-only: `UPDATE` and `DELETE` on `ops_audit` fail, and each row's hash covers the previous one ([03 §6.3a](../docs/03-nostr-layer.md#63a-the-operations-audit-trail)). Each day's signed transparency root publishes the chain's head. The nightly job verifies the whole chain against every published head; so does
+The trail is a hash chain and append-only: `UPDATE` and `DELETE` on `ops_audit` fail, and each row's hash covers the previous one ([03 §6.3a](../docs/03-nostr-layer.md#63a-the-operations-audit-trail)). Every hour the platform signs the chain's head and publishes it on its relays and on the mirrors (`TRANSPARENCY_MIRRORS`); each day's transparency root has it too. The nightly job compares the whole chain with every published head, those in the database and those the relays hold. So does
 
 ```bash
-platform audit-verify      # prints rows, head, anchors compared and any problem; exits 1 if the trail was altered
+platform audit-verify      # rows, head, published heads compared, what each relay gave, and any problem; exits 1 if the trail was altered
+platform audit-verify -relays wss://relay.example -key npub1…   # the same against other relays, for an auditor with a copy of the database
 ```
+
+The command knows the platform's key from the signer, like `serve`. After that key changes, name the old one in `TRANSPARENCY_FORMER_KEYS`: what it signed would otherwise count as somebody else's. Two databases never share a transparency key, or each would miss the other's heads.
 
 The back-office's *Trilha de auditoria* filters the trail by partner, target and operator, and its *Conferir agora* runs the same check. Each back-office sign-in is a row too (`operator.sign_in`, with the provider's subject).
 
-**Copies.** Every day the trail is also copied to WORM storage (`AUDIT_EXPORT_BUCKET`, S3 Object Lock in compliance mode for ten years). Nobody can change or delete a copy before then, the account's root user included. `audit_exports` lists them: the object key, the chain's head after the day and the object's SHA-256.
+**Copies.** Every hour the new rows are also copied to WORM storage (`AUDIT_EXPORT_BUCKET`, S3 Object Lock in compliance mode for ten years). Nobody can change or delete a copy before then, the account's root user included. `audit_exports` lists them: the object key, which rows are in it, the chain's head after them and the object's SHA-256.
 
-A copy is JSON lines: a header with the previous day's head, one line per row, and an end line with the row count and the head. Recompute each row's hash as SHA-256 of `prev_hash|seq|tenant_id|actor|action|target|detail|at`, using the line's own strings. If the export job reports that a copy exists "with other content", someone wrote that key outside the platform. Keep both, and compare the copy with the chain before anything else.
+A copy is JSON lines: a header with the hash before its first row, one line per row, and an end line with the row count and the last hash. Its key says the day and the numbers of its rows: `audit/2026/10/29/000000001875-000000001881.jsonl`. Recompute each row's hash from the line's own strings: the SHA-256 of `salt`, `prev_hash`, `seq`, `tenant_id`, `actor`, `action`, `target`, `detail` and `at`, one after the other, each written as its length in bytes, a colon and itself. A row without a `salt` is older than the salt, and its hash is the SHA-256 of `prev_hash|seq|tenant_id|actor|action|target|detail|at`. If the export job reports that a copy exists "with other content", someone wrote that key outside the platform. Keep both, and compare the copy with the chain before anything else.
 
-A failure (`goonerspay_audit_chain_failures_total` increases) is a security incident: the problems name the first row that no longer matches, or the published day whose head the trail no longer reproduces. Preserve the database as it is (a snapshot), compare it with the latest backup and the WORM export, and treat every operator action since the last good head as unverified until explained.
+**After a restored backup** the trail lacks the rows written since, and the check names the heads published in the meantime. Read those rows in the WORM copies. Then record in the trail why they are missing; the check accepts that for these heads and no others:
+
+```bash
+platform audit-verify | jq -r '.missing[].id'
+platform audit-accept -events <id>,<id> -reason "restored the backup of 14:00, incident 5120" -actor ana@goonerspay.example
+```
+
+A failure (`goonerspay_audit_chain_failures_total` increases) is a security incident: the problems name the first row that no longer matches, or since when published heads have rows that the trail lacks. `missing` in the command's answer has those heads as the platform signed them: keep them, they prove that the trail was another. Preserve the database as it is (a snapshot), compare it with the latest backup and the WORM copies, and treat every operator action since the last good head as unverified until explained.

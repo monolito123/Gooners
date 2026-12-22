@@ -32,6 +32,7 @@ The platform treats every relay the way the SMA messenger does ([`messenger/docs
 | **7713** | regular | Daily settlement statement | Platform receipts key | Gift-wrapped | Merchant root key and each device |
 | **7714** | regular | Terminal journal entry (hash-chained) | Merchant device | Gift-wrapped | Platform inbox key and merchant root key |
 | **7715** | regular | Settlement transparency root | Platform transparency key | **Public** | Platform relays + the public relays in `TRANSPARENCY_MIRRORS`, at least two |
+| **7716** | regular | Hourly head of the operations audit trail ([§6.3a](#63a-the-operations-audit-trail)) | Platform transparency key | **Public** | The same as 7715 |
 | **17710** | replaceable | Device authorization list | Merchant **root** key | Public | Platform relays |
 | **17711** | replaceable | Merchant payment profile | Merchant root key | Public | Platform relays, merchant's NIP-65 relays |
 | **27710** | ephemeral | Remote charge / checkout status | Merchant device | Gift-wrapped as kind **21059** | Another device of the same merchant |
@@ -39,7 +40,7 @@ The platform treats every relay the way the SMA messenger does ([`messenger/docs
 | **27712** | ephemeral | Reconciliation response | Platform inbox key | Gift-wrapped as 21059 | Requesting device |
 | **37710** | addressable (`d` tag) | Payment link | Authorized merchant device | Public | Platform relays |
 
-**Collision check.** On 2026-10-29 the NIPs repository's kind table had no entries at 7710–7715, 17710–17711, 27710–27712 or 37710. The nearest neighbours are NIP-60 (7374–7376) and NIP-CC (7516–7517, 37516–37517). These kinds are **provisional**. The plan is to propose them as a NIP after six months in production (assumption A6 in [00](00-executive-summary.md#10-assumptions-and-open-questions)), and to re-check the table before each release.
+**Collision check.** On 2026-10-29 the NIPs repository's kind table had no entries at 7710–7715, 17710–17711, 27710–27712 or 37710. 7716 was added later: on 2026-12-22 neither [D-Central's list](https://d-central.tech/nostr-event-kinds-reference/) nor the [`nostr` crate](https://docs.rs/crate/nostr/latest/source/src/event/kind.rs) (0.44.3) had it. The nearest neighbours are NIP-60 (7374–7376) and NIP-CC (7516–7517, 37516–37517). These kinds are **provisional**. The plan is to propose them as a NIP after six months in production (assumption A6 in [00](00-executive-summary.md#10-assumptions-and-open-questions)), and to re-check the table before each release.
 
 **Standard NIPs used**: NIP-01 (events), NIP-05 (`cafeaurora@goonerspay.example`), NIP-17 (private messages), NIP-19 (bech32), NIP-24 (profiles that say they are a bot), NIP-40 (expiration), NIP-42 (relay auth), NIP-44 v2 (encryption), NIP-46 (remote signing), NIP-49 (encrypted key export), NIP-59 (gift wrap), NIP-65 (relay lists), NIP-77 (negentropy sync) and NIP-98 (HTTP auth). **Avoided**: NIP-04 (deprecated), NIP-26 delegation (marked unrecommended), NIP-03 (marked unrecommended; §6.5 uses RFC 3161 and OpenTimestamps directly).
 
@@ -347,13 +348,37 @@ A relay event holds 64 KiB at most, and a gift wrap encrypts its content twice, 
 
 ### 6.3a The operations audit trail
 
-Every operator action and every partner call that changes access is a row of the platform's audit trail (`ops_audit`), and the rows form a hash chain: each row's hash is SHA-256 over the previous row's hash and the row's own fields, so editing, removing or inserting a row breaks every hash after it. The table is append-only for the application's role. Each day's root also carries the chain's head when the day closed, in its content:
+Every operator action and every partner call that changes access is a row of the platform's audit trail (`ops_audit`), and the rows form a hash chain: each row's hash is SHA-256 over the previous row's hash and the row's own fields, so editing, removing or inserting a row breaks every hash after it. The table is append-only for the application's role.
+
+Every hour the platform signs the hash of the last row written before the hour and publishes it (kind 7716):
+
+```json
+{
+  "id": "2c3e8bf3c381a78948539494515084bed8f662e41a31e49349d6a1caa325a746",
+  "pubkey": "34decc3681764daa5132ca5fac8052d0db91b4d9bef3b5dfa7fa001bcadf9f89",
+  "created_at": 1793300405,
+  "kind": 7716,
+  "tags": [
+    ["log", "goonerspay-audit-v1"],
+    ["expiration", "1795978805"],
+    ["e", "406489466598410ac212508e13251e7c3c59ad564cf6765b8e99879527b86c33", "wss://relay.goonerspay.example", "prev"]
+  ],
+  "content": "{\"head\":\"9b55a3e23e5e0add6efa2dfe2d11142baf9dccd143adb397c1ac3ea49ccec417\",\"log\":\"goonerspay-audit-v1\",\"prev\":\"406489466598410ac212508e13251e7c3c59ad564cf6765b8e99879527b86c33\",\"v\":1}",
+  "sig": "e0345f85b02919277cf9306f675a02ef4706eec8efee1c26b1627dd7b505dd797d0e75249da5d44e04a5cdbf515e27be0a682c44d82fa33058f2d338241db221"
+}
+```
+
+- **It gives nothing away.** The hash covers a random salt in each row, so nobody can test a guess about what an operator did against it. It says neither how many rows there are nor, being on the hour, when one was written. An hour without new rows publishes nothing.
+- **It is out of the platform's reach.** It goes to the relays and to the mirrors of [§6.6](#66-anchoring), like the daily root. `prev` names the head before, so one that a relay lacks shows. Relays may drop it after 31 days (NIP-40): the daily root covers its rows for good.
+- **It never covers up a change.** The platform signs a head only when the trail goes on from the last one it signed. Otherwise it signs nothing and raises an alarm, within a minute.
+
+Each day's root carries the chain's head too, in its content:
 
 ```json
 { "audit": { "seq": 1874, "head": "9c0f…e1" } }
 ```
 
-The audit rows themselves stay private; the head reveals only how many there were. Once a root is published, rewriting the trail up to that row (even recomputing the whole chain) no longer matches a head the public already holds: `platform audit-verify` walks the chain and compares it with every published head ([runbook §6](../integration/operations-runbook.md#6-audit-trail)). Roots from before the head was added simply have no `audit` field.
+Once a head is published, rewriting the trail up to that row (even recomputing the whole chain) no longer matches what the public holds. `platform audit-verify` recomputes every hash and compares the chain with every head the platform signed: the copies in its database, and what the relays and mirrors hold, which whoever controls the database cannot delete ([runbook §6](../integration/operations-runbook.md#6-audit-trail)). An auditor with a copy of the trail can do the same against relays of their choice. Only the rows of the running hour can still be changed unseen. The rows themselves stay private; they are copied to write-once storage in the same rhythm, so what they said survives too.
 
 ### 6.4 Privacy
 
@@ -431,7 +456,7 @@ curl -s https://api.goonerspay.example/v1/transparency/2026-10-29 | jq -r .opent
 ots verify -d <event id> root.ots
 ```
 
-A stamp dates a root's content, not its signature, so stamps alone would not show a second root signed for the same day. Publication does. (NIP-03 would publish the proofs as kind 1040 events, but it is now marked "unrecommended", so the platform does not.) Each root is also published to the relays in `TRANSPARENCY_MIRRORS`: name at least two public ones that somebody else runs, so that any later fork is visible to anyone. A mirror that is down gets the root when it is back (§8.3).
+A stamp dates a root's content, not its signature, so stamps alone would not show a second root signed for the same day. Publication does. (NIP-03 would publish the proofs as kind 1040 events, but it is now marked "unrecommended", so the platform does not.) Each root is also published to the relays in `TRANSPARENCY_MIRRORS`: name at least two public ones that somebody else runs, so that any later fork is visible to anyone. The hourly heads of the audit trail (§6.3a) go there too. A mirror that is down gets both when it is back (§8.3).
 
 ---
 
@@ -483,7 +508,7 @@ flowchart TB
   RZ <-- "negentropy" --> RA
   RA & RG & RZ --> ING["Ingest → Kafka → WORM archive"]
   SIGN["Receipt / statement signer"] --> RA & RG & RZ
-  RA & RG & RZ -- "7715 roots only" --> PUB(["≥ 2 independent public relays"])
+  RA & RG & RZ -- "7715 and 7716 only" --> PUB(["≥ 2 independent public relays"])
   APP["Merchant and customer clients"] --> GLB["Anycast DNS<br/>relay.goonerspay.example"] --> RA & RG & RZ
   APP -.-> OWN(["Merchant's own relays (NIP-65)"])
 ```
@@ -494,12 +519,12 @@ strfry is chosen because it is a mature C++ relay with LMDB storage, built-in ne
 
 | Policy | Rule |
 |--------|------|
-| Accepted kinds | Top level: 0 (the platform inbox key's own profile), 1059, 21059, 10002, 10050, 7710, 7715, 17710, 17711, 37710. Kinds 13, 14 and 7711–7714 are accepted only *inside* gift wraps; published bare, they are rejected so private data cannot leak by mistake |
+| Accepted kinds | Top level: 0 (the platform inbox key's own profile), 1059, 21059, 10002, 10050, 7710, 7715, 7716, 17710, 17711, 37710. Kinds 13, 14 and 7711–7714 are accepted only *inside* gift wraps; published bare, they are rejected so private data cannot leak by mistake |
 | Writes | From the platform's own network (`RELAYS`): any accepted kind. A gift wrap is signed by a one-time key, so its author cannot tell the platform from anyone else; a relay outside that network can ask who is writing (NIP-42), and the platform logs in with its inbox key. On the public address (`RELAYS_PUBLIC`): authorized merchant devices may write 7710, 37710, 17710/17711 (root) and 1059/21059 addressed to platform or merchant keys. Anyone else: rejected |
 | Reads of 1059 / 21059 | Only by a NIP-42-authenticated client whose pubkey equals the wrap's `p` tag. The claim page authenticates *as* the claim key |
-| Public reads | 7715, 17710, 17711, 37710, 7710 (public requests) |
+| Public reads | 7715, 7716, 17710, 17711, 37710, 7710 (public requests) |
 | Limits | 64 KiB per event; per-pubkey rate limits; per-IP connection limits; NIP-13 proof of work required for unauthenticated publishing to the public mirror |
-| Retention on relays | 1059 receipt wraps: 13 months (claim wraps 90 days). Statements: 13 months. 7715 roots: forever. Archive: 10 years, which covers Brazilian financial-record retention with margin |
+| Retention on relays | 1059 receipt wraps: 13 months (claim wraps 90 days). Statements: 13 months. 7715 roots: forever. 7716 heads: until they expire, after 31 days. Archive: 10 years, which covers Brazilian financial-record retention with margin |
 
 ### 8.3 Durability model
 

@@ -290,6 +290,21 @@ const rootEvent = signEvent(
 );
 write('7715-transparency-root.json', rootEvent);
 
+// ---------- 7716 hourly heads of the operations audit trail (public) ----------
+const auditHead = (created_at, row, prev) => signEvent(
+  {
+    kind: 7716,
+    created_at,
+    tags: [['log', 'goonerspay-audit-v1'], ['expiration', String(created_at + 31 * 86400)], ...(prev ? [['e', prev.id, RELAY, 'prev']] : [])],
+    content: canonicalJson({ v: 1, log: 'goonerspay-audit-v1', head: bytesToHex(det(`audit-row/${row}`)), prev: prev ? prev.id : null }),
+  },
+  K.transparency,
+  `audit-head-${row}`,
+);
+const firstHead = auditHead(1793296805, 1874); // 2026-10-29T18:00:05Z
+write('7716-audit-head-first.json', firstHead);
+write('7716-audit-head.json', auditHead(1793300405, 1881, firstHead)); // 2026-10-29T19:00:05Z
+
 // ---------- 7713 settlement statement (platform-signed, gift-wrapped to the merchant) ----------
 const statement = signEvent(
   {

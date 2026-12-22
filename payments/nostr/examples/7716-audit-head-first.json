@@ -1,0 +1,18 @@
+{
+  "id": "406489466598410ac212508e13251e7c3c59ad564cf6765b8e99879527b86c33",
+  "pubkey": "34decc3681764daa5132ca5fac8052d0db91b4d9bef3b5dfa7fa001bcadf9f89",
+  "created_at": 1793296805,
+  "kind": 7716,
+  "tags": [
+    [
+      "log",
+      "goonerspay-audit-v1"
+    ],
+    [
+      "expiration",
+      "1795975205"
+    ]
+  ],
+  "content": "{\"head\":\"7fd120506615a7bedb2b665e78787cd0115a1ce36b03c333128535f5092f8ece\",\"log\":\"goonerspay-audit-v1\",\"prev\":null,\"v\":1}",
+  "sig": "05ea8fc6bee2c8cc3a651aac085b5e49820d21791f1348d656fb7631998526f9def9216a34e865c0041a3c2320439a4fbb07da472fa850eeb786064fc6eea4af"
+}

@@ -755,14 +755,15 @@ views.audit = async () => {
   const check = h('div');
   await fetchPage();
   return [
-    card('Trilha de auditoria', muted('Cada ação de operador, de parceiro e de compliance, com quem fez e por quê. A trilha é uma cadeia de hashes que só aceita inclusões, publicada todo dia na raiz de transparência (runbook §6).'),
+    card('Trilha de auditoria', muted('Cada ação de operador, de parceiro e de compliance, com quem fez e por quê. A trilha é uma cadeia de hashes que só aceita inclusões; a cada hora a sua cabeça é assinada e publicada (runbook §6).'),
       h('form', { onsubmit: search }, h('div', { class: 'row' }, field('Parceiro', tenant), field('Alvo', target), field('Quem', actor)),
         h('div', { class: 'actions' }, h('button', { type: 'submit' }, 'Filtrar'))), table, more),
-    card('Conferir a cadeia', muted('Recalcula o hash de cada linha e compara a cadeia com as cabeças publicadas nas raízes assinadas. O job da noite faz o mesmo.'),
+    card('Conferir a cadeia', muted('Recalcula o hash de cada linha e compara a cadeia com as cabeças que a plataforma assinou: as do banco de dados e as que os relays guardam. O job da noite faz o mesmo.'),
       h('div', { class: 'actions' }, h('button', { type: 'button', onclick: async (e) => {
         const c = await act(e.target, () => api('GET', 'audit/verify'));
         if (c) check.replaceChildren(h('p', {}, c.ok ? badge('Íntegra', 'ok') : badge('Alterada', 'bad')),
-          kv([['Linhas', c.rows], ['Cabeça', c.head ? mono(c.head) : ''], ['Raízes comparadas', c.anchors]]),
+          kv([['Linhas', c.rows], ['Cabeça', c.head ? mono(c.head) : ''], ['Publicadas', c.accepted ? `${c.anchors}, das quais ${c.accepted} fora da trilha, com o motivo registrado` : c.anchors],
+            ['Relays', c.relays.length ? c.relays.map((r) => h('div', {}, r.url, ' ', r.error ? badge('sem resposta', 'warn') : h('span', { class: 'muted' }, `${r.heads} de ${c.anchors}`))) : 'nenhum configurado']]),
           c.problems && c.problems.length ? h('ul', { class: 'problems' }, c.problems.map((p) => h('li', {}, p))) : '');
       } }, 'Conferir agora')), check),
   ];

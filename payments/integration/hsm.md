@@ -62,8 +62,9 @@ The software path translates TDES blocks with the BDK and the PIN key in memory.
 - **Access.** It answers over mutual TLS only. `SIGNER_CLIENT_CA` is the platform's client CA, and `SIGNER_ALLOWED_CLIENTS` is an optional list of certificate fingerprints.
 - **What it signs.** Each key signs only its kinds:
   - the receipts key: 7711, 7712, 13 and 7713;
-  - the transparency key: 7715;
+  - the transparency key: 7715 and 7716;
   - the inbox key: 0 (its profile), 13 and 22242 (logging in to a relay that asks).
+  With a list of your own in `SIGNER_KINDS`, add the kinds a new version signs: they are named here and in the default.
 - **Times.** It refuses times more than 72 hours old or 10 minutes ahead, and logs every signature.
 - **Client checks.** `signer.Remote` checks that what comes back is the event it sent, signed by that key.
 

@@ -114,11 +114,16 @@ func (s *Service) RunPeriodic(ctx context.Context, holder string) {
 	if err := s.PurgeAuthState(ctx); err != nil {
 		s.log.Error("purge auth state", "err", err)
 	}
-	// The audit trail's daily copies in WORM storage.
+	// The audit trail leaves the database every hour: its rows to WORM storage, its head to everybody.
 	if n, err := s.ExportAudit(ctx, now); err != nil {
-		s.log.Error("audit export", "err", err)
+		s.log.Error("audit trail to WORM storage", "err", err)
 	} else if n > 0 {
-		s.log.Info("audit days copied to WORM storage", "count", n)
+		s.log.Info("audit trail copied to WORM storage", "rows", n)
+	}
+	if ev, err := s.PublishAuditHead(ctx, now); err != nil {
+		s.log.Error("audit head", "err", err)
+	} else if ev != nil {
+		s.log.Info("audit head signed", "event", ev.ID)
 	}
 	// The daily roots' time stamps from independent authorities.
 	if n, err := s.AnchorRoots(ctx); err != nil {
@@ -184,7 +189,7 @@ func (s *Service) RunPeriodic(ctx context.Context, holder string) {
 		if c, err := s.VerifyAuditChain(ctx); err != nil {
 			s.log.Error("verify the audit trail", "err", err)
 		} else if c.OK() {
-			s.log.Info("audit trail verified", "rows", c.Rows, "anchors", c.Anchors)
+			s.log.Info("audit trail verified", "rows", c.Rows, "anchors", c.Anchors, "accepted", c.Accepted, "relays", c.Relays)
 		}
 		if n, err := s.RedactTravelRule(ctx, now); err != nil {
 			s.log.Error("redact travel-rule data", "err", err)
@@ -369,6 +374,8 @@ func (s *Service) RegisterMetrics(r *metrics.Registry) {
 			WHERE delivered_at IS NULL AND abandoned_at IS NULL AND queued_at < now() - interval '1 minute' GROUP BY 1`)
 	grouped("goonerspay_nostr_abandoned", "Copies of signed events that were given up in the last 7 days, by whose relays. platform nostr-republish sends them again.", "relays",
 		`SELECT CASE WHEN relays = '{}' THEN 'platform' ELSE 'named' END, count(*) FROM nostr_deliveries WHERE abandoned_at > now() - interval '7 days' GROUP BY 1`)
+	count("goonerspay_audit_unpublished_seconds", "Age of the oldest row of the audit trail that no signed head covers. The head is signed every hour.",
+		`SELECT COALESCE(EXTRACT(EPOCH FROM now() - min(at)), 0)::bigint FROM ops_audit WHERE salt IS NOT NULL AND seq > (SELECT COALESCE(max(seq), 0) FROM audit_heads)`)
 	grouped("goonerspay_disputes_open", "Open disputes by status.", "status",
 		`SELECT status, count(*) FROM disputes WHERE status IN ('evidence_required', 'represented', 'pre_arbitration') GROUP BY status`)
 	count("goonerspay_disputes_unanswered", "Disputes the merchant has not answered with four fifths of the time gone.", `SELECT count(*) FROM disputes WHERE `+unansweredDisputes)

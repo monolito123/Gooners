@@ -1,6 +1,6 @@
 // Package worm writes records nobody can change or delete before their retention ends: S3
 // Object Lock in compliance mode (not even the account's root user can shorten it), signed
-// with SigV4 and no SDK. The platform exports each day's audit rows to it (payments
+// with SigV4 and no SDK. The platform copies each hour's audit rows to it (payments
 // ExportAudit), so the hash-chained trail survives a database administrator's mistake or
 // malice for the ten years records must be kept (Circular BCB 3.978/2020, art. 67).
 package worm

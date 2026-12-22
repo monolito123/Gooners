@@ -8,9 +8,9 @@ Every feature the specification describes, one row each: whether it exists, and 
 
 | State | Features | What it means |
 |-------|---------:|---------------|
-| **Built** | 43 | The code exists and tests exercise it. In the sandbox it runs against simulators; the last column says what the real thing needs |
+| **Built** | 44 | The code exists and tests exercise it. In the sandbox it runs against simulators; the last column says what the real thing needs |
 | **Partly** | 2 | Part of it works. The last column names the rest |
-| **To build** | 17 | Specified, no code yet, and nobody outside the project is needed |
+| **To build** | 16 | Specified, no code yet, and nobody outside the project is needed |
 | **Waiting** | 8 | It cannot be finished here: a contract, a licence, hardware, a certificate or real data has to come first |
 | **Later** | 7 | Planned for Phases 2 and 3 of the [roadmap](08-roadmap-risks.md#1-phases) |
 | **Total** | 77 | |
@@ -109,8 +109,8 @@ Two other measures:
 | Suspicious-activity reports (COAF) and central-bank statistics | [04 §2.4](04-serverless-backend.md#24-regulatory-reporting) | To build | |
 | Personal data: kept only as long as needed, and requests from the people it describes (LGPD) | [04 §4.7](04-serverless-backend.md#47-lgpd) | Partly | Travel-rule and risk data are deleted on time. Missing: the data inventory, and answering a person's request |
 | Back-office for operators: company sign-on, queues, two people for the riskiest decisions | [runbook](../integration/operations-runbook.md) | Built | The company's sign-on provider |
-| Audit trail: chained; copied to write-once storage and its head published every day | [03 §6.3a](03-nostr-layer.md#63a-the-operations-audit-trail) | Built | |
-| The audit trail's head published every hour | [security assessment §4](../integration/security-assessment.md#4-residual-risks-and-next-steps) | To build | |
+| Audit trail: a hash chain that nobody can edit unseen, copied to write-once storage | [runbook §6](../integration/operations-runbook.md#6-audit-trail) | Built | A write-once bucket |
+| The audit trail's head signed and published every hour, and compared with what the relays hold | [03 §6.3a](03-nostr-layer.md#63a-the-operations-audit-trail) | Built | Public mirrors |
 
 ### Receipts and the public record
 

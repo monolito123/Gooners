@@ -32,10 +32,10 @@ import (
 )
 
 // DefaultKinds is what each key signs: receipts (7711), what changes them (7712), their seals (13)
-// and daily statements (7713) for the receipts key; the daily public root (7715) for the
-// transparency key; for the inbox key, which writes to merchants, its profile (0), the seals of its
-// messages (13) and logins at relays that ask for one (22242).
-const DefaultKinds = "receipts=7711,7712,13,7713;transparency=7715;inbox=0,13,22242"
+// and daily statements (7713) for the receipts key; the daily public root (7715) and the audit
+// trail's hourly head (7716) for the transparency key; for the inbox key, which writes to merchants,
+// its profile (0), the seals of its messages (13) and logins at relays that ask for one (22242).
+const DefaultKinds = "receipts=7711,7712,13,7713;transparency=7715,7716;inbox=0,13,22242"
 
 // ErrNoKey is a key the service does not hold.
 var ErrNoKey = errors.New("the signer does not hold this key")

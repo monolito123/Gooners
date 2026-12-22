@@ -263,7 +263,7 @@ The relays must:
 
 Run them yourself or contract them, at least two.
 
-`TRANSPARENCY_MIRRORS` names public relays that somebody else runs. Only the daily root goes there. Choose at least two whose operators agree to keep kind 7715: many public relays drop kinds they do not know, or old events.
+`TRANSPARENCY_MIRRORS` names public relays that somebody else runs. Only the daily root and the hourly head of the audit trail go there. Choose at least two whose operators agree to keep kinds 7715 and 7716: many public relays drop kinds they do not know, or old events.
 
 Without relays the customer's receipt QR leads nowhere, so production requires them.
 
@@ -328,7 +328,7 @@ The re-KYB that rebinds a merchant's root key follows the same path ([03](../doc
 
 **33. Audit copies in WORM storage.** Built. Create an S3 bucket with Object Lock enabled; it can only be enabled at creation. Then set `AUDIT_EXPORT_BUCKET`, `AWS_REGION` and optionally `AUDIT_EXPORT_PREFIX`; `AUDIT_EXPORT_ENDPOINT` is for an S3-compatible store with Object Lock.
 
-An hour after each Brasília day ends, the job writes the audit rows since the last copy to `audit/YYYY/MM/YYYY-MM-DD.jsonl`. They are locked ten years in compliance mode, with the SHA-256 checksum S3 verifies. Each copy is a contiguous stretch of the hash chain with the strings each hash covers, so it verifies without the database (runbook §6).
+Every hour the job writes the audit rows since the last copy to `audit/YYYY/MM/DD/<first row>-<last row>.jsonl`. They are locked ten years in compliance mode, with the SHA-256 checksum S3 verifies. Each copy is a contiguous stretch of the hash chain with the strings each hash covers, so it verifies without the database (runbook §6).
 
 The platform's role needs only `s3:PutObject`, `s3:PutObjectRetention` and `s3:GetObject` (to recognize a copy it wrote but did not record). Production requires it.
 

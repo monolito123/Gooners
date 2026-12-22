@@ -150,7 +150,7 @@ func (s *Server) auditVerify(w http.ResponseWriter, r *http.Request, _ *operator
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": c.OK(), "rows": c.Rows, "head": c.Head, "anchors": c.Anchors, "problems": c.Problems})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": c.OK(), "rows": c.Rows, "head": c.Head, "anchors": c.Anchors, "relays": c.Relays, "accepted": c.Accepted, "problems": c.Problems})
 }
 
 // appVersions is what the merchants' phones run, and the versions stopped (runbook §4.16).

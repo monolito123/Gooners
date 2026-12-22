@@ -64,8 +64,11 @@ type Config struct {
 	// inbox@ the host that serves /.well-known/nostr.json.
 	InboxAddress string
 	// RootMirrors are public relays the platform does not run, which get the daily public
-	// roots too (docs/03 §6.6).
+	// roots and the hourly heads of the audit trail too (docs/03 §6.6).
 	RootMirrors []string
+	// TransparencyKeys are the public keys (hex) that signed what the audit trail is compared with:
+	// the transparency signer's, which New adds, and those it had before.
+	TransparencyKeys []string
 	// TerminalURL is the terminal listener's address (https), sent with each certificate.
 	TerminalURL string
 	Now         func() time.Time
@@ -168,8 +171,9 @@ type Deps struct {
 	// Inbox writes to merchants on Nostr (notices.go); nil writes to nobody.
 	Inbox    nostr.Author
 	Attestor Attestor // device attestation; required in production
-	// Transparency signs the daily public roots (kind 7715). With Receipts, it turns on
-	// daily statements; in production it is the attested enclave signer.
+	// Transparency signs the daily public roots (kind 7715) and the hourly heads of the audit trail
+	// (kind 7716). With Receipts, it turns on daily statements; in production it is the attested
+	// enclave signer.
 	Transparency nostr.Author
 	// Registrar registers receivable units and the platform's contract effects before any
 	// advance (docs/07 §1.6). Required in production; the sandbox uses an in-memory one.
@@ -199,7 +203,7 @@ type Deps struct {
 	Timestamps []*tsa.Client
 	// OpenTimestamps dates the same roots in Bitcoin's blocks.
 	OpenTimestamps *ots.Client
-	// Audit copies each day's audit rows to WORM storage (S3 Object Lock); nil keeps them in
+	// Audit copies each hour's audit rows to WORM storage (S3 Object Lock); nil keeps them in
 	// the database only.
 	Audit worm.Store
 	// PlayIntegrity checks the Google verdict each Android card sale carries; nil skips it.
@@ -241,6 +245,9 @@ func New(cfg Config, d Deps) *Service {
 	}
 	if d.Logger == nil {
 		d.Logger = slog.Default()
+	}
+	if d.Transparency != nil {
+		cfg.TransparencyKeys = append([]string{d.Transparency.Public()}, cfg.TransparencyKeys...)
 	}
 	if cfg.TravelRuleReview <= 0 {
 		cfg.TravelRuleReview = 500_000

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"github.com/monolito123/Gooners/payments/platform/internal/api"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,9 +15,12 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/monolito123/Gooners/payments/platform/internal/api"
 	"github.com/monolito123/Gooners/payments/platform/internal/config"
 	"github.com/monolito123/Gooners/payments/platform/internal/ledger"
 	"github.com/monolito123/Gooners/payments/platform/internal/payments"
+	"github.com/monolito123/Gooners/payments/platform/internal/receipts"
+	"github.com/monolito123/Gooners/payments/platform/pkg/nostr"
 )
 
 // opsCommands are the operator commands (see the package comment and the runbook).
@@ -61,6 +63,7 @@ var opsCommands = map[string]func(context.Context, []string) error{
 	"decripto-filed":      deCriptoFiled,
 	"compliance-cases":    complianceCases,
 	"audit-verify":        auditVerify,
+	"audit-accept":        auditAccept,
 	"compliance-decide":   complianceDecide,
 	"kyb":                 kybShow,
 	"kyb-recheck":         kybRecheck,
@@ -764,7 +767,7 @@ func nostrRepublish(ctx context.Context, args []string) error {
 	o, err := newPlatformOps("nostr-republish", args, func(fs *flag.FlagSet) {
 		fs.StringVar(&since, "since", "", "signed from this moment on (RFC 3339, or a Brasília date)")
 		fs.StringVar(&until, "until", "", "signed before this moment (now when absent)")
-		fs.IntVar(&kind, "kind", 0, "one kind only: 7711 receipts, 7712 adjustments, 7713 statements, 7715 roots, 14 messages to merchants")
+		fs.IntVar(&kind, "kind", 0, "one kind only: 7711 receipts, 7712 adjustments, 7713 statements, 7715 roots, 7716 heads of the audit trail, 14 messages to merchants")
 	})
 	if err != nil {
 		return err
@@ -993,14 +996,16 @@ func complianceDecide(ctx context.Context, args []string) error {
 	})
 }
 
-// auditVerify walks the audit trail's hash chain and compares it with the heads the signed
-// transparency roots published (runbook §6). It exits 1 when the trail was altered.
+// auditVerify walks the audit trail's hash chain and compares it with the heads the platform signed
+// and published: the copies in the database and, when it knows whose signature to look for, what the
+// relays hold (runbook §6). It exits 1 when the trail was altered.
 func auditVerify(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("audit-verify", flag.ExitOnError)
+	from := auditFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	return withService(ctx, func(svc *payments.Service) error {
+	return from.service(ctx, func(svc *payments.Service) error {
 		c, err := svc.VerifyAuditChain(ctx)
 		if err != nil {
 			return err
@@ -1012,6 +1017,74 @@ func auditVerify(ctx context.Context, args []string) error {
 			return errors.New("the audit trail was altered")
 		}
 		return nil
+	})
+}
+
+// auditAccept records why the trail lacks rows whose heads were published, as after a restored backup.
+func auditAccept(ctx context.Context, args []string) error {
+	var events string
+	var from *auditSources
+	o, err := newPlatformOps("audit-accept", args, func(fs *flag.FlagSet) {
+		from = auditFlags(fs)
+		fs.StringVar(&events, "events", "", "the IDs of the missing heads, comma-separated (from audit-verify)")
+	})
+	if err != nil {
+		return err
+	}
+	if events == "" {
+		return errors.New("-events is required")
+	}
+	if err := o.requireActor(ctx); err != nil {
+		return err
+	}
+	return from.service(ctx, func(svc *payments.Service) error {
+		return svc.AcceptAuditHeads(ctx, commaList(events), *o.reason, "ops:"+*o.actor)
+	})
+}
+
+func commaList(s string) []string {
+	return strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' })
+}
+
+// auditSources is where the published heads are read, and whose they are.
+type auditSources struct{ relays, key *string }
+
+func auditFlags(fs *flag.FlagSet) *auditSources {
+	return &auditSources{
+		relays: fs.String("relays", "", "where to read the published heads, comma-separated (RELAYS and TRANSPARENCY_MIRRORS when absent)"),
+		key:    fs.String("key", "", "the key that signed them, npub or hex (the platform's transparency key when absent)"),
+	}
+}
+
+func (a *auditSources) service(ctx context.Context, f func(*payments.Service) error) error {
+	c, err := config.Read()
+	if err != nil {
+		return err
+	}
+	keys := c.FormerTransparencyKeys
+	if *a.key != "" {
+		k, err := nostr.ParsePublicKey(*a.key)
+		if err != nil {
+			return fmt.Errorf("-key: %w", err)
+		}
+		keys = append(keys, k)
+	} else if own, err := authors(ctx, c); err != nil {
+		return fmt.Errorf("whose heads to look for (or name them with -key): %w", err)
+	} else if own.transparency != nil {
+		keys = append(keys, own.transparency.Public())
+	}
+	cfg, relays := payments.Config{Env: c.Env, RootMirrors: c.RootMirrors, TransparencyKeys: keys}, c.Relays
+	if *a.relays != "" {
+		cfg.RootMirrors, relays = nil, commaList(*a.relays)
+	}
+	if len(keys) == 0 && len(cfg.RootMirrors)+len(relays) > 0 {
+		return errors.New("the relays cannot be compared without knowing whose heads to look for: -key")
+	}
+	return withDB(ctx, func(pool *pgxpool.Pool) error {
+		if err := requireMigrated(ctx, pool); err != nil {
+			return err
+		}
+		return f(payments.New(cfg, payments.Deps{Pool: pool, Ledger: ledger.New(pool, log), Logger: log, Publisher: &receipts.Publisher{Relays: relays}}))
 	})
 }
 

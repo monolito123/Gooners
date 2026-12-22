@@ -93,6 +93,18 @@ func EncodeBech32(hrp string, b []byte) string {
 	return sb.String()
 }
 
+// ParsePublicKey returns the hex of a public key given as an npub or in hex.
+func ParsePublicKey(s string) (string, error) {
+	b, err := hex.DecodeString(s)
+	if err != nil || len(b) != 32 {
+		return DecodeNpub(s)
+	}
+	if _, err := schnorr.ParsePubKey(b); err != nil {
+		return "", errors.New("not a public key")
+	}
+	return hex.EncodeToString(b), nil
+}
+
 // DecodeNpub returns the hex public key of an npub, verifying the checksum.
 func DecodeNpub(s string) (string, error) {
 	s = strings.ToLower(s)
