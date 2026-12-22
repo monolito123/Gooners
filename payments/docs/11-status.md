@@ -8,9 +8,9 @@ Every feature the specification describes, one row each: whether it exists, and 
 
 | State | Features | What it means |
 |-------|---------:|---------------|
-| **Built** | 41 | The code exists and tests exercise it. In the sandbox it runs against simulators; the last column says what the real thing needs |
+| **Built** | 42 | The code exists and tests exercise it. In the sandbox it runs against simulators; the last column says what the real thing needs |
 | **Partly** | 3 | Part of it works. The last column names the rest |
-| **To build** | 18 | Specified, no code yet, and nobody outside the project is needed |
+| **To build** | 17 | Specified, no code yet, and nobody outside the project is needed |
 | **Waiting** | 8 | It cannot be finished here: a contract, a licence, hardware, a certificate or real data has to come first |
 | **Later** | 7 | Planned for Phases 2 and 3 of the [roadmap](08-roadmap-risks.md#1-phases) |
 | **Total** | 77 | |
@@ -19,7 +19,7 @@ A row is a feature, not an amount of work: "Built" counts the ledger and a sound
 
 Two other measures:
 
-- **The API.** The contract has 83 operations. 80 are built and exercised by tests; 3 are marked planned (two for stored cards, one for sub-ledger accounts).
+- **The API.** The contract has 85 operations. 82 are built and exercised by tests; 3 are marked planned (two for stored cards, one for sub-ledger accounts).
 - **Connections to the outside world.** Of the 35 [integration points](../integration/integration-points.md#1-at-a-glance), 21 are fully built, 7 partly, 4 speak a contract that needs a translator to the chosen provider, 2 are files people move, and 1 (online card payments) is missing.
 
 **Nothing here has touched real money.** No sponsor, bank, card network or store has been connected yet. Before a first real sale come the contracts and credentials in the last column, the deployment, the certification tests and an independent penetration test ([08 §2](08-roadmap-risks.md#2-certification-and-licensing), [security assessment §4](../integration/security-assessment.md#4-residual-risks-and-next-steps)).
@@ -118,7 +118,7 @@ Two other measures:
 |---------|------|-------|--------------|
 | Signed receipts the customer opens from a QR, with no app | [03 §3](03-nostr-layer.md#3-receipts) | Built | Two relays and a public address |
 | Signed notes on a receipt when money goes back (kind 7712), shown behind the same QR | [03 §3.5](03-nostr-layer.md#35-what-changes-a-sale-kind-7712) | Built | Two relays and a public address |
-| Notices to the merchant's phones over Nostr | [03 §5](03-nostr-layer.md#5-merchant-notifications) | To build | |
+| Private messages to the merchant over Nostr: payouts, disputes, statements, new phones | [03 §5](03-nostr-layer.md#5-merchant-notifications) | Built | |
 | Sending again what a relay missed, from the archive | [03 §8.3](03-nostr-layer.md#83-durability-model), [§9](03-nostr-layer.md#9-cross-node-reconciliation) | Built | |
 | Daily statements and the public log, dated by time-stamping authorities and by Bitcoin | [03 §6](03-nostr-layer.md#6-verifiable-settlement-transparency-log) | Built | An ICP-Brasil time-stamp contract |
 | A signed journal on each phone, compared with the platform's | [03 §7](03-nostr-layer.md#7-terminal-journal-and-offline-first-logging), [§9](03-nostr-layer.md#9-cross-node-reconciliation) | Built | |

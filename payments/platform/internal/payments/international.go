@@ -16,7 +16,6 @@ import (
 	"github.com/monolito123/Gooners/payments/platform/internal/fx"
 	"github.com/monolito123/Gooners/payments/platform/internal/ids"
 	"github.com/monolito123/Gooners/payments/platform/internal/ledger"
-	"github.com/monolito123/Gooners/payments/platform/internal/webhooks"
 )
 
 // International defaults (Config overrides them). IOF follows Decreto 6.306/2007 as amended
@@ -264,7 +263,8 @@ func (s *Service) bookCredit(ctx context.Context, tenantID, merchantID string, c
 		if err := also(ctx, tx); err != nil {
 			return err
 		}
-		return webhooks.Enqueue(ctx, tx, tenantID, "international.credit.received", map[string]any{"merchant_id": merchantID, "currency": c.Currency, "amount": a.Format(c.Units), "payer": c.Payer})
+		return s.tell(ctx, tx, tenantID, merchantID, "international.credit.received", map[string]any{"merchant_id": merchantID, "currency": c.Currency, "amount": a.Format(c.Units), "payer": c.Payer},
+			"chegou dinheiro do exterior: "+quantity(c.Currency, c.Units)+".")
 	})
 }
 

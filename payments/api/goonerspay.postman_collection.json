@@ -303,6 +303,81 @@
           }
         },
         {
+          "name": "Tell a merchant what happens to its money, at its own Nostr address",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Api-Version",
+                "value": "2026-10-01"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/merchants/:id/nostr-notices",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "merchants",
+                ":id",
+                "nostr-notices"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": ""
+                }
+              ]
+            },
+            "description": "Tell a merchant what happens to its money, at its own Nostr address\n\nThe merchant gets a private message (NIP-17), in plain Portuguese, whenever one of the\nchosen events happens (docs/03 §5): a payout that arrived or failed, a dispute and its\ndeadline, the daily statement, a new phone. Any Nostr app with private messages shows\nthem. The first message says that they come here from now on; when the address changes,\nthe one before is told. Sending the same settings again changes nothing and sends\nnothing. 503 when the platform has no key or relays for it.\n",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"npub\": \"npub10af8d2wt05f2570hfscwrxh9wgqrg25te45k4aeew6r9xmdhvm3qgztlc5\",\n  \"relays\": [\n    \"wss://inbox.relay.example\"\n  ],\n  \"events\": [\n    \"payout.paid\",\n    \"payout.failed\",\n    \"dispute.opened\",\n    \"dispute.evidence_due_soon\"\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Stop a merchant's messages",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Api-Version",
+                "value": "2026-10-01"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/merchants/:id/nostr-notices",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "merchants",
+                ":id",
+                "nostr-notices"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": ""
+                }
+              ]
+            },
+            "description": "Stop a merchant's messages\n\nThe address they went to is told."
+          }
+        },
+        {
           "name": "The merchant's day at a glance (payments:read, or the merchant's own app session)",
           "request": {
             "method": "GET",
@@ -1872,7 +1947,7 @@
                 }
               ]
             },
-            "description": "The platform's Nostr names (NIP-05)\n\nThe keys that sign receipts (receipts@ this host) and the daily roots (transparency@), with the relays that carry receipts. The receipt claim page checks a receipt's signer against it (docs/03 §3.2). Public, and readable from any origin as NIP-05 requires.",
+            "description": "The platform's Nostr names (NIP-05)\n\nThe keys that sign receipts (receipts@ this host) and the daily roots (transparency@), and the one that writes to merchants (inbox@), with the relays that carry them. The receipt claim page checks a receipt's signer against it (docs/03 §3.2). Public, and readable from any origin as NIP-05 requires.",
             "auth": {
               "type": "noauth"
             }

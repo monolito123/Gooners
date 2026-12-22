@@ -622,7 +622,7 @@ func (s *Service) bookSale(ctx context.Context, tenantID, id string, x *sale) er
 		if _, err := tx.Exec(ctx, `UPDATE crypto_charges SET status = 'paid', proceeds = $2, paid_at = $3, updated_at = now() WHERE payment_intent_id = $1`, id, raised, now); err != nil {
 			return err
 		}
-		return webhooks.Enqueue(ctx, tx, tenantID, "payment_intent.captured", capturedEvent(pi, pi.Amount))
+		return s.tell(ctx, tx, tenantID, x.merchant, eventCaptured, capturedEvent(pi, pi.Amount), "venda de "+reais(pi.Amount)+" paga em "+x.asset+".")
 	})
 	if err != nil || !posted {
 		return err

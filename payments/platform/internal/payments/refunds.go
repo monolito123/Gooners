@@ -354,6 +354,10 @@ func (s *Service) failRefund(ctx context.Context, r *Refund, why string) error {
 	if r.Method == "pix_return" {
 		typ = "pix_refund_returned"
 	}
+	pi, err := s.GetIntent(ctx, r.tenantID, r.PaymentIntentID)
+	if err != nil {
+		return err
+	}
 	return s.postThen(ctx, r.tenantID, "refund-failed:"+r.ID, typ, r.ID, ledger.Reverse(taken), func(ctx context.Context, tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `UPDATE refunds SET status = $2, failure_reason = $3, updated_at = now() WHERE id = $1 AND status = $4`, r.ID, refundFailed, why, refundPending)
 		if err != nil || tag.RowsAffected() == 0 {
@@ -362,7 +366,8 @@ func (s *Service) failRefund(ctx context.Context, r *Refund, why string) error {
 		if err := recountRefunded(ctx, tx, r.tenantID, r.PaymentIntentID); err != nil {
 			return err
 		}
-		return webhooks.Enqueue(ctx, tx, r.tenantID, "refund.failed", map[string]any{"id": r.ID, "payment_intent_id": r.PaymentIntentID, "amount": r.Amount, "reason": why})
+		return s.tell(ctx, tx, r.tenantID, pi.MerchantID, "refund.failed", map[string]any{"id": r.ID, "payment_intent_id": r.PaymentIntentID, "amount": r.Amount, "reason": why},
+			"o estorno de "+reais(r.Amount)+" não deu certo: o cliente não recebeu, e o valor voltou para o seu saldo.")
 	})
 }
 

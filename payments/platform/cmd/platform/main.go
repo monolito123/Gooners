@@ -61,6 +61,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -333,39 +334,45 @@ func cardDecryptor(c *config.Config) (dec carddata.Decryptor, pins carddata.PINT
 	return f, p, nil
 }
 
-// authors returns the receipts and transparency signers: the signer service when SIGNER_URL is
-// set, otherwise keys in memory (the sandbox). Either is nil when not configured.
-func authors(ctx context.Context, c *config.Config) (receiptsAuthor, transparencyAuthor nostr.Author, err error) {
+// signers are the platform's Nostr keys; one that is not configured is nil.
+type signers struct{ receipts, transparency, inbox nostr.Author }
+
+// authors returns the platform's keys: the signer service's when SIGNER_URL is set, otherwise keys in
+// memory (the sandbox). A signer service without an inbox key turns off messages to merchants, and
+// nothing else.
+func authors(ctx context.Context, c *config.Config) (out signers, err error) {
+	keys := []struct {
+		name   string
+		secret []byte
+		to     *nostr.Author
+	}{{"receipts", c.ReceiptsSecret, &out.receipts}, {"transparency", c.TransparencySecret, &out.transparency}, {"inbox", c.InboxSecret, &out.inbox}}
 	if c.SignerURL != "" {
 		tlsCfg, err := loadTLS(c.SignerTLS, false)
 		if err != nil {
-			return nil, nil, fmt.Errorf("signer tls: %w", err)
+			return out, fmt.Errorf("signer tls: %w", err)
 		}
-		r, err := signer.Dial(ctx, c.SignerURL, "receipts", tlsCfg, time.Minute)
-		if err != nil {
-			return nil, nil, err
+		for _, k := range keys {
+			r, err := signer.Dial(ctx, c.SignerURL, k.name, tlsCfg, time.Minute)
+			if errors.Is(err, signer.ErrNoKey) && k.name == "inbox" {
+				continue
+			}
+			if err != nil {
+				return out, err
+			}
+			*k.to = r
 		}
-		t, err := signer.Dial(ctx, c.SignerURL, "transparency", tlsCfg, time.Minute)
-		if err != nil {
-			return nil, nil, err
-		}
-		return r, t, nil
+		return out, nil
 	}
-	if len(c.ReceiptsSecret) == 32 {
-		k, err := nostr.KeysFromSecret(c.ReceiptsSecret)
-		if err != nil {
-			return nil, nil, err
+	for _, k := range keys {
+		if len(k.secret) == 32 {
+			own, err := nostr.KeysFromSecret(k.secret)
+			if err != nil {
+				return out, err
+			}
+			*k.to = own
 		}
-		receiptsAuthor = k
 	}
-	if len(c.TransparencySecret) == 32 {
-		k, err := nostr.KeysFromSecret(c.TransparencySecret)
-		if err != nil {
-			return nil, nil, err
-		}
-		transparencyAuthor = k
-	}
-	return receiptsAuthor, transparencyAuthor, nil
+	return out, nil
 }
 
 func serve(ctx context.Context) error {
@@ -408,17 +415,24 @@ func serve(ctx context.Context) error {
 	if deps.Pix, deps.Payout, err = pixClients(c); err != nil {
 		return err
 	}
-	receiptsAuthor, transparencyAuthor, err := authors(ctx, c)
+	keys, err := authors(ctx, c)
 	if err != nil {
 		return err
 	}
-	if receiptsAuthor != nil {
-		deps.Receipts = &receipts.Issuer{Author: receiptsAuthor, ClaimBase: c.ClaimBase}
-		if len(c.Relays) > 0 {
-			deps.Publisher = &receipts.Publisher{Relays: c.Relays}
+	if keys.receipts != nil {
+		deps.Receipts = &receipts.Issuer{Author: keys.receipts, ClaimBase: c.ClaimBase}
+	}
+	deps.Transparency, deps.Inbox = keys.transparency, keys.inbox
+	if len(c.Relays) > 0 {
+		deps.Publisher = &receipts.Publisher{Relays: c.Relays, Login: keys.inbox}
+	}
+	identity := api.NostrIdentity{Relays: c.RelaysPublic, Names: map[string]string{}}
+	for name, key := range map[string]nostr.Author{"receipts": keys.receipts, "transparency": keys.transparency, "inbox": keys.inbox} {
+		if key != nil {
+			identity.Names[name] = key.Public()
+			npub, _ := nostr.EncodeNpub(key.Public())
+			log.Info("signs on Nostr", "key", name, "npub", npub, "remote", c.SignerURL != "")
 		}
-		npub, _ := nostr.EncodeNpub(receiptsAuthor.Public())
-		log.Info("receipts signer", "npub", npub, "remote", c.SignerURL != "")
 	}
 	if deps.Attestor, err = attestor(ctx, c); err != nil {
 		return err
@@ -557,12 +571,7 @@ func serve(ctx context.Context) error {
 			deps.TravelRule = travelrule.Sandbox{}
 		}
 	}
-	if transparencyAuthor != nil {
-		deps.Transparency = transparencyAuthor
-		npub, _ := nostr.EncodeNpub(transparencyAuthor.Public())
-		log.Info("transparency signer", "npub", npub, "remote", c.SignerURL != "")
-	}
-	svc := payments.New(payments.Config{Env: c.Env, AcquirerID: c.AcquirerID, PixKey: c.PixKey, RelayURL: firstOr(c.RelaysPublic, ""), RootMirrors: c.RootMirrors, MaxPaymentAmount: c.MaxPaymentAmount, TransparencyPadTo: c.TransparencyPadTo, PlatformDocument: c.PlatformDocument, RiskMode: c.RiskMode,
+	svc := payments.New(payments.Config{Env: c.Env, AcquirerID: c.AcquirerID, PixKey: c.PixKey, RelayURL: firstOr(c.RelaysPublic, ""), InboxAddress: inboxAddress(c.PublicURL), RootMirrors: c.RootMirrors, MaxPaymentAmount: c.MaxPaymentAmount, TransparencyPadTo: c.TransparencyPadTo, PlatformDocument: c.PlatformDocument, RiskMode: c.RiskMode,
 		Limits: c.Advances.Limits, ReserveDays: c.Advances.ReserveDays, Programmes: c.Advances.Programmes, RebindHold: c.RebindHold,
 		ReportingName: c.ReportingName, ReportingURL: c.ReportingURL, PlatformLEI: c.PlatformLEI, TravelRuleThreshold: c.TravelRuleThreshold, TravelRuleReview: c.TravelRuleReview, TravelRuleRetention: c.TravelRuleRetention,
 		CryptoFeeBps: c.CryptoFeeBps, CryptoSpreadBps: c.CryptoSpreadBps, FXFeeBps: c.FXFeeBps, FXSpreadBps: c.FXSpreadBps, IOFOutBps: c.IOFOutBps, IOFInBps: c.IOFInBps,
@@ -578,13 +587,6 @@ func serve(ctx context.Context) error {
 		}
 	}
 
-	identity := api.NostrIdentity{Relays: c.RelaysPublic}
-	if receiptsAuthor != nil {
-		identity.ReceiptsPub = receiptsAuthor.Public()
-	}
-	if transparencyAuthor != nil {
-		identity.TransparencyPub = transparencyAuthor.Public()
-	}
 	srv := api.New(api.Config{Env: c.Env, RatePerSecond: c.RatePerSecond, RateBurst: c.RateBurst, AuthFailuresPerMinute: c.AuthFailuresPerMinute,
 		TrustProxy: c.TrustProxy, PublicURL: c.PublicURL, TravelRuleSecret: c.TravelRuleSecret, Nostr: identity, ClientCertHeader: c.ClientCertHeader,
 		DisputeAlertsSecret: c.DisputeAlertsSecret}, svc, pool, log)
@@ -683,6 +685,16 @@ func newServer(addr string, h http.Handler, authTimeout time.Duration) *http.Ser
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    32 << 10,
 	}
+}
+
+// inboxAddress is the name Nostr apps show for whoever writes to merchants (NIP-05): they look it
+// up at the API's host, which has to be a plain one.
+func inboxAddress(publicURL string) string {
+	u, err := url.Parse(publicURL)
+	if err != nil || u.Scheme != "https" || u.Hostname() != u.Host || strings.Trim(u.Path, "/") != "" {
+		return ""
+	}
+	return "inbox@" + u.Host
 }
 
 func firstOr(xs []string, d string) string {
@@ -911,18 +923,18 @@ func closeDay(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	rcpt, tr, err := authors(ctx, c)
+	keys, err := authors(ctx, c)
 	if err != nil {
 		return err
 	}
-	if rcpt == nil || tr == nil {
+	if keys.receipts == nil || keys.transparency == nil {
 		return errors.New("close-day signs statements and the root: set SIGNER_URL (with SIGNER_TLS_*), or RECEIPTS_SECRET_HEX and TRANSPARENCY_SECRET_HEX in the sandbox")
 	}
 	return withDB(ctx, func(pool *pgxpool.Pool) error {
-		deps := payments.Deps{Pool: pool, Ledger: ledger.New(pool, log), Logger: log, Transparency: tr,
-			Receipts: &receipts.Issuer{Author: rcpt}}
+		deps := payments.Deps{Pool: pool, Ledger: ledger.New(pool, log), Logger: log, Transparency: keys.transparency, Inbox: keys.inbox,
+			Receipts: &receipts.Issuer{Author: keys.receipts}}
 		if len(c.Relays) > 0 {
-			deps.Publisher = &receipts.Publisher{Relays: c.Relays}
+			deps.Publisher = &receipts.Publisher{Relays: c.Relays} // the running platform sends
 		}
 		root, err := payments.New(payments.Config{RelayURL: firstOr(c.RelaysPublic, ""), RootMirrors: c.RootMirrors, TransparencyPadTo: c.TransparencyPadTo}, deps).CloseDay(ctx, day)
 		if err != nil {

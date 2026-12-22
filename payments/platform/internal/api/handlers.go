@@ -944,3 +944,27 @@ func (s *Server) intentJournal(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"data": evs})
 }
+
+// setNostrNotices has a merchant told what happens to it at a Nostr address (docs/03 §5).
+func (s *Server) setNostrNotices(w http.ResponseWriter, r *http.Request) {
+	var in payments.NoticesInput
+	if !decode(w, r, &in) {
+		return
+	}
+	p := from(r.Context())
+	n, err := s.svc.SetNotices(r.Context(), p.tenantID, r.PathValue("id"), in, p.actor())
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, n)
+}
+
+func (s *Server) stopNostrNotices(w http.ResponseWriter, r *http.Request) {
+	p := from(r.Context())
+	if err := s.svc.StopNotices(r.Context(), p.tenantID, r.PathValue("id"), p.actor()); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

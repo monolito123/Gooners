@@ -1364,6 +1364,54 @@ paths:
         default:
           $ref: "#/components/responses/Problem"
 
+  /v1/merchants/{id}/nostr-notices:
+    put:
+      tags: [merchants]
+      operationId: setNostrNotices
+      summary: Tell a merchant what happens to its money, at its own Nostr address
+      description: |
+        The merchant gets a private message (NIP-17), in plain Portuguese, whenever one of the
+        chosen events happens (docs/03 §5): a payout that arrived or failed, a dispute and its
+        deadline, the daily statement, a new phone. Any Nostr app with private messages shows
+        them. The first message says that they come here from now on; when the address changes,
+        the one before is told. Sending the same settings again changes nothing and sends
+        nothing. 503 when the platform has no key or relays for it.
+      parameters:
+        - $ref: "#/components/parameters/ApiVersion"
+        - $ref: "#/components/parameters/PathId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NostrNoticesSet"
+      responses:
+        "200":
+          description: Where the messages go now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NostrNotices"
+        "4XX":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+    delete:
+      tags: [merchants]
+      operationId: stopNostrNotices
+      summary: Stop a merchant's messages
+      description: The address they went to is told.
+      parameters:
+        - $ref: "#/components/parameters/ApiVersion"
+        - $ref: "#/components/parameters/PathId"
+      responses:
+        "204":
+          description: No more messages
+        "4XX":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+
   /v1/merchants/{id}/summary:
     get:
       tags: [merchants]
@@ -1696,7 +1744,7 @@ paths:
       operationId: getNostrNames
       summary: The platform's Nostr names (NIP-05)
       description: |-
-        The keys that sign receipts (receipts@ this host) and the daily roots (transparency@), with the relays that carry receipts. The receipt claim page checks a receipt's signer against it (docs/03 §3.2). Public, and readable from any origin as NIP-05 requires.
+        The keys that sign receipts (receipts@ this host) and the daily roots (transparency@), and the one that writes to merchants (inbox@), with the relays that carry them. The receipt claim page checks a receipt's signer against it (docs/03 §3.2). Public, and readable from any origin as NIP-05 requires.
       security: []
       parameters:
         - name: name
@@ -1705,7 +1753,7 @@ paths:
           description: One name only
           schema:
             type: string
-            enum: [receipts, transparency]
+            enum: [receipts, transparency, inbox]
       responses:
         "200":
           description: The names and their relays
@@ -4536,6 +4584,83 @@ components:
         root_npub:
           $ref: "#/components/schemas/Npub"
           description: The merchant's root key, once the owner's phone set it at enrollment (03 §4.1).
+        nostr_notices:
+          $ref: "#/components/schemas/NostrNotices"
+          description: Where the merchant is told what happens to its money. Absent while it is told nothing.
+
+    NostrNoticesSet:
+      type: object
+      required: [npub]
+      properties:
+        npub:
+          $ref: "#/components/schemas/Npub"
+          description: |
+            The address the merchant reads its private messages at. Several merchants may share
+            one: each message begins with the shop's name.
+        relays:
+          type: array
+          maxItems: 5
+          description: |
+            The relays that address reads its messages from (its kind 10050 list). Without them
+            the messages go to the platform's relays, which the app must then be told to read.
+          items:
+            type: string
+            maxLength: 200
+            pattern: "^wss?://"
+        events:
+          type: array
+          description: Everything but payment_intent.captured when absent.
+          items:
+            $ref: "#/components/schemas/NoticeEvent"
+
+    NostrNotices:
+      type: object
+      required: [object, npub, relays, events]
+      properties:
+        object:
+          const: nostr_notices
+        npub:
+          $ref: "#/components/schemas/Npub"
+        relays:
+          type: array
+          description: Empty when they go to the platform's relays.
+          items:
+            type: string
+        events:
+          type: array
+          items:
+            $ref: "#/components/schemas/NoticeEvent"
+        from:
+          $ref: "#/components/schemas/Npub"
+          description: The address that writes the messages (inbox@ in /.well-known/nostr.json).
+
+    NoticeEvent:
+      type: string
+      description: The webhook event a merchant can be told about (docs/02 §10.3).
+      enum:
+        - payment_intent.captured
+        - payment_intent.med_returned
+        - refund.failed
+        - payout.paid
+        - payout.failed
+        - dispute.opened
+        - dispute.evidence_due_soon
+        - dispute.won
+        - dispute.lost
+        - settlement.published
+        - crypto.withdrawal.sent
+        - crypto.withdrawal.failed
+        - international.payout.sent
+        - international.payout.failed
+        - international.credit.received
+        - merchant.kyb.approved
+        - merchant.kyb.rejected
+        - merchant.kyb.action_required
+        - merchant.status_changed
+        - merchant.root_key_rebind
+        - device.registered
+        - device.revoked
+        - terminal.frozen
 
     KYBResult:
       type: object

@@ -1,4 +1,4 @@
-// Package signer keeps the platform's Nostr keys (the receipts key and the transparency key)
+// Package signer keeps the platform's Nostr keys (receipts, transparency and inbox)
 // out of the platform process. The signer service holds them, decrypted only in its own
 // memory from a file sealed under the KMS key, and signs over mutual TLS. It signs only the
 // event kinds each key is for, at plausible times, and logs every signature. The platform
@@ -33,8 +33,12 @@ import (
 
 // DefaultKinds is what each key signs: receipts (7711), what changes them (7712), their seals (13)
 // and daily statements (7713) for the receipts key; the daily public root (7715) for the
-// transparency key.
-const DefaultKinds = "receipts=7711,7712,13,7713;transparency=7715"
+// transparency key; for the inbox key, which writes to merchants, its profile (0), the seals of its
+// messages (13) and logins at relays that ask for one (22242).
+const DefaultKinds = "receipts=7711,7712,13,7713;transparency=7715;inbox=0,13,22242"
+
+// ErrNoKey is a key the service does not hold.
+var ErrNoKey = errors.New("the signer does not hold this key")
 
 // ParseKinds reads "name=kind,kind;name=kind".
 func ParseKinds(s string) (map[string]map[int]bool, error) {
@@ -213,7 +217,7 @@ func Dial(ctx context.Context, baseURL, name string, tlsCfg *tls.Config, wait ti
 		err := r.call(ctx, "GET", "/v1/keys", nil, &out)
 		if err == nil {
 			if r.pub = out.Keys[name]; len(r.pub) != 64 {
-				return nil, fmt.Errorf("signer: the service holds no %q key", name)
+				return nil, fmt.Errorf("signer: %w: %s", ErrNoKey, name)
 			}
 			return r, nil
 		}

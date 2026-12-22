@@ -158,6 +158,12 @@ const prevRoot = examples['7715-transparency-root-2026-10-28.json'];
 check(rootContent.prev === prevRoot.id && rootEv.tags.some((t) => t[0] === 'e' && t[1] === prevRoot.id && t[3] === 'prev'), 'root chain: 2026-10-29 → 2026-10-28');
 const K = Object.fromEntries(examples['keys.json'].keys.map((k) => [k.role, k.pubkey]));
 check(statement.pubkey === K['platform-receipts'] && rootEv.pubkey === K['platform-transparency'], 'statement and root signed by the published platform keys');
+{
+  const { inner, seal, wrap } = examples['14-merchant-notice.json'];
+  const shown = docJson.find((j) => j.doc.endsWith('03-nostr-layer.md') && j.value.kind === 14)?.value;
+  check(JSON.stringify(shown) === JSON.stringify(inner) && seal.pubkey === K['platform-inbox'], 'the message to a merchant in 03 §5 is the example, sealed by the platform inbox key');
+  check([seal, wrap].every((e) => inner.created_at - e.created_at > 0 && inner.created_at - e.created_at < 48 * 3600) && seal.created_at !== wrap.created_at, 'its seal and its wrap carry dates of their own, up to two days back (NIP-59)');
+}
 const devAuth = examples['17710-device-authorization.json'];
 const authorized = devAuth.tags.filter((t) => t[0] === 'device').map((t) => t[1]);
 for (const f of ['7710-payment-request.json', '37710-payment-link.json']) {

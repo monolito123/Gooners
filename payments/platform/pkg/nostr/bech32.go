@@ -4,6 +4,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"strings"
+
+	"github.com/btcsuite/btcd/btcec/v2/schnorr"
 )
 
 const charset = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
@@ -111,6 +113,9 @@ func DecodeNpub(s string) (string, error) {
 	b, err := convertBits(data[:len(data)-6], 5, 8, false)
 	if err != nil || len(b) != 32 {
 		return "", errors.New("bech32: bad payload")
+	}
+	if _, err := schnorr.ParsePubKey(b); err != nil {
+		return "", errors.New("bech32: not a public key") // nothing could be encrypted to it
 	}
 	return hex.EncodeToString(b), nil
 }

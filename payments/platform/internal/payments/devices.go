@@ -1,6 +1,7 @@
 package payments
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -17,7 +18,6 @@ import (
 
 	"github.com/monolito123/Gooners/payments/platform/internal/ids"
 	"github.com/monolito123/Gooners/payments/platform/internal/mobileauth"
-	"github.com/monolito123/Gooners/payments/platform/internal/webhooks"
 	"github.com/monolito123/Gooners/payments/platform/pkg/nostr"
 )
 
@@ -173,7 +173,7 @@ func (s *Service) registerDevice(ctx context.Context, tenantID, merchantID strin
 			return err
 		}
 		// Devices the root key dropped from the list lose access now (docs/03 §4.2 rule 2).
-		revoked, err := revokeDevices(ctx, tx, tenantID, m.ID, stillListed)
+		revoked, err := s.revokeDevices(ctx, tx, tenantID, m.ID, stillListed)
 		if err != nil {
 			return err
 		}
@@ -215,7 +215,11 @@ func (s *Service) registerDevice(ctx context.Context, tenantID, merchantID strin
 				return err
 			}
 		}
-		return audit(ctx, tx, tenantID, actor, "device.register", deviceID, map[string]any{"merchant_id": m.ID, "platform": tag.Platform, "revoked": revoked})
+		if err := audit(ctx, tx, tenantID, actor, "device.register", deviceID, map[string]any{"merchant_id": m.ID, "platform": tag.Platform, "revoked": revoked}); err != nil {
+			return err
+		}
+		return s.tell(ctx, tx, tenantID, m.ID, "device.registered", map[string]any{"id": deviceID, "object": "device", "merchant_id": m.ID},
+			"um aparelho novo pode vender pela loja: "+cmp.Or(tag.Label, in.Model, tag.Platform)+". Se não foi você, avise o seu atendimento já.")
 	})
 	if err != nil {
 		return nil, err
@@ -229,16 +233,16 @@ const revokedWithDevice = "device removed from the device list"
 
 // revokeDevices revokes a merchant's active devices whose keys keep does not name, with their
 // sessions and terminals, and returns how many.
-func revokeDevices(ctx context.Context, tx pgx.Tx, tenantID, merchantID string, keep []string) (int, error) {
+func (s *Service) revokeDevices(ctx context.Context, tx pgx.Tx, tenantID, merchantID string, keep []string) (int, error) {
 	if keep == nil {
 		keep = []string{} // NULL would keep every device
 	}
 	rows, err := tx.Query(ctx, `UPDATE devices SET status = 'revoked', revoked_at = now() WHERE merchant_id = $1 AND status = 'active' AND NOT (pubkey = ANY($2))
-		RETURNING id, COALESCE(terminal_id, '')`, merchantID, keep)
+		RETURNING id, COALESCE(terminal_id, ''), COALESCE(label, model, platform)`, merchantID, keep)
 	if err != nil {
 		return 0, err
 	}
-	type gone struct{ ID, Terminal string }
+	type gone struct{ ID, Terminal, Name string }
 	revoked, err := pgx.CollectRows(rows, pgx.RowToStructByPos[gone])
 	if err != nil {
 		return 0, err
@@ -254,7 +258,8 @@ func revokeDevices(ctx context.Context, tx pgx.Tx, tenantID, merchantID string, 
 				return 0, err
 			}
 		}
-		if err := webhooks.Enqueue(ctx, tx, tenantID, "device.revoked", map[string]any{"id": g.ID, "object": "device", "merchant_id": merchantID}); err != nil {
+		if err := s.tell(ctx, tx, tenantID, merchantID, "device.revoked", map[string]any{"id": g.ID, "object": "device", "merchant_id": merchantID},
+			"um aparelho não vende mais pela loja: "+g.Name+"."); err != nil {
 			return 0, err
 		}
 	}

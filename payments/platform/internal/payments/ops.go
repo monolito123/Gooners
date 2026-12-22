@@ -93,14 +93,20 @@ func (s *Service) SetMerchantStatus(ctx context.Context, tenantID, merchantID, t
 		if err := audit(ctx, tx, tenantID, actor, "merchant.status", m.ID, map[string]string{"from": from, "to": to, "reason": reason}); err != nil {
 			return err
 		}
-		typ := "merchant.status_changed"
+		typ, text := "merchant.status_changed", ""
 		switch {
 		case from == MerchantKYBInReview && to == MerchantActive:
-			typ = "merchant.kyb.approved"
+			typ, text = "merchant.kyb.approved", "cadastro aprovado: a loja já pode vender."
 		case from == MerchantKYBInReview && to == MerchantClosed:
-			typ = "merchant.kyb.rejected"
+			typ, text = "merchant.kyb.rejected", "cadastro recusado. O seu atendimento explica o motivo."
+		case to == MerchantActive:
+			text = "a loja voltou a vender e a sacar normalmente."
+		case to == MerchantRestricted:
+			text = "as vendas e os saques da loja estão suspensos, e o saldo continua guardado. O seu atendimento explica o motivo."
+		default:
+			text = "a loja foi encerrada."
 		}
-		return webhooks.Enqueue(ctx, tx, tenantID, typ, map[string]any{"id": m.ID, "object": "merchant", "status": to, "previous_status": from})
+		return s.tell(ctx, tx, tenantID, m.ID, typ, map[string]any{"id": m.ID, "object": "merchant", "status": to, "previous_status": from}, text)
 	})
 	if err != nil {
 		return nil, err

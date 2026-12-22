@@ -1,9 +1,10 @@
-// Command signer holds the platform's Nostr keys (receipts, transparency) and signs for the
+// Command signer holds the platform's Nostr keys (receipts, transparency, inbox) and signs for the
 // platform over mutual TLS, so the platform process never holds them (internal/signer).
 //
-//	signer seal -out keys.json -generate receipts,transparency   new keys, sealed under the KEK
-//	signer seal -out keys.json < secrets                          existing keys, "name=hex" per line
-//	signer serve                                                  sign for the platform
+//	signer seal -out keys.json -generate receipts,transparency,inbox   new keys, sealed under the KEK
+//	signer seal -out keys.json < secrets                                existing keys, "name=hex" per line
+//	signer seal -out keys.json -add -generate inbox                     one more key in a file that has others
+//	signer serve                                                        sign for the platform
 //
 // Settings, from the environment:
 //
@@ -14,7 +15,7 @@
 //	SIGNER_TLS_CERT, SIGNER_TLS_KEY        the service's certificate
 //	SIGNER_CLIENT_CA                       the CA of the platform's client certificate (required)
 //	SIGNER_ALLOWED_CLIENTS                 optional: SHA-256 fingerprints of the allowed client certificates
-//	SIGNER_KINDS                           what each key signs (default receipts=7711,7712,13,7713;transparency=7715)
+//	SIGNER_KINDS                           what each key signs (default receipts=7711,7712,13,7713;transparency=7715;inbox=0,13,22242)
 package main
 
 import (
@@ -79,12 +80,27 @@ func seal(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("seal", flag.ExitOnError)
 	out := fs.String("out", "", "where to write the sealed key file (required)")
 	generate := fs.String("generate", "", "names of new keys to generate, comma-separated; otherwise name=hex lines on stdin")
+	add := fs.Bool("add", false, "keep the keys that are in -out already, and add these")
 	_ = fs.Parse(args)
 	if *out == "" {
 		return errors.New("-out is required")
 	}
 	k, err := kek()
 	if err != nil {
+		return err
+	}
+	var had signer.KeyFile
+	switch raw, err := os.ReadFile(*out); {
+	case err == nil && !*add:
+		return fmt.Errorf("%s exists, and its keys would be lost: use -add, or another file", *out)
+	case err == nil:
+		if err := json.Unmarshal(raw, &had); err != nil {
+			return fmt.Errorf("%s: %w", *out, err)
+		}
+		if _, err := signer.Open(ctx, k, &had); err != nil {
+			return err
+		}
+	case *add || !os.IsNotExist(err):
 		return err
 	}
 	secrets := map[string][]byte{}
@@ -116,6 +132,12 @@ func seal(ctx context.Context, args []string) error {
 	f, err := signer.Seal(ctx, k, secrets)
 	if err != nil {
 		return err
+	}
+	for name, sealed := range had.Keys {
+		if f.Keys[name] != nil {
+			return fmt.Errorf("%s has a key named %s already", *out, name)
+		}
+		f.Keys[name] = sealed
 	}
 	b, _ := json.MarshalIndent(f, "", "  ")
 	if err := os.WriteFile(*out, b, 0o600); err != nil {

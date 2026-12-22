@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -33,11 +34,12 @@ func newStack(t *testing.T, allowOnlyPlatform bool) *stack {
 	other, _ := ca.Client("console")
 	receiptsKeys, _ := nostr.KeysFromHex(strings.Repeat("11", 32))
 	transparencyKeys, _ := nostr.KeysFromHex(strings.Repeat("22", 32))
+	inboxKeys, _ := nostr.KeysFromHex(strings.Repeat("44", 32))
 	kinds, err := ParseKinds(DefaultKinds)
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{Keys: map[string]nostr.Keys{"receipts": receiptsKeys, "transparency": transparencyKeys}, Kinds: kinds}
+	s := &Server{Keys: map[string]nostr.Keys{"receipts": receiptsKeys, "transparency": transparencyKeys, "inbox": inboxKeys}, Kinds: kinds}
 	if allowOnlyPlatform {
 		sum := sha256.Sum256(platform.TLS.Certificate[0])
 		s.AllowedClients = []string{hex.EncodeToString(sum[:])}
@@ -97,8 +99,28 @@ func TestRemoteSignerSignsWhatTheKeyWould(t *testing.T) {
 	if err := tr.SignEvent(root, nil); err != nil || root.Verify() != nil {
 		t.Fatalf("root: %v", err)
 	}
-	if _, err := Dial(ctx, st.srv.URL, "audit", st.client, 0); err == nil {
-		t.Fatal("dialled a key the service does not hold")
+	if _, err := Dial(ctx, st.srv.URL, "audit", st.client, 0); !errors.Is(err, ErrNoKey) {
+		t.Fatalf("a key the service does not hold: %v", err)
+	}
+
+	// The inbox key writes messages, shows who it is and logs in to relays; it signs no receipt.
+	inbox, err := Dial(ctx, st.srv.URL, "inbox", st.client, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := &nostr.Event{Kind: 14, CreatedAt: time.Now().Unix(), Tags: [][]string{{"p", merchant.PubHex}}, Content: "o saque caiu na conta."}
+	twoDaysAgo := time.Now().Add(-48 * time.Hour).Unix()
+	_, wrap, err = nostr.WrapMessage(msg, inbox, merchant.PubHex, nostr.WrapOptions{SealAt: twoDaysAgo, WrapAt: twoDaysAgo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err := nostr.UnwrapMessage(wrap, merchant); err != nil || got.PubKey != st.keys["inbox"].PubHex || got.Content != msg.Content {
+		t.Fatalf("a message through the signer: %+v %v", got, err)
+	}
+	for kind, allowed := range map[int]bool{0: true, 22242: true, 7711: false, 14: false} {
+		if err := inbox.SignEvent(&nostr.Event{Kind: kind, CreatedAt: time.Now().Unix(), Content: "{}"}, nil); (err == nil) != allowed {
+			t.Fatalf("the inbox key and kind %d: %v", kind, err)
+		}
 	}
 }
 

@@ -359,7 +359,7 @@ func (s *Service) RegisterMetrics(r *metrics.Registry) {
 		`SELECT (SELECT count(*) FROM payment_intents WHERE receipt_input IS NOT NULL AND captured_at < now() - interval '5 minutes')
 			+ (SELECT count(*) FROM adjustments a JOIN payment_intents p ON p.id = a.payment_intent_id
 				WHERE a.event_id IS NULL AND a.occurred_at < now() - interval '5 minutes' AND p.receipt_event_id IS NOT NULL)`)
-	grouped("goonerspay_nostr_late", "Copies of signed events that have not reached enough relays for over a minute, by whose relays: the platform's, or ones somebody named.", "relays",
+	grouped("goonerspay_nostr_late", "Copies of signed events that have not reached enough relays for over a minute, by whose relays: the platform's, or ones somebody named (a merchant for its messages, TRANSPARENCY_MIRRORS).", "relays",
 		`SELECT CASE WHEN relays = '{}' THEN 'platform' ELSE 'named' END, count(*) FROM nostr_deliveries
 			WHERE delivered_at IS NULL AND abandoned_at IS NULL AND queued_at < now() - interval '1 minute' GROUP BY 1`)
 	grouped("goonerspay_nostr_abandoned", "Copies of signed events that were given up in the last 7 days, by whose relays. platform nostr-republish sends them again.", "relays",

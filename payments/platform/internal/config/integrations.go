@@ -173,6 +173,18 @@ func (c *Config) Integrations() []Integration {
 			sg.State, sg.Detail = Off, "no receipts key: sales carry no receipt"
 		}
 		add(sg)
+		in := Integration{Name: "Messages to merchants (Nostr)", For: "telling a merchant what happens to its money, at an address it chose (docs/03 §5)", Settings: []string{"an inbox key in the signer", "RELAYS"}}
+		switch {
+		case len(c.Relays) == 0:
+			in.State, in.Detail = Off, "no relays: RELAYS"
+		case c.SignerURL != "":
+			in.State, in.Detail = Live, "written by the signer's inbox key, when it holds one (signer seal -generate …,inbox)"
+		case len(c.InboxSecret) > 0:
+			in.State, in.Detail = Simulated, "a key in the platform's memory (INBOX_SECRET_HEX)"
+		default:
+			in.State, in.Detail = Off, "no inbox key: partners cannot turn messages on"
+		}
+		add(in)
 	}
 
 	// Digital assets: exchanges, then the compliance services crypto needs.

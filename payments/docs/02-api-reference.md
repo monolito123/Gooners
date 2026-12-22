@@ -1115,6 +1115,34 @@ Every list answers `{ "object": "list", "data": [...], "has_more": true, "next_c
 | `GET /v1/webhook-endpoints` | none; never shows secrets. `DELETE /v1/webhook-endpoints/{id}` stops an endpoint for good: it stays listed, `disabled`, with its history |
 | `GET /v1/disputes`, `/v1/risk/reviews`, `/v1/settlements`, `/v1/compliance/cases`, `/v1/compliance/screenings`, `/v1/travel-rule/messages` | as their sections say |
 
+### 8.8 `PUT /v1/merchants/{id}/nostr-notices`
+
+Has the merchant told, at its own Nostr address, what happens to its money, its registration and its phones ([03 §5](03-nostr-layer.md#5-merchant-notifications)). Scope `merchants:write`; a phone's session cannot call it.
+
+```json
+{
+  "npub": "npub10af8d2wt05f2570hfscwrxh9wgqrg25te45k4aeew6r9xmdhvm3qgztlc5",
+  "relays": ["wss://inbox.relay.example"],
+  "events": ["payout.paid", "payout.failed", "dispute.opened", "dispute.evidence_due_soon"]
+}
+```
+
+```json
+{
+  "object": "nostr_notices",
+  "npub": "npub10af8d2wt05f2570hfscwrxh9wgqrg25te45k4aeew6r9xmdhvm3qgztlc5",
+  "relays": ["wss://inbox.relay.example"],
+  "events": ["payout.paid", "payout.failed", "dispute.opened", "dispute.evidence_due_soon"],
+  "from": "npub1u992sf3lxknxm976d634z0wytk4jrcwuqvl2klwp7t75q00s5ecsp6euk0"
+}
+```
+
+- `relays` are the ones the address reads its private messages from (its kind 10050 list), at most five. Without them the messages go to the platform's relays, which `/.well-known/nostr.json` names; the merchant's app must then be told to read there.
+- Without `events` the merchant hears of everything in the list except each sale (`payment_intent.captured`), which it gets only by name.
+- The address gets a first message at once. When the address changes or `DELETE` stops the messages (`204`), the one before is told. The same settings again change nothing.
+- `GET /v1/merchants/{id}` shows the settings as `nostr_notices`.
+- An npub that is no public key, a relay that is not `wss://` on the public internet, or an event a merchant cannot be told about answers `422`. A platform without an inbox key or relays answers `503`.
+
 ## 9. Settlements and proofs
 
 `GET /v1/settlements/{id}`:
@@ -1226,7 +1254,7 @@ Receivers must reject timestamps more than 5 minutes old, compare signatures in 
 - **Not ordered.** Events are sent in the order they happen, but one that fails is retried later without holding up the ones after it, so `refund.succeeded` can arrive before `payment_intent.captured`. Rely on the state in the payload and on its `created_at`, or fetch the object.
 - **Retries**: 5 s, 30 s, 2 min, 10 min, 1 h, then every 3 h for 3 days. After that this delivery is given up, and the endpoint goes on getting new events. `POST /v1/webhook-endpoints/{id}/replay` sends a time range again.
 - **Thin by default.** Payloads carry the object's current state. Sensitive objects (disputes, KYB) carry only the ID and are fetched with an authenticated `GET`.
-- **Nostr mirror.** Merchants can also receive the same events as NIP-17 encrypted messages on their relays ([03 §5](03-nostr-layer.md#5-merchant-notifications)), which needs no public HTTPS endpoint.
+- **The merchant can hear too.** Most of these events can also reach the merchant itself, as a private message in plain Portuguese at a Nostr address it chooses ([§8.8](#88-put-v1merchantsidnostr-notices)).
 
 ### 10.3 Event catalogue
 
@@ -1249,6 +1277,7 @@ Receivers must reject timestamps more than 5 minutes old, compare signatures in 
 | `terminal.frozen` | The fraud shield froze a terminal pending a review (§5.1) |
 | `risk.review_opened` / `.review_resolved` | A sale was held or a terminal frozen; a review released it or confirmed fraud (§5.1) |
 | `payment_intent.med_returned` | A Pix was returned to the payer under the MED; the merchant was debited |
+| `device.registered` | A phone was authorized to sell for a merchant, by its root key. If your merchant did not add one, call operations at once |
 | `device.revoked` | A device key was removed from the authorization list, or operations revoked it with a compromised root key |
 | `merchant.root_key_rebind` | The merchant's root key is being replaced: `cause` (`lost`, `compromised`) and `status` (`requested`, `approved`, `rejected`, `completed`; then `root_npub` and `payouts_frozen`). If your merchant did not ask for it, call operations at once ([03 §4.4](03-nostr-layer.md#44-recovery-compromise-and-rebinding)) |
 | `account.reserve.changed` | The merchant's risk tier changed, and with it its advance limit and reserve: `risk_tier`, `previous_risk_tier`, `reserve_bps` and the open `reasons` ([07 §1.4](07-enhancements.md#14-eligibility-limits-and-reserves)) |
@@ -1692,6 +1721,7 @@ An invalid payload or an address that is not the platform's answers `{"status": 
 | GET | `/v1/payouts/{id}` | api | `accounts:read` | Yes | What became of it |
 | POST · GET | `/v1/merchants` | api | `merchants:write` | Key · Yes | Create; list, newest first |
 | GET | `/v1/merchants/{id}` | api | `merchants:write` or the merchant's session | Yes | |
+| PUT · DELETE | `/v1/merchants/{id}/nostr-notices` | api | `merchants:write` | Yes | Tells the merchant what happens, at its own Nostr address ([§8.8](#88-put-v1merchantsidnostr-notices)) |
 | POST | `/v1/merchants/{id}/devices` | api | `merchants:write` or the owner's session | Key | Root-signed kind 17710 |
 | POST | `/v1/merchants/{id}/enrollment-codes` | api | `merchants:write` or the owner's session | Key | Single use, 15 minutes |
 | GET · POST | `/v1/enrollment` | api | enrollment code | — | The phone enrolls itself |
@@ -1701,7 +1731,7 @@ An invalid payload or an address that is not the platform's answers `{"status": 
 | POST | `/v1/terminals/{id}/revoke` | api | `merchants:write` | Key | Audited |
 | GET | `/v1/settlements` · `/{id}` · `/{id}/statement` · `/{id}/proofs/{receipt_event_id}` | api | `settlements:read` | Yes | App sessions see their own merchant |
 | GET | `/v1/transparency/{date}` | api | none (public) | Yes | The day's kind 7715 root |
-| GET | `/.well-known/nostr.json` | api | none (public, any origin) | Yes | NIP-05: the receipts and transparency keys and the relays; the receipt claim page (`/c`) checks receipts against it |
+| GET | `/.well-known/nostr.json` | api | none (public, any origin) | Yes | NIP-05: the receipts, transparency and inbox keys and the relays; the receipt claim page (`/c`) checks receipts against it |
 | POST · GET | `/v1/terminal/journal` | api | app session | Yes | The device's kind 7714 journal; answers `missing` ranges and forks |
 | GET | `/v1/payment-intents/{id}/receipt` | api | `payments:read` or the merchant's session | Yes | The signed receipt (kind 7711) and what changed the sale since (kind 7712) |
 | GET | `/v1/payment-intents/{id}/journal` | api | `payments:read` | Yes | The devices' signed entries about a payment |

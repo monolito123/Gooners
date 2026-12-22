@@ -12,7 +12,6 @@ import (
 
 	"github.com/monolito123/Gooners/payments/platform/internal/kyb"
 	"github.com/monolito123/Gooners/payments/platform/internal/metrics"
-	"github.com/monolito123/Gooners/payments/platform/internal/webhooks"
 )
 
 // KYB (docs/04 §2.5). A merchant created where KYB is required starts kyb_in_review; the
@@ -233,7 +232,8 @@ func (s *Service) checkKYB(ctx context.Context, m kybMerchant, actor string) err
 			return err
 		}
 		if public := publicFindings(&r); outcome == kyb.Review && len(public) > 0 {
-			return webhooks.Enqueue(ctx, tx, m.tenantID, "merchant.kyb.action_required", map[string]any{"id": m.id, "object": "merchant", "findings": public})
+			return s.tell(ctx, tx, m.tenantID, m.id, "merchant.kyb.action_required", map[string]any{"id": m.id, "object": "merchant", "findings": public},
+				"falta resolver algo no cadastro. O seu atendimento diz o que é.")
 		}
 		return nil
 	})

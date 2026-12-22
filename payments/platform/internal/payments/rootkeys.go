@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/monolito123/Gooners/payments/platform/internal/ids"
-	"github.com/monolito123/Gooners/payments/platform/internal/webhooks"
 	"github.com/monolito123/Gooners/payments/platform/pkg/nostr"
 )
 
@@ -211,7 +210,12 @@ func (s *Service) rebindEvent(ctx context.Context, tx pgx.Tx, tenantID, merchant
 	for k, v := range extra {
 		body[k] = v
 	}
-	return webhooks.Enqueue(ctx, tx, tenantID, "merchant.root_key_rebind", body)
+	const alarm = " Se não foi você, avise o seu atendimento já."
+	return s.tell(ctx, tx, tenantID, merchantID, "merchant.root_key_rebind", body, map[string]string{
+		rebindRequested: "foi pedida a troca da chave principal da loja, que decide quais celulares vendem por ela." + alarm,
+		rebindApproved:  "a troca da chave principal da loja foi aprovada, e falta o dono confirmar no celular." + alarm,
+		rebindRejected:  "a troca da chave principal da loja foi recusada: continua valendo a de antes.",
+		rebindCompleted: "a chave principal da loja foi trocada, e os saques ficam parados por enquanto." + alarm}[status])
 }
 
 // DecideRootRebind approves or rejects a replacement. The operator who asked for it can
@@ -257,7 +261,7 @@ func (s *Service) DecideRootRebind(ctx context.Context, tenantID, id string, app
 				return err
 			}
 			if r.Cause == RootCompromised {
-				n, err := revokeDevices(ctx, tx, tenantID, r.MerchantID, nil)
+				n, err := s.revokeDevices(ctx, tx, tenantID, r.MerchantID, nil)
 				if err != nil {
 					return err
 				}

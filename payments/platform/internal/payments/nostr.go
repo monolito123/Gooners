@@ -17,10 +17,11 @@ import (
 	"github.com/monolito123/Gooners/payments/platform/pkg/nostr"
 )
 
-// Everything the platform signs for Nostr is archived (nostr_events) and queued for each key that
-// gets it (nostr_deliveries), in the transaction that makes it part of the books. RunNostr sends
-// what is queued until enough relays have taken it: one that was down is caught up with, and a
-// process that stops loses nothing (docs/03 §8.3 and §9).
+// Everything the platform signs for Nostr, and every message it writes to a merchant (notices.go),
+// is archived (nostr_events) and queued for each key that gets it (nostr_deliveries), in the
+// transaction that makes it part of the books. RunNostr sends what is queued until enough relays
+// have taken it: one that was down is caught up with, and a process that stops loses nothing
+// (docs/03 §8.3 and §9).
 
 // Whose copy of an event it is.
 const (
@@ -75,11 +76,10 @@ func (s *Service) keepEvent(ctx context.Context, tx pgx.Tx, ev *nostr.Event, ten
 		VALUES ($1, $2, NULLIF($3, '')::uuid, NULLIF($4, ''), NULLIF($5, ''), $6)`, ev.ID, ev.Kind, tenantID, merchantID, paymentIntentID, raw); err != nil {
 		return err
 	}
-	if s.publisher == nil {
-		return nil
-	}
 	for _, a := range to {
-		if a.key == "" && a.role != forEverybody {
+		// Without relays the platform sends nothing; but the operators' commands, which know of
+		// no relays, leave their messages to merchants for it to send.
+		if a.key == "" && a.role != forEverybody || s.publisher == nil && a.role != forNotice {
 			continue
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO nostr_deliveries (event_id, tenant_id, role, recipient, relays, expires_at)
@@ -103,6 +103,11 @@ func (s *Service) wakeNostr() {
 // runs it, each taking its own share. Relays that somebody named have a loop of their own: one
 // that hangs does not hold up a receipt.
 func (s *Service) RunNostr(ctx context.Context) {
+	if s.inbox != nil && s.publisher != nil {
+		if err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error { _, err := s.keepProfile(ctx, tx); return err }); err != nil && ctx.Err() == nil {
+			s.log.Error("nostr: the inbox profile", "err", err)
+		}
+	}
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		var rest time.Time // after a signature the signer did not give
@@ -286,7 +291,7 @@ func (s *Service) sendDue(ctx context.Context, platforms bool) (int, error) {
 		go func() {
 			p := s.publisher
 			if len(g[0].relays) > 0 {
-				p = &receipts.Publisher{Relays: g[0].relays, MinAcks: 1, Timeout: p.Timeout, Client: s.outside}
+				p = &receipts.Publisher{Relays: g[0].relays, MinAcks: 1, Timeout: p.Timeout, Client: s.outside, Login: s.inbox}
 			}
 			evs := make([]*nostr.Event, len(g))
 			for i, d := range g {
@@ -323,12 +328,6 @@ func (s *Service) wrapAll(todo []*delivery) {
 }
 
 func (s *Service) wrap(d *delivery) (*nostr.Event, error) {
-	if s.receipts == nil {
-		return nil, errors.New("this process has no receipts signer")
-	}
-	if d.ev.PubKey != s.receipts.Author.Public() {
-		return nil, fmt.Errorf("%w: an earlier receipts key signed it", errUndeliverable)
-	}
 	o := nostr.WrapOptions{} // dated like the event
 	if now := s.cfg.Now(); now.Sub(time.Unix(d.ev.CreatedAt, 0)) > signedBack {
 		o.SealAt, o.WrapAt = now.Unix(), now.Unix()
@@ -336,7 +335,21 @@ func (s *Service) wrap(d *delivery) (*nostr.Event, error) {
 	if d.expires != nil {
 		o.WrapTags = [][]string{{"expiration", strconv.FormatInt(d.expires.Unix(), 10)}}
 	}
-	_, w, err := nostr.Wrap(d.ev, s.receipts.Author, d.recipient, o)
+	var w *nostr.Event
+	var err error
+	switch {
+	case d.ev.Kind == kindMessage && s.inbox == nil:
+		return nil, errors.New("this process has no inbox signer")
+	case d.ev.Kind == kindMessage:
+		o.SealAt, o.WrapAt = s.sometime(), s.sometime()
+		_, w, err = nostr.WrapMessage(d.ev, s.inbox, d.recipient, o)
+	case s.receipts == nil:
+		return nil, errors.New("this process has no receipts signer")
+	case d.ev.PubKey != s.receipts.Author.Public():
+		return nil, fmt.Errorf("%w: an earlier receipts key signed it", errUndeliverable)
+	default:
+		_, w, err = nostr.Wrap(d.ev, s.receipts.Author, d.recipient, o)
+	}
 	if err != nil && !errors.Is(err, nostr.ErrTooLong) {
 		return nil, err
 	}
@@ -396,7 +409,7 @@ func (s *Service) settleDeliveries(ctx context.Context, todo []*delivery) error 
 	return err
 }
 
-// Republish sends the events signed in a period again, to everybody who gets one: relays lost them,
+// Republish sends the events and messages of a period again, to everybody who gets one: relays lost them,
 // or were down for longer than a copy is retried. kind 0 is every kind. It returns how many copies
 // are on their way.
 func (s *Service) Republish(ctx context.Context, since, until time.Time, kind int, reason, actor string) (int64, error) {
@@ -420,10 +433,15 @@ func (s *Service) Republish(ctx context.Context, since, until time.Time, kind in
 	return n, err
 }
 
-// PurgeNostrDeliveries forgets who got what once relays have dropped it too (docs/03 §8.2). The events
-// stay in the archive.
+// PurgeNostrDeliveries forgets who got what once relays have dropped it too (docs/03 §8.2). What the
+// platform signed stays in the archive; its messages to merchants go as well.
 func (s *Service) PurgeNostrDeliveries(ctx context.Context, now time.Time) (int64, error) {
-	tag, err := s.pool.Exec(ctx, `DELETE FROM nostr_deliveries WHERE queued_at < $1`, now.AddDate(0, -13, 0))
+	old := now.AddDate(0, -13, 0)
+	tag, err := s.pool.Exec(ctx, `DELETE FROM nostr_deliveries WHERE queued_at < $1`, old)
+	if err != nil {
+		return 0, err
+	}
+	_, err = s.pool.Exec(ctx, `DELETE FROM nostr_events e WHERE kind = 14 AND created_at < $1 AND NOT EXISTS (SELECT 1 FROM nostr_deliveries WHERE event_id = e.id)`, old)
 	return tag.RowsAffected(), err
 }
 

@@ -65,7 +65,8 @@ func TestProductionRefusesSoftwareKeys(t *testing.T) {
 		{"development card decryptor", func(c *Config) { c.CardDataDevKey, c.CardDataPINKey = nil, make([]byte, 16) }},
 		{"CARDDATA_PIN_KEY_HEX", func(c *Config) { c.CardDataPINKey = nil }},
 		{"CARDDATA_HSM_KEY_ARN", func(c *Config) { c.CardDataHSMKeyARN = "arn:aws:payment-cryptography:sa-east-1:111122223333:key/bdk" }},
-		{"receipts key", func(c *Config) { c.ReceiptsSecret = nil }},
+		{"in process memory: use the signer", func(c *Config) { c.ReceiptsSecret, c.InboxSecret = nil, make([]byte, 32) }},
+		{"in process memory: use the signer", func(c *Config) { c.InboxSecret = nil }},
 		{"SIGNER_URL", func(c *Config) {
 			productionSigner(c)
 			c.TerminalCACert, c.TerminalCAKey = "terminal-ca.pem", "terminal-ca.key"

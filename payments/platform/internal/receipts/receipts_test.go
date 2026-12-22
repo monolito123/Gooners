@@ -210,3 +210,99 @@ func TestPublish(t *testing.T) {
 		t.Fatal("a relay that never answered counted")
 	}
 }
+
+// doorman is a relay that takes events only from a key it knows (NIP-42). It asks who is there at
+// once, only once somebody writes (late), or never.
+type doorman struct {
+	guest string
+	asks  string // "", "late", "never"
+	mu    sync.Mutex
+	took  []string
+}
+
+func (d *doorman) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	c, err := websocket.Accept(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer c.Close(websocket.StatusNormalClosure, "")
+	say := func(v ...any) {
+		b, _ := json.Marshal(v)
+		_ = c.Write(r.Context(), websocket.MessageText, b)
+	}
+	if d.asks == "" {
+		say("AUTH", "who is there?")
+	}
+	in := false
+	for asked := false; ; {
+		_, data, err := c.Read(r.Context())
+		if err != nil {
+			return
+		}
+		var parts []json.RawMessage
+		var typ string
+		var ev nostr.Event
+		_ = json.Unmarshal(data, &parts)
+		_ = json.Unmarshal(parts[0], &typ)
+		_ = json.Unmarshal(parts[1], &ev)
+		switch {
+		case typ == "AUTH":
+			challenge, url := ev.Tag("challenge"), ev.Tag("relay")
+			in = ev.Verify() == nil && ev.PubKey == d.guest && ev.Kind == 22242 && challenge[1] == "who is there?" && strings.HasPrefix(url[1], "ws://127.0.0.1")
+			say("OK", ev.ID, in, map[bool]string{true: "", false: "restricted: not on the list"}[in])
+		case !in:
+			say("OK", ev.ID, false, "auth-required: members only")
+			if d.asks == "late" && !asked {
+				asked = true
+				say("AUTH", "who is there?")
+			}
+		default:
+			d.mu.Lock()
+			d.took = append(d.took, ev.ID)
+			d.mu.Unlock()
+			say("OK", ev.ID, true, "")
+		}
+	}
+}
+
+func TestPublishLogsIn(t *testing.T) {
+	member, _ := nostr.GenerateKeys()
+	stranger, _ := nostr.GenerateKeys()
+	var evs []*nostr.Event
+	for i := range 20 {
+		ev := &nostr.Event{Kind: 1, CreatedAt: int64(1793295730 + i)}
+		if err := ev.Sign(stranger, nil); err != nil {
+			t.Fatal(err)
+		}
+		evs = append(evs, ev)
+	}
+	for _, c := range []struct {
+		asks    string
+		login   nostr.Author
+		arrives bool
+		waits   bool // until the time is up
+	}{
+		{"", member, true, false},
+		{"late", member, true, false},
+		{"", stranger, false, false},
+		{"", nil, false, false},
+		{"never", member, false, true},
+	} {
+		d := &doorman{guest: member.PubHex, asks: c.asks}
+		srv := httptest.NewServer(d)
+		// Only the case that waits needs its time to run out; the others may take theirs on a busy machine.
+		p := &Publisher{Relays: []string{"ws" + strings.TrimPrefix(srv.URL, "http")}, Timeout: map[bool]time.Duration{true: time.Second, false: 30 * time.Second}[c.waits], Login: c.login}
+		start := time.Now()
+		errs := p.Publish(context.Background(), evs...)
+		took := time.Since(start)
+		srv.Close()
+		for i, err := range errs {
+			if c.arrives && err != nil || !c.arrives && (err == nil || !strings.Contains(err.Error(), "auth-required: members only")) {
+				t.Fatalf("asks %q, event %d: %v", c.asks, i, err)
+			}
+		}
+		if want := map[bool]int{true: len(evs)}[c.arrives]; len(d.took) != want || c.waits != (took >= p.Timeout) {
+			t.Fatalf("asks %q: the relay took %d events, %d expected, in %s", c.asks, len(d.took), want, took)
+		}
+	}
+}

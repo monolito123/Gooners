@@ -83,10 +83,10 @@ type stack struct {
 	travelSecret, alertsSecret string
 	compKey                    string // see complianceKey
 
-	receiptsKey, transparencyKey nostr.Keys
-	relay                        *relay.Relay // the sandbox relay receipts are published to
-	handler                      http.Handler // the API, to serve it again over TLS
-	relayURL                     string
+	receiptsKey, transparencyKey, inboxKey nostr.Keys
+	relay                                  *relay.Relay // the sandbox relay receipts are published to
+	handler                                http.Handler // the API, to serve it again over TLS
+	relayURL                               string
 	// bdk is the readers' base derivation key (TDES DUKPT, decrypted in software); pinKey is the
 	// PIN key shared with the network, which the simulated issuer checks DE 52 with.
 	bdk, pinKey []byte
@@ -199,9 +199,10 @@ func newStack(t *testing.T, opts ...any) *stack {
 	dec := carddata.Formats{carddata.DevFormat: dev, carddata.FormatDUKPTTDES: readers}
 	signer, _ := nostr.GenerateKeys()
 	st.transparencyKey, _ = nostr.GenerateKeys()
+	st.inboxKey, _ = nostr.GenerateKeys()
 	deps := payments.Deps{
 		Pool: pool, Ledger: ledger.New(pool, log), Switch: st.sw, Vault: v, Decryptor: dec, PINs: carddata.PINFormats{carddata.PINFormatDUKPTTDES: readers}, Pix: pix, Payout: sender,
-		Receipts: &receipts.Issuer{Author: signer, ClaimBase: "https://r.goonerspay.example/c"}, Transparency: st.transparencyKey, Logger: log,
+		Receipts: &receipts.Issuer{Author: signer, ClaimBase: "https://r.goonerspay.example/c"}, Transparency: st.transparencyKey, Inbox: st.inboxKey, Logger: log,
 		Exchanges: &exchange.Router{Venues: []exchange.Exchange{exchange.NewMemory("simex")}}, FX: fx.NewMemory(), Broker: brokerage.NewMemory(),
 		Screener: screening.Set{screening.SandboxAddresses, screening.SandboxNames}, TravelRule: travelrule.Sandbox{},
 	}
@@ -239,7 +240,7 @@ func newStack(t *testing.T, opts ...any) *stack {
 	}
 	st.travelSecret, st.alertsSecret = webhooks.NewSecret(), webhooks.NewSecret()
 	srv := api.New(api.Config{Env: "sandbox", TravelRuleSecret: st.travelSecret, DisputeAlertsSecret: st.alertsSecret,
-		Nostr: api.NostrIdentity{ReceiptsPub: signer.PubHex, TransparencyPub: st.transparencyKey.PubHex, Relays: []string{st.relayURL}}}, svc, pool, log)
+		Nostr: api.NostrIdentity{Names: map[string]string{"receipts": signer.PubHex, "transparency": st.transparencyKey.PubHex, "inbox": st.inboxKey.PubHex}, Relays: []string{st.relayURL}}}, svc, pool, log)
 	st.handler = srv.Handler()
 	apiServer := httptest.NewServer(st.handler)
 	t.Cleanup(apiServer.Close)

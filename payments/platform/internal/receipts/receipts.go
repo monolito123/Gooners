@@ -211,6 +211,8 @@ type Publisher struct {
 	MinAcks int // relays that must accept an event (default 2, or all if fewer)
 	Timeout time.Duration
 	Client  *http.Client // nil is the default one
+	// Login says who is writing to a relay that asks (NIP-42); with nil, such a relay takes nothing.
+	Login nostr.Author
 }
 
 // Publish sends the events to every relay and says of each whether enough relays took it: nil, or
@@ -264,56 +266,101 @@ func (p *Publisher) Publish(ctx context.Context, events ...*nostr.Event) []error
 const through = -1
 
 // send publishes the events to one relay and reports its answer to each, and then that it is
-// through; the error is of a connection that ended before.
+// through; the error is of a connection that ended before. A relay that asks who is writing is
+// told once, and sent again what it refused until then.
 func (p *Publisher) send(ctx context.Context, url string, events []*nostr.Event, report func(int, error)) error {
 	conn, _, err := websocket.Dial(ctx, url, &websocket.DialOptions{HTTPClient: p.Client})
 	if err != nil {
 		return err
 	}
 	defer conn.CloseNow()
-	waiting := make(map[string]int, len(events))
-	for i, ev := range events {
-		waiting[ev.ID] = i
-	}
-	go func() { // a relay may answer the first before it reads the last
-		for _, ev := range events {
-			msg, _ := json.Marshal([]any{"EVENT", ev})
+	put := func(typ string, evs ...*nostr.Event) {
+		for _, ev := range evs {
+			msg, _ := json.Marshal([]any{typ, ev})
 			if conn.Write(ctx, websocket.MessageText, msg) != nil {
 				conn.CloseNow()
 				return
 			}
 		}
-	}()
-	for len(waiting) > 0 {
+	}
+	waiting := make(map[string]int, len(events))
+	for i, ev := range events {
+		waiting[ev.ID] = i
+	}
+	go put("EVENT", events...) // a relay may answer the first before it reads the last
+	var (
+		challenge, login string                      // the relay's question, and the ID of the answer
+		known, barred    bool                        // what it made of the answer
+		held             []int                       // refused until it knows
+		again            = make([]bool, len(events)) // sent once more since
+	)
+	for len(waiting)+len(held) > 0 {
 		_, data, err := conn.Read(ctx)
 		if err != nil {
 			return err
 		}
-		var frame []json.RawMessage
-		if json.Unmarshal(data, &frame) != nil || len(frame) < 3 {
-			continue
-		}
-		var typ, id, reason string
-		var ok bool
-		if json.Unmarshal(frame[0], &typ) != nil || typ != "OK" || json.Unmarshal(frame[1], &id) != nil {
-			continue
-		}
+		typ, id, ok, reason := frame(data)
 		i, asked := waiting[id]
-		if !asked {
-			continue
+		switch {
+		case typ == "AUTH":
+			challenge = id
+		case typ != "OK":
+		case login != "" && id == login:
+			if known, barred = ok, !ok; barred {
+				held = nil
+			}
+		case asked:
+			delete(waiting, id)
+			if ok {
+				report(i, nil)
+				break
+			}
+			report(i, fmt.Errorf("%s refused it: %s", url, reason))
+			if strings.HasPrefix(reason, "auth-required:") && p.Login != nil && !barred && !again[i] {
+				held = append(held, i)
+			}
 		}
-		delete(waiting, id)
-		_ = json.Unmarshal(frame[2], &ok)
-		if ok {
-			report(i, nil)
-			continue
+		switch {
+		case len(held) == 0:
+		case known:
+			evs := make([]*nostr.Event, len(held))
+			for n, i := range held {
+				evs[n], again[i], waiting[events[i].ID] = events[i], true, i
+			}
+			held = nil
+			go put("EVENT", evs...)
+		case login == "" && challenge != "":
+			ev := &nostr.Event{CreatedAt: time.Now().Unix(), Kind: kindLogin, Tags: [][]string{{"relay", url}, {"challenge", challenge}}}
+			if err := p.Login.SignEvent(ev, nil); err != nil {
+				return fmt.Errorf("log in: %w", err)
+			}
+			login = ev.ID
+			go put("AUTH", ev)
 		}
-		if len(frame) > 3 {
-			_ = json.Unmarshal(frame[3], &reason)
-		}
-		report(i, fmt.Errorf("%s refused it: %s", url, reason))
 	}
 	report(through, nil)
 	_ = conn.Close(websocket.StatusNormalClosure, "") // waits for the relay's goodbye
 	return nil
+}
+
+// kindLogin answers a relay that asks who is there (NIP-42).
+const kindLogin = 22242
+
+// frame reads what a relay says about an event (OK), or its question who is writing (AUTH), whose
+// id is the challenge. Anything else has no type.
+func frame(data []byte) (typ, id string, ok bool, reason string) {
+	var parts []json.RawMessage
+	if json.Unmarshal(data, &parts) != nil || len(parts) < 2 || json.Unmarshal(parts[0], &typ) != nil || json.Unmarshal(parts[1], &id) != nil {
+		return "", "", false, ""
+	}
+	if typ == "AUTH" {
+		return typ, id, false, ""
+	}
+	if typ != "OK" || len(parts) < 3 || json.Unmarshal(parts[2], &ok) != nil {
+		return "", "", false, ""
+	}
+	if len(parts) > 3 {
+		_ = json.Unmarshal(parts[3], &reason)
+	}
+	return typ, id, ok, reason
 }

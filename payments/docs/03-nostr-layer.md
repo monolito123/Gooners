@@ -13,7 +13,7 @@ Every event example in this module is real. They are produced by `payments/tools
 | Receipts the customer owns | A signed event verifies anywhere, offline, without the platform | Card authorization | Synchronous, online, issuer-bound; must go over VisaNet/Banknet ([01](01-acquiring-engine.md)) |
 | Settlement statements and the transparency log | Signatures plus Merkle roots make statements tamper-evident and publicly anchored | The ledger of record | Relays may drop data. The ledger is strongly consistent and authoritative ([04 §3](04-serverless-backend.md#3-ledger)) |
 | Device-signed terminal journals | A hash chain signed on the device survives offline periods and proves ordering | Clear PII or card data | Relays are untrusted hosts. Everything sensitive is NIP-44 encrypted and gift-wrapped, and PAN never appears even encrypted |
-| Merchant notifications and device-to-device messages | No public HTTPS endpoint or push vendor needed. Works across the merchant's own devices | Anything needing guaranteed delivery deadlines | Delivery is best-effort. Webhooks and in-app sync stay the guaranteed channel |
+| Merchant notifications and device-to-device messages | No public HTTPS endpoint or push vendor needed. Any Nostr app shows a merchant's notifications | Anything needing guaranteed delivery deadlines | Delivery is best-effort. Webhooks and in-app sync stay the guaranteed channel |
 | Passwordless, phishing-resistant login (NIP-98, NIP-46) | Signature over the exact URL, method and body | The legal identity of the merchant | That is the KYB record, which the platform must be able to freeze and rebind ([§4.4](#44-recovery-compromise-and-rebinding)) |
 
 The platform treats every relay the way the SMA messenger does ([`messenger/docs/00-overview.md`](../../messenger/docs/00-overview.md) §2): an adversary that can read, drop, reorder, replay and forge anything it carries. Signatures defeat forgery. Encryption and gift wrapping defeat reading. Multiple relays plus the ledger defeat dropping. Event IDs plus sequence numbers defeat replay and reordering.
@@ -41,7 +41,7 @@ The platform treats every relay the way the SMA messenger does ([`messenger/docs
 
 **Collision check.** On 2026-10-29 the NIPs repository's kind table had no entries at 7710–7715, 17710–17711, 27710–27712 or 37710. The nearest neighbours are NIP-60 (7374–7376) and NIP-CC (7516–7517, 37516–37517). These kinds are **provisional**. The plan is to propose them as a NIP after six months in production (assumption A6 in [00](00-executive-summary.md#10-assumptions-and-open-questions)), and to re-check the table before each release.
 
-**Standard NIPs used**: NIP-01 (events), NIP-05 (`cafeaurora@goonerspay.example`), NIP-17 (DMs), NIP-19 (bech32), NIP-40 (expiration), NIP-42 (relay auth), NIP-44 v2 (encryption), NIP-46 (remote signing), NIP-49 (encrypted key export), NIP-59 (gift wrap), NIP-65 (relay lists), NIP-77 (negentropy sync) and NIP-98 (HTTP auth). **Avoided**: NIP-04 (deprecated), NIP-26 delegation (marked unrecommended), NIP-03 (marked unrecommended; §6.5 uses RFC 3161 and OpenTimestamps directly).
+**Standard NIPs used**: NIP-01 (events), NIP-05 (`cafeaurora@goonerspay.example`), NIP-17 (private messages), NIP-19 (bech32), NIP-24 (profiles that say they are a bot), NIP-40 (expiration), NIP-42 (relay auth), NIP-44 v2 (encryption), NIP-46 (remote signing), NIP-49 (encrypted key export), NIP-59 (gift wrap), NIP-65 (relay lists), NIP-77 (negentropy sync) and NIP-98 (HTTP auth). **Avoided**: NIP-04 (deprecated), NIP-26 delegation (marked unrecommended), NIP-03 (marked unrecommended; §6.5 uses RFC 3161 and OpenTimestamps directly).
 
 ### 2.2 Conventions
 
@@ -267,16 +267,36 @@ This is the honest limit of "sovereign identity" in a regulated business. The me
 
 ## 5. Merchant notifications
 
-Operational notifications (sale approved on another device, payout paid, dispute opened, KYB action needed) go from the platform inbox key to each authorized device as **NIP-17 private messages** (kind 14 rumors, sealed and gift-wrapped), sent to the inbox relays the device lists in kind 10050. The message body has a human sentence plus a machine-readable payload that mirrors the webhook event ([02 §10.3](02-api-reference.md#103-event-catalogue)):
+A partner hears of everything through webhooks. The merchant itself can hear of it too, in plain Portuguese sentences, as **private messages (NIP-17)** at a Nostr address it chooses. That needs no HTTPS endpoint, no push vendor and no account with a third party, and any Nostr app that has private messages shows them:
+
+> Café Aurora: o saque de R$ 3.000,00 caiu na conta.
+
+The partner turns them on with `PUT /v1/merchants/{id}/nostr-notices` ([02 §8.8](02-api-reference.md#88-put-v1merchantsidnostr-notices)): the address (an npub), the relays it reads its messages from, and which events it wants to hear about.
+
+- **What is told.** A payout that arrived or failed, a dispute and its deadline and how it ended, a Pix the customer's bank took back, a refund that failed, the daily statement, money sent or received abroad and in crypto, the registration, and everything about who can sell for the shop: a phone added or removed, a terminal stopped, the root key being replaced. Each sale too, if the merchant asks for it.
+- **Who writes.** The platform's inbox key, `inbox@<host>` in the NIP-05 file. It is a key of its own, so that a message can never pass for a receipt. It has a profile (kind 0) that says it is a bot; nobody reads what is answered.
+- **Who can change it.** Only the partner's API key, never a phone's session. The new address is told that the messages come there now, and the one before is told that they no longer do, so nobody can move them behind the owner's back.
+- **Several shops, one address.** Every message begins with the shop's name.
+- **What a relay sees.** A wrap by a one-time key for the address, dated at random within the last two days (NIP-59). It learns that the address got a message, not from whom, about what or when.
+- **Not a proof.** As NIP-17 asks, the message itself is not signed: the reader knows who wrote it and can prove it to nobody. What a merchant may need to prove, receipts and statements, is signed (§2.3).
+
+This is the message above, as the reader's app finds it inside the wrap ([`14-merchant-notice.json`](../nostr/examples/14-merchant-notice.json)). The `event` tag names the webhook event and what it is about, for software that reads along:
 
 ```json
 {
-  "text": "Pix recebido: R$ 23,90 · Mesa 2",
-  "event": { "type": "payment_intent.captured", "id": "pi_01JBK5HZ3D2F1G0H9J8K7M6N5P", "amount": 2390, "currency": "BRL" }
+  "id": "72bc275eabc1d7c11d8f07bacd95b1c1d7212baa441332d6ff746f2c5d23e156",
+  "pubkey": "e14aa8263f35a66d97da6ea3513dc45dab21e1dc033eab7dc1f2fd403df0a671",
+  "created_at": 1793303030,
+  "kind": 14,
+  "tags": [
+    ["p", "7f5276a9cb7d12aa79f74c30e19ae57200342a8bcd696af7397686536db766e2"],
+    ["event", "payout.paid", "po_01JBK7H8J9K0M1M2N3P4Q5R6S7"]
+  ],
+  "content": "Café Aurora: o saque de R$\u00a03.000,00 caiu na conta."
 }
 ```
 
-Two channels, on purpose: the in-app sync and webhooks remain the guaranteed path, and Nostr is the path that works with no HTTPS endpoint, no push vendor and no account at a third party. A merchant can read them in any NIP-17 client with their device key, which is a real portability gain.
+Webhooks and the API remain the guaranteed channel. A message is queued in the same transaction as its webhook and sent as §8.3 says: a relay that is down gets it when it is back, within 72 hours. A relay that asks who is writing is told (NIP-42). The platform forgets a message after 13 months.
 
 ---
 
@@ -473,8 +493,8 @@ strfry is chosen because it is a mature C++ relay with LMDB storage, built-in ne
 
 | Policy | Rule |
 |--------|------|
-| Accepted kinds | Top level: 1059, 21059, 10002, 10050, 7710, 7715, 17710, 17711, 37710. Kinds 13, 14 and 7711–7714 are accepted only *inside* gift wraps; published bare, they are rejected so private data cannot leak by mistake |
-| Writes | From the platform's own network (`RELAYS`): any accepted kind. A gift wrap is signed by a one-time key, so its author cannot tell the platform from anyone else. On the public address (`RELAYS_PUBLIC`): authorized merchant devices may write 7710, 37710, 17710/17711 (root) and 1059/21059 addressed to platform or merchant keys. Anyone else: rejected |
+| Accepted kinds | Top level: 0 (the platform inbox key's own profile), 1059, 21059, 10002, 10050, 7710, 7715, 17710, 17711, 37710. Kinds 13, 14 and 7711–7714 are accepted only *inside* gift wraps; published bare, they are rejected so private data cannot leak by mistake |
+| Writes | From the platform's own network (`RELAYS`): any accepted kind. A gift wrap is signed by a one-time key, so its author cannot tell the platform from anyone else; a relay outside that network can ask who is writing (NIP-42), and the platform logs in with its inbox key. On the public address (`RELAYS_PUBLIC`): authorized merchant devices may write 7710, 37710, 17710/17711 (root) and 1059/21059 addressed to platform or merchant keys. Anyone else: rejected |
 | Reads of 1059 / 21059 | Only by a NIP-42-authenticated client whose pubkey equals the wrap's `p` tag. The claim page authenticates *as* the claim key |
 | Public reads | 7715, 17710, 17711, 37710, 7710 (public requests) |
 | Limits | 64 KiB per event; per-pubkey rate limits; per-IP connection limits; NIP-13 proof of work required for unauthenticated publishing to the public mirror |
@@ -484,7 +504,7 @@ strfry is chosen because it is a mature C++ relay with LMDB storage, built-in ne
 
 Relays are a **cache with signatures**, not storage of record. Every event the platform signs is first written to the archive, then published. If every relay lost its data, the platform could republish everything from the archive, and every signature would still verify. Conversely, data found only on a relay and not in the ledger has no financial effect. The ledger always wins.
 
-**As built.** The archive is the table `nostr_events`, written in the same transaction as what the event documents: a sale and its receipt, a closed day with its statements and root. In that transaction one row per copy goes into a queue (`nostr_deliveries`): the claim key's, the root key's, each phone's, each mirror's.
+**As built.** The archive is the table `nostr_events`, written in the same transaction as what the event documents: a sale and its receipt, a closed day with its statements and root. In that transaction one row per copy goes into a queue (`nostr_deliveries`): the claim key's, the root key's, each phone's, each mirror's. Messages to merchants (§5) wait in the same queue.
 
 - **Sending.** A receipt leaves at once, everything else within a second. A copy is delivered when two of the platform's relays have answered `OK true` (one, when there is only one, or for a relay outside the platform).
 - **Trying again.** After 5 s, 30 s, 2 min, 10 min, 1 h, then every 3 h for 72 hours. The wrap is stored before it is first sent, so every attempt sends the same event and a relay that has it already changes nothing. A server that stops loses nothing: another one goes on.
@@ -494,7 +514,7 @@ Relays are a **cache with signatures**, not storage of record. Every event the p
 
 ### 8.4 Capacity
 
-At 1 million card transactions a day: about 6 events per transaction (two receipt wraps, two journal wraps, one notification, and a share of statements), so about 6 million events a day, 70 per second on average and about 700 per second at a 10× peak. A single strfry instance handles thousands of writes per second, so six instances across three providers are sized for availability, not throughput.
+At 1 million card transactions a day: about 6 events per transaction (two receipt wraps, two journal wraps, a message where the merchant asked for one, and a share of statements), so about 6 million events a day, 70 per second on average and about 700 per second at a 10× peak. A single strfry instance handles thousands of writes per second, so six instances across three providers are sized for availability, not throughput.
 
 ---
 
@@ -530,7 +550,7 @@ sequenceDiagram
 
 | Threat | Mitigation |
 |--------|------------|
-| Relay reads receipts | NIP-44 v2 encryption, gift wrap (random author key, timing randomized by up to 2 days per NIP-59 for non-urgent events; receipts use real time because they must arrive in seconds) |
+| Relay reads receipts | NIP-44 v2 encryption, gift wrap (random author key, messages to merchants carry a random date of the last 2 days, per NIP-59; receipts use real time because they must arrive in seconds) |
 | Relay learns who pays whom | Claim keys are one-time. Merchant wraps go to the root key, which is public anyway. Customers' own npubs appear only if the customer opts in |
 | Forged receipts or statements | BIP-340 signatures by keys pinned in the app and published via NIP-05. Signing keys live only inside an attested Nitro Enclave, sealed by KMS under an enclave-measurement policy ([04 §4.2](04-serverless-backend.md#42-key-management)) |
 | Replay of payment requests | Unique IDs; NIP-40 `expiration`; the platform accepts each `request_id` once |

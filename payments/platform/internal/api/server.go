@@ -61,10 +61,10 @@ type Config struct {
 	DisputeAlertsSecret string
 }
 
-// NostrIdentity names the platform's Nostr keys and relays.
+// NostrIdentity names the platform's Nostr keys (receipts, transparency, inbox) and relays.
 type NostrIdentity struct {
-	ReceiptsPub, TransparencyPub string
-	Relays                       []string
+	Names  map[string]string // name → public key, hex
+	Relays []string
 }
 
 // MaxBody is the largest request body accepted.
@@ -171,6 +171,8 @@ func (s *Server) Handler() http.Handler {
 	route("POST /v1/merchants", "merchants:write", true, s.createMerchant)
 	route("GET /v1/merchants", "merchants:write", false, s.listMerchants)
 	route("GET /v1/merchants/{id}", "merchants:write", false, s.getMerchant)
+	route("PUT /v1/merchants/{id}/nostr-notices", "merchants:write", false, s.setNostrNotices) // the same again changes nothing
+	route("DELETE /v1/merchants/{id}/nostr-notices", "merchants:write", false, s.stopNostrNotices)
 	route("GET /v1/merchants/{id}/summary", "payments:read", false, s.merchantSummary)
 	route("GET /v1/merchants/{id}/summary/period", "payments:read", false, s.periodSummary)
 	route("POST /v1/terminals", "merchants:write", true, s.registerTerminal)
@@ -424,10 +426,7 @@ func (s *Server) requestID(next http.Handler) http.Handler {
 // relays that carry what they sign. Any page may read it (NIP-05 asks for CORS).
 func (s *Server) nip05(w http.ResponseWriter, r *http.Request) {
 	names, relays := map[string]string{}, map[string][]string{}
-	for name, pub := range map[string]string{"receipts": s.cfg.Nostr.ReceiptsPub, "transparency": s.cfg.Nostr.TransparencyPub} {
-		if pub == "" {
-			continue
-		}
+	for name, pub := range s.cfg.Nostr.Names {
 		if want := r.URL.Query().Get("name"); want != "" && want != name {
 			continue
 		}

@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   testKey, det, signEvent, giftWrap, canonicalJson, mth, auditPath, statementLeafData,
-  bytesToHex, hexToBytes, sha256, utf8ToBytes, iso, fee,
+  bytesToHex, hexToBytes, sha256, utf8ToBytes, iso, fee, message,
 } from './lib.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -22,6 +22,7 @@ const K = {
   android: testKey('merchant-device-android'),
   ios: testKey('merchant-device-ios'),
   claim1: testKey('customer-claim-1'),
+  owner: testKey('merchant-owner'), // the owner's own Nostr address, where the merchant is told things
 };
 write('keys.json', {
   warning: 'PUBLIC TEST KEYS. Secret key = SHA-256("goonerspay-spec/test-key/" + role). Never use for anything real.',
@@ -312,6 +313,22 @@ const statement = signEvent(
 );
 write('7713-settlement-statement.json', statement);
 write('7713-statement-giftwrap.json', { recipient: 'merchant-root', ...giftWrap(statement, K.receipts, K.root.pk, 'statement-root') });
+
+// ---------- 14 private message to the merchant (NIP-17, unsigned; 03 §5) ----------
+const notice = message(
+  {
+    created_at: T0 + 7300,
+    tags: [['p', K.owner.pk], ['event', 'payout.paid', 'po_01JBK7H8J9K0M1M2N3P4Q5R6S7']],
+    content: 'Café Aurora: o saque de R$\u00a03.000,00 caiu na conta.',
+  },
+  K.inbox,
+);
+write('14-merchant-notice.json', {
+  note: 'A NIP-17 private message from the platform inbox key to the address the merchant chose. The message is not signed, and the seal and the wrap carry random dates of the two days before.',
+  recipient: 'merchant-owner',
+  inner: notice,
+  ...giftWrap(notice, K.inbox, K.owner.pk, 'notice', { sealAt: T0 + 7300 - 61234, wrapAt: T0 + 7300 - 109876 }),
+});
 
 // Inclusion proof of receipt 0 in the statement (API: GET /v1/settlements/{id}/proofs/{receipt_event_id}).
 write('proof-receipt-0.json', {

@@ -1,0 +1,45 @@
+{
+  "note": "A NIP-17 private message from the platform inbox key to the address the merchant chose. The message is not signed, and the seal and the wrap carry random dates of the two days before.",
+  "recipient": "merchant-owner",
+  "inner": {
+    "id": "72bc275eabc1d7c11d8f07bacd95b1c1d7212baa441332d6ff746f2c5d23e156",
+    "pubkey": "e14aa8263f35a66d97da6ea3513dc45dab21e1dc033eab7dc1f2fd403df0a671",
+    "created_at": 1793303030,
+    "kind": 14,
+    "tags": [
+      [
+        "p",
+        "7f5276a9cb7d12aa79f74c30e19ae57200342a8bcd696af7397686536db766e2"
+      ],
+      [
+        "event",
+        "payout.paid",
+        "po_01JBK7H8J9K0M1M2N3P4Q5R6S7"
+      ]
+    ],
+    "content": "Café Aurora: o saque de R$ 3.000,00 caiu na conta."
+  },
+  "seal": {
+    "id": "6ed534d115d9242555247f29b26024c0e852eeb922f8fd85750786795118d1be",
+    "pubkey": "e14aa8263f35a66d97da6ea3513dc45dab21e1dc033eab7dc1f2fd403df0a671",
+    "created_at": 1793241796,
+    "kind": 13,
+    "tags": [],
+    "content": "Al7b87XYj6G8UbehtWyv8bZAMU6XsPmpxt/JqPHAkof+LliALoULavL0MpXSr1q5Z+FlQdKRn/DtTt0PSerPqIBI37iS1sYFS9o2DSh7a7UjHos4uyMC/YEl8CT8hBEzHch0BUcAGMyurRGwkuI42uCw5e2FA8ux5EyxMPPSl6F1Bjb16CCHlK1t6lkmlvNCast4W9zLGuy4F7XTTqpoXHLwZmWBxsKxHXSNDhoxUGTssHtl1JEsCYM9DsYQZ+ycXBHTr7jeEnNKv7oj3mXl+aCcNcG6IUNubPO33WRpI+xlNumL/lkYmTCjVB7V0V1aFislBzAoPGeelwA6zyreejX4DVSC14UJmjKFS6wMmEmKdITtYdxYd92i7dc2UZmHkuLjWSIM9tr92X7bvVI8OmOOFiC3X2NrormattaAx23xF5pQh8Qen28jii5gkbBdZcT/8Sj//WjWdWhm+o07xV1dt0XtTdqD/BZnmA2g6AHVYBnDkJdi/0XzGkrZvwFGBp8pGnOASmtoWXFKQ45Gq/i29ZtLLXXqocK6MQrIeN0GsZp8F7Pakc9BfowznIK5UqIm+2PPqa28ZGYcXD0ArqNbsKW9ewDvR1H5qf2bO4a8AIq17OAE3pzni7aPQn8kjz3d9+tzs+c5c0RTKzczb5RHHPpnd0Q4+fVaJjsDxKOMYGA=",
+    "sig": "840712a7cdf13071b2236c505a7c46413465f34cb0367493cbf5776292357738b6933a88a05e89d04755dee84e0909472793e3f0ca02f387a4433c2f7b1d4af6"
+  },
+  "wrap": {
+    "id": "acaf13b5deac3250abd8a8288d9aa8dbcde2e019c3f0a2aa66abde6458f0118d",
+    "pubkey": "c262d93088cf291d7fb8c8b3da9e341d9e5df6bae4f61d0738ba73d59546672b",
+    "created_at": 1793193154,
+    "kind": 1059,
+    "tags": [
+      [
+        "p",
+        "7f5276a9cb7d12aa79f74c30e19ae57200342a8bcd696af7397686536db766e2"
+      ]
+    ],
+    "content": "ArIra/A6tsV9LFXfDIwGayE1lkEFLV4WRVL7NQbLbJ0w9GsXh9LfdOhSBGnFwJpYJy+5S6xb9VyLHPTeypiYclwXgPxuARKKPY32L/Q7+dYpusxSUIj8DqJZGDI+UdJd5uhjM8IoTKiWRHr3OVq+nBO7ZE74WbEkvLMwPz6zUM1SER6nihP0r3sDX9h5HKpG+hsGS2y4jTmkkV5jWj+Siv8kQrfTY3daTlCe2/TN5SnWeU8FltVoxE2Rm8byN0+QWljoSgnSNNk7bTca9nc46OVlXWwC1NZVAjy8eaWv6bXTFCn3X477rJDcplo6waOjwPRFTWy8MjG72w7ph3hp8chnLOAww418/iEzhq0S0FVx/XsCiPbarjWFndLFCUHOb3s7j3Oil94uEn4FNmG71R/gCssPVUNhfIIkAoW8vhHJX55RoQSJxCyC5znSfzi75grcz4izVtN4VBbpKDqU0eP+XWTgm5gT2NwWIK/Uy8egj8jX2oIq6bg6rVf3hCMcaJve0E9OCo/C28qtPBk7842cB6bFXLpTTBgmREgXx/iAp/b5CQAEkPZST0P/yOLnid+DtlUVlfBi9VqikeWEsfHmOaco22loUI2Pfc6Q0OIfCMVPvAidX0aCGcJowN1B4P+ocX0PgmcytqTdhGsqBIjsxt7IBSLt+VrAnjta8IBH4eHMCJYQcptyGvXLWdIzQaXoRMBLRfRDfFAePGeXrhb+Fr8IcsZRP691wgYv3CivxH/veQQx24ON5dkAfLPR1GB8lmIdliN4U69wYpN4EeG2pYG8TMBl7QfXgiZj4FjwPZPOIq+h8JJrziY6U0sx5OxNBEn2fkm+sxb3SHYPcxzObQp74Hzj/yLCAyxmMOM2dWpzHEamFQns+HgKrqT6KkiTqiQzS9KjCgI4lp4KHtjwk4WLjjya/tT/cqzRTKCyPmPkc4DUimcvk06BkRBA+jGF184S9JqNyY87OtaO0RoRm0mnCx12S5Jqzetkyk7vgfl4UQquP7pltnRAjGcvT/g7wpMjL/ZkozF0szM1m5jKaYOQ6B6JcEqY8PckEIf4UzHvbBdEmCIkPyeVXcPET4brCIcIXjWZATAFyRgs86Tqh52K33rUpf/xk4SST+0uWkBjFlu2x+UtQhVtx1/M1mTxxeq7759NK5agGB4gpaU3QqzqTPWEdMPVIT5bZ5MgIcFhYlru+Y+4IZt9c6UdlJQLIxYLcAOz0l7wH+RcaXDfAUP9vYo6xEi5OShdM8I1b54o8974U8/FYyx3GXiwa+V5yqXyuikcqlA2zqOs1QGU9xlU16hRDDB0jN84itVwPVNFgUb5HSr/hDSLE9FxFgDj3G41T37KuVsMQR+7d3Gz4RCNHorwQi3HRhtPtgK5n776fzgrm5SF2QtkDrcjij/dEKE9zTnG/2rxxCmeEVd2jfKEaxuqbhZGStf7A02HEUqT2L1rV77xLkaxeLfhMMhLoTpqWa0cE2HBuTKobs7BYdK8CBkx+nQ3ip7ljGNqvCUO9UY0P06XAzE6ddjUKveCTwjFDWvvw8EJ9ZdcbLc27RMJlpDfb39uPKCjFw6BKIfUg46Famo2fnrKpxtr32/KKkpOa9G+MfFIWd36u+Bz7g6y8H/1ZSzqS6T5rKr82dUcvEwBxmgANSg7gpbGfYX2LCeS6e+gx9zOfhK6SoLqIvMuz484Hx4WEwv98oI2ADHxHPKsZj8rIWyOyK+AFPqPmbsIOlnnyxM1bqoTTzBTHTS57NSgJ7wqRIEY0FnlDVjaGdtUER6ctN+xSulxLJld",
+    "sig": "855fd290f24f47ef1b2a0b4a9776eeee603bccbca2d3c4ead73c27acaf4eb0d8c7d64b882c15d0eef6f56866cb2d2c3a0dea31e2bca80195508f143e0572430b"
+  }
+}

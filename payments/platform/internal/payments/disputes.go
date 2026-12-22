@@ -16,7 +16,6 @@ import (
 
 	"github.com/monolito123/Gooners/payments/platform/internal/ids"
 	"github.com/monolito123/Gooners/payments/platform/internal/ledger"
-	"github.com/monolito123/Gooners/payments/platform/internal/webhooks"
 )
 
 // Dispute statuses (docs/01 §7.1). Pre-dispute alerts are in alerts.go; arbitration is handled
@@ -75,6 +74,7 @@ type Dispute struct {
 
 	tenantID                string
 	heldWallet, heldRecover int64
+	dueAt                   time.Time
 }
 
 const disputeCols = `id, tenant_id::text, payment_intent_id, merchant_id, scheme, network_case_id, reason_code, category, amount, currency, status,
@@ -82,10 +82,10 @@ const disputeCols = `id, tenant_id::text, payment_intent_id, merchant_id, scheme
 
 func scanDispute(row pgx.Row) (*Dispute, error) {
 	d := &Dispute{Object: "dispute"}
-	var due, created time.Time
+	var created time.Time
 	var ev []byte
 	err := row.Scan(&d.ID, &d.tenantID, &d.PaymentIntentID, &d.MerchantID, &d.Scheme, &d.NetworkCaseID, &d.ReasonCode, &d.Category, &d.Amount, &d.Currency, &d.Status,
-		&due, &ev, &d.heldWallet, &d.heldRecover, &created)
+		&d.dueAt, &ev, &d.heldWallet, &d.heldRecover, &created)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -93,7 +93,7 @@ func scanDispute(row pgx.Row) (*Dispute, error) {
 		return nil, err
 	}
 	_ = json.Unmarshal(ev, &d.Evidence)
-	d.EvidenceDueAt, d.CreatedAt = due.UTC().Format(time.RFC3339), created.UTC().Format(time.RFC3339)
+	d.EvidenceDueAt, d.CreatedAt = d.dueAt.UTC().Format(time.RFC3339), created.UTC().Format(time.RFC3339)
 	return d, nil
 }
 
@@ -215,7 +215,7 @@ func (s *Service) ApplyDisputeNotice(ctx context.Context, tenantID string, n Dis
 		return nil, fmt.Errorf("%w: a %s dispute cannot become %s", ErrConflict, d.Status, to)
 	}
 	move := func(ctx context.Context, tx pgx.Tx) error {
-		return moveDispute(ctx, tx, d, to, n.Event, n.Source, from...)
+		return s.moveDispute(ctx, tx, d, to, n.Event, n.Source, from...)
 	}
 	if n.Event != NoticeWon {
 		if err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error { return move(ctx, tx) }); err != nil {
@@ -245,8 +245,8 @@ func (s *Service) disputeEventDone(ctx context.Context, id, event string) (bool,
 	return done, err
 }
 
-// moveDispute changes the status, records the event and sends the webhook, in tx.
-func moveDispute(ctx context.Context, tx pgx.Tx, d *Dispute, to, event, source string, from ...string) error {
+// moveDispute changes the status, records the event and tells how it ended, in tx.
+func (s *Service) moveDispute(ctx context.Context, tx pgx.Tx, d *Dispute, to, event, source string, from ...string) error {
 	tag, err := tx.Exec(ctx, `UPDATE disputes SET status = $2, updated_at = now() WHERE id = $1 AND status = ANY($3)`, d.ID, to, from)
 	if err != nil {
 		return err
@@ -257,11 +257,15 @@ func moveDispute(ctx context.Context, tx pgx.Tx, d *Dispute, to, event, source s
 	if _, err := tx.Exec(ctx, `INSERT INTO dispute_events (dispute_id, event, source) VALUES ($1, $2, $3)`, d.ID, event, source); err != nil {
 		return err
 	}
-	typ := map[string]string{DisputeWon: "dispute.won", DisputeLost: "dispute.lost", DisputeAccepted: "dispute.lost"}[to]
-	if typ == "" {
+	typ, text := "dispute.lost", "a contestação de "+reais(d.Amount)+" terminou a favor do cliente."
+	switch to {
+	case DisputeWon:
+		typ, text = "dispute.won", "a contestação de "+reais(d.Amount)+" terminou a seu favor, e o valor voltou para o seu saldo."
+	case DisputeLost, DisputeAccepted:
+	default:
 		return nil
 	}
-	return webhooks.Enqueue(ctx, tx, d.tenantID, typ, map[string]any{"id": d.ID, "object": "dispute", "status": to})
+	return s.tell(ctx, tx, d.tenantID, d.MerchantID, typ, map[string]any{"id": d.ID, "object": "dispute", "status": to}, text)
 }
 
 func (s *Service) openDispute(ctx context.Context, tenantID string, n DisputeNotice) (*Dispute, error) {
@@ -338,7 +342,8 @@ func (s *Service) openDispute(ctx context.Context, tenantID string, n DisputeNot
 				return err
 			}
 			// Thin payload (docs/02 §10.2): the partner fetches the dispute with GET /v1/disputes/{id}.
-			return webhooks.Enqueue(ctx, tx, tenantID, "dispute.opened", map[string]any{"id": d.ID, "object": "dispute", "status": DisputeEvidenceRequired})
+			return s.tell(ctx, tx, tenantID, d.MerchantID, "dispute.opened", map[string]any{"id": d.ID, "object": "dispute", "status": DisputeEvidenceRequired},
+				"um cliente contestou uma venda de "+reais(d.Amount)+" no cartão. O valor saiu do seu saldo até a decisão: mande a sua defesa até "+deadline(d.dueAt)+".")
 		})
 		if err == nil {
 			break
@@ -396,7 +401,7 @@ func (s *Service) SubmitEvidence(ctx context.Context, tenantID, id string, in Ev
 	}
 	if in.Submit {
 		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-			if err := moveDispute(ctx, tx, d, DisputeRepresented, "represented", "api", DisputeEvidenceRequired); err != nil {
+			if err := s.moveDispute(ctx, tx, d, DisputeRepresented, "represented", "api", DisputeEvidenceRequired); err != nil {
 				return err
 			}
 			_, err := tx.Exec(ctx, `UPDATE disputes SET submitted_at = now() WHERE id = $1`, d.ID)
@@ -416,7 +421,7 @@ func (s *Service) AcceptDispute(ctx context.Context, tenantID, id string) (*Disp
 		return nil, err
 	}
 	if err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		return moveDispute(ctx, tx, d, DisputeAccepted, "accepted", "api", DisputeEvidenceRequired)
+		return s.moveDispute(ctx, tx, d, DisputeAccepted, "accepted", "api", DisputeEvidenceRequired)
 	}); err != nil {
 		return nil, err
 	}
@@ -426,29 +431,28 @@ func (s *Service) AcceptDispute(ctx context.Context, tenantID, id string) (*Disp
 // SweepDisputes warns 48 hours before a deadline and accepts disputes whose deadline passed
 // without evidence (docs/01 §7.1: "deadline passes").
 func (s *Service) SweepDisputes(ctx context.Context, now time.Time) (expired int, err error) {
-	rows, err := s.pool.Query(ctx, `UPDATE disputes SET due_soon_notified = true WHERE status = $1 AND NOT due_soon_notified AND evidence_due_at < $2
-		RETURNING id, tenant_id::text`, DisputeEvidenceRequired, now.Add(48*time.Hour))
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `UPDATE disputes SET due_soon_notified = true WHERE status = $1 AND NOT due_soon_notified AND evidence_due_at < $2 RETURNING `+disputeCols,
+			DisputeEvidenceRequired, now.Add(48*time.Hour))
+		if err != nil {
+			return err
+		}
+		soon, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (*Dispute, error) { return scanDispute(r) })
+		if err != nil {
+			return err
+		}
+		for _, d := range soon {
+			if err := s.tell(ctx, tx, d.tenantID, d.MerchantID, "dispute.evidence_due_soon", map[string]any{"id": d.ID, "object": "dispute", "status": d.Status},
+				"o prazo para defender a venda contestada de "+reais(d.Amount)+" termina em "+deadline(d.dueAt)+". Sem defesa, o valor fica com o cliente."); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return 0, err
 	}
-	type soon struct{ id, tenant string }
-	var ss []soon
-	for rows.Next() {
-		var x soon
-		if err := rows.Scan(&x.id, &x.tenant); err != nil {
-			rows.Close()
-			return 0, err
-		}
-		ss = append(ss, x)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return 0, err
-	}
-	for _, x := range ss {
-		s.notify(ctx, x.tenant, "dispute.evidence_due_soon", map[string]any{"id": x.id, "object": "dispute", "status": DisputeEvidenceRequired})
-	}
-	rows, err = s.pool.Query(ctx, `SELECT `+disputeCols+` FROM disputes WHERE status = $1 AND evidence_due_at < $2`, DisputeEvidenceRequired, now)
+	rows, err := s.pool.Query(ctx, `SELECT `+disputeCols+` FROM disputes WHERE status = $1 AND evidence_due_at < $2`, DisputeEvidenceRequired, now)
 	if err != nil {
 		return 0, err
 	}
@@ -467,7 +471,7 @@ func (s *Service) SweepDisputes(ctx context.Context, now time.Time) (expired int
 	}
 	for _, d := range due {
 		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-			return moveDispute(ctx, tx, d, DisputeAccepted, "expired", "deadline", DisputeEvidenceRequired)
+			return s.moveDispute(ctx, tx, d, DisputeAccepted, "expired", "deadline", DisputeEvidenceRequired)
 		})
 		if err != nil && !errors.Is(err, ErrConflict) {
 			return expired, err

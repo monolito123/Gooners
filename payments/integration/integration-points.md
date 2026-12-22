@@ -95,7 +95,7 @@ Set `PUBLIC_TERMINAL_URL` to the listener's `https://` address as phones reach i
 | Outbound | Registrar | `REGISTRAR_URL` |
 | Outbound | Operators' identity provider | `OPERATOR_OIDC_ISSUER`: discovery and keys, and the back-office's token exchange |
 | Outbound | Google's attestation status list | `android.googleapis.com` |
-| Outbound | Relays | `RELAYS` and `TRANSPARENCY_MIRRORS`, `wss://` |
+| Outbound | Relays | `RELAYS` and `TRANSPARENCY_MIRRORS`, `wss://`; and the relays merchants name for their messages, anywhere public |
 | Outbound | Partners' webhook URLs | Anywhere public; private addresses are refused |
 | Outbound, with crypto | Exchanges | `api.binance.com`, `api.kraken.com`, `api.coinbase.com` |
 | Outbound, with crypto | Chain nodes and lists | `*_ESPLORA_URL`, `*_RPC_URL`, `TRON_API_URL`, `SANCTIONS_LISTS` URLs, `SCREENING_URL`, `SENDER_LOOKUP_URL` |
@@ -103,7 +103,7 @@ Set `PUBLIC_TERMINAL_URL` to the listener's `https://` address as phones reach i
 | Outbound, with câmbio | Wise | `api.wise.com` (`WISE_BASE_URL`) |
 | Outbound, with B3 | Broker and quotes | `BROKER_URL`, `brapi.dev` |
 
-**Secrets.** Every secret above arrives as an environment variable. In production they come from a secret manager, never from files in the image. With the KMS, payment-HSM and signer adapters (§4), the software-key variables (`VAULT_KEK_HEX`, `CARDDATA_DEV_KEY_HEX`, `CARDDATA_BDK_HEX`, `RECEIPTS_SECRET_HEX`, `TRANSPARENCY_SECRET_HEX`) disappear, and production refuses them.
+**Secrets.** Every secret above arrives as an environment variable. In production they come from a secret manager, never from files in the image. With the KMS, payment-HSM and signer adapters (§4), the software-key variables (`VAULT_KEK_HEX`, `CARDDATA_DEV_KEY_HEX`, `CARDDATA_BDK_HEX`, `RECEIPTS_SECRET_HEX`, `TRANSPARENCY_SECRET_HEX`, `INBOX_SECRET_HEX`) disappear, and production refuses them.
 
 ## 3. Money movement
 
@@ -177,7 +177,7 @@ All three adapters are built and wired in `serve` (`cmd/platform/main.go`); the 
 |---|-----------|-------------|--------------------|----------|
 | 9 | `vault.KEK` (`internal/vault`): `Wrap`, `Unwrap` | `vault.LocalKEK` (`VAULT_KEK_HEX`) | `vault.AWSKMS`, `vault.GCPKMS` | `KEK_PROVIDER`, `KEK_KEY_ID`, `AWS_REGION` |
 | 10 | `carddata.Decryptor` (`internal/carddata`): `Decrypt(format, ksn, ciphertext)`; `carddata.PINTranslator`: `TranslatePIN(pin, pan)` | The phones' development format; TDES DUKPT with the BDK in memory (`CARDDATA_BDK_HEX`), PIN blocks translated to the network's PIN key in memory (`CARDDATA_PIN_KEY_HEX`) | `carddata.AWSPaymentCryptography` (TDES and AES-128 DUKPT: `DecryptData`, and `TranslatePinData` for online PIN) | `CARDDATA_HSM_KEY_ARN`, `CARDDATA_PIN_KEY_ARN`, `AWS_REGION` |
-| 11 | `nostr.Author` (`pkg/nostr`): `SignEvent`, `SharedKey` | Keys in memory (`RECEIPTS_SECRET_HEX`, `TRANSPARENCY_SECRET_HEX`) | `signer.Remote`, over mutual TLS to `cmd/signer`, whose keys are sealed under the KMS key | `SIGNER_URL`, `SIGNER_TLS_CERT/KEY/CA` |
+| 11 | `nostr.Author` (`pkg/nostr`): `SignEvent`, `SharedKey` | Keys in memory (`RECEIPTS_SECRET_HEX`, `TRANSPARENCY_SECRET_HEX`, `INBOX_SECRET_HEX`) | `signer.Remote`, over mutual TLS to `cmd/signer`, whose keys are sealed under the KMS key | `SIGNER_URL`, `SIGNER_TLS_CERT/KEY/CA` |
 
 What remains is the counterparties' side:
 

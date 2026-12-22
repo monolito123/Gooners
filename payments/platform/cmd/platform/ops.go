@@ -715,7 +715,7 @@ func nostrRepublish(ctx context.Context, args []string) error {
 	o, err := newPlatformOps("nostr-republish", args, func(fs *flag.FlagSet) {
 		fs.StringVar(&since, "since", "", "signed from this moment on (RFC 3339, or a Brasília date)")
 		fs.StringVar(&until, "until", "", "signed before this moment (now when absent)")
-		fs.IntVar(&kind, "kind", 0, "one kind only: 7711 receipts, 7712 adjustments, 7713 statements, 7715 roots")
+		fs.IntVar(&kind, "kind", 0, "one kind only: 7711 receipts, 7712 adjustments, 7713 statements, 7715 roots, 14 messages to merchants")
 	})
 	if err != nil {
 		return err

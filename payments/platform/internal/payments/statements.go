@@ -7,13 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/monolito123/Gooners/payments/platform/internal/ids"
 	"github.com/monolito123/Gooners/payments/platform/internal/transparency"
-	"github.com/monolito123/Gooners/payments/platform/internal/webhooks"
 	"github.com/monolito123/Gooners/payments/platform/pkg/nostr"
 )
 
@@ -255,8 +255,13 @@ func (s *Service) CloseDay(ctx context.Context, day time.Time) (*TransparencyRoo
 			if err := s.keepEvent(ctx, tx, x.ev, x.dr.tenant, x.dr.merchant, "", copies); err != nil {
 				return err
 			}
-			if err := webhooks.Enqueue(ctx, tx, x.dr.tenant, "settlement.published", map[string]any{"id": x.id, "object": "settlement", "merchant_id": x.dr.merchant,
-				"date": date, "net": t["net"], "statement_event_id": x.ev.ID, "root_event_id": rootEv.ID}); err != nil {
+			sales := "1 venda"
+			if n := len(x.dr.st.Lines); n != 1 {
+				sales = strconv.Itoa(n) + " vendas"
+			}
+			if err := s.tell(ctx, tx, x.dr.tenant, x.dr.merchant, "settlement.published", map[string]any{"id": x.id, "object": "settlement", "merchant_id": x.dr.merchant,
+				"date": date, "net": t["net"], "statement_event_id": x.ev.ID, "root_event_id": rootEv.ID},
+				fmt.Sprintf("extrato de %s: %s, %s no total e %s líquidos.", start.Format("02/01/2006"), sales, reais(t["gross"].(int64)), reais(t["net"].(int64)))); err != nil {
 				return err
 			}
 			// Each sale and adjustment is on one statement only.

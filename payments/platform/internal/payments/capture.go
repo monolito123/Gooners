@@ -203,7 +203,11 @@ func (s *Service) recordSale(ctx context.Context, tx pgx.Tx, tenantID string, pi
 			return err
 		}
 	}
-	return webhooks.Enqueue(ctx, tx, tenantID, "payment_intent.captured", capturedEvent(pi, pi.Amount))
+	text := "venda de " + reais(pi.Amount) + " aprovada no cartão"
+	if c.hold {
+		text += ", com o valor retido até uma análise"
+	}
+	return s.tell(ctx, tx, tenantID, pi.MerchantID, eventCaptured, capturedEvent(pi, pi.Amount), text+".")
 }
 
 // capturedEvent is the payload of payment_intent.captured.

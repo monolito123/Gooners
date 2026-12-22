@@ -95,11 +95,20 @@ func waitTCP(addr string) {
 // claim does what the claim page does: authenticate to the relay as the claim key, wait for the
 // gift wraps to it, and open them. It returns the events by kind once there are n.
 func claim(relayURL, claimHex string, n int) (map[int]*nostr.Event, error) {
-	events := map[int]*nostr.Event{}
 	key, err := nostr.KeysFromHex(claimHex)
 	if err != nil {
 		return nil, err
 	}
+	got, err := wrapped(relayURL, key, n, nostr.Unwrap)
+	events := map[int]*nostr.Event{}
+	for _, ev := range got {
+		events[ev.Kind] = ev
+	}
+	return events, err
+}
+
+// wrapped waits until a relay holds n gift wraps for a key, and returns what open finds in them.
+func wrapped(relayURL string, key nostr.Keys, n int, open func(*nostr.Event, nostr.Keys) (inner, seal *nostr.Event, err error)) (events []*nostr.Event, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	ws, _, err := websocket.Dial(ctx, relayURL, nil)
@@ -135,15 +144,29 @@ func claim(relayURL, claimHex string, n int) (map[int]*nostr.Event, error) {
 			if len(f) < 3 || json.Unmarshal(f[2], &wrap) != nil {
 				continue
 			}
-			inner, _, err := nostr.Unwrap(&wrap, key)
+			inner, _, err := open(&wrap, key)
 			if err != nil {
 				return nil, err
 			}
-			if events[inner.Kind] = inner; len(events) == n {
+			if events = append(events, inner); len(events) == n {
 				return events, nil
 			}
 		}
 	}
+}
+
+// inboxName is the key NIP-05 names for whoever writes to merchants.
+func inboxName(api string) string {
+	resp, err := http.Get(api + "/.well-known/nostr.json?name=inbox")
+	if err != nil {
+		fail("nip-05: %v", err)
+	}
+	defer resp.Body.Close()
+	var file struct {
+		Names map[string]string `json:"names"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&file)
+	return file.Names["inbox"]
 }
 
 func hexKey() string { b := make([]byte, 32); _, _ = rand.Read(b); return hex.EncodeToString(b) }
@@ -182,11 +205,11 @@ func main() {
 	waitTCP(schemeAddr)
 	waitTCP(pixAddr)
 
-	// The signer holds the receipts and transparency keys, sealed under the KEK; the platform
-	// reaches it over mutual TLS and holds no Nostr key (internal/signer).
+	// The signer holds the platform's Nostr keys, sealed under the KEK; the platform reaches it
+	// over mutual TLS and holds none (internal/signer).
 	kekHex, signerAddr := hexKey(), freePort()
 	keysFile := filepath.Join(dir, "signer-keys.json")
-	seal := exec.Command(filepath.Join(bin, "signer"), "seal", "-out", keysFile, "-generate", "receipts,transparency")
+	seal := exec.Command(filepath.Join(bin, "signer"), "seal", "-out", keysFile, "-generate", "receipts,transparency,inbox")
 	seal.Env = append(os.Environ(), "VAULT_KEK_HEX="+kekHex)
 	if out, err := seal.CombinedOutput(); err != nil {
 		fail("signer seal: %v\n%s", err, out)
@@ -440,6 +463,10 @@ func main() {
 	}
 	ok("Pix R$ 23,90 paid at the PSP, webhook delivered over mTLS, intent captured")
 
+	// The owner hears of the payout at their own Nostr address, from the signer's inbox key.
+	owner, _ := nostr.GenerateKeys()
+	ownerNpub, _ := nostr.EncodeNpub(owner.PubHex)
+	call("PUT", "/v1/merchants/"+m["id"].(string)+"/nostr-notices", map[string]any{"npub": ownerNpub}, 200)
 	bal := call("GET", "/v1/accounts/"+m["account_id"].(string)+"/balance", nil, 200)
 	avail := int64(bal["available"].(float64))
 	q := call("POST", "/v1/payouts/quotes", map[string]any{"account_id": m["account_id"], "amount": avail, "speed": "instant",
@@ -449,6 +476,23 @@ func main() {
 		fail("payout %v", po)
 	}
 	ok("payout of R$ %d,%02d paid via Pix, E2E %s", avail/100, avail%100, po["end_to_end_id"])
+	messages, err := wrapped("ws://"+relayAddr, owner, 2, nostr.UnwrapMessage)
+	if err != nil {
+		fail("the messages to the owner: %v", err)
+	}
+	told := ""
+	for _, msg := range messages {
+		if msg.PubKey != inboxName(api) {
+			fail("a message by %s, not by inbox@", msg.PubKey)
+		}
+		if tag := msg.Tag("event"); tag != nil && tag[2] == po["id"] {
+			told = msg.Content
+		}
+	}
+	if !strings.HasPrefix(told, "Café Aurora: o saque de R$\u00a0") {
+		fail("the messages to the owner: %+v", messages)
+	}
+	ok("the owner was told at their own Nostr address: %s", told)
 
 	// ---- operations, through the operator commands ----
 	rrn, code := approved["rrn"].(string), approved["authorization_code"].(string)

@@ -238,7 +238,8 @@ func (s *Service) openReview(ctx context.Context, tx pgx.Tx, tenantID, merchantI
 		if _, err := tx.Exec(ctx, `UPDATE terminals SET status = 'frozen', frozen_reason = $2 WHERE id = $1 AND status = 'active'`, terminalID, "risk review "+a.id); err != nil {
 			return err
 		}
-		if err := webhooks.Enqueue(ctx, tx, tenantID, "terminal.frozen", map[string]any{"terminal_id": terminalID, "merchant_id": merchantID, "review_id": a.id}); err != nil {
+		if err := s.tell(ctx, tx, tenantID, merchantID, "terminal.frozen", map[string]any{"terminal_id": terminalID, "merchant_id": merchantID, "review_id": a.id},
+			"um dos aparelhos da loja não vende até passar por uma análise de segurança."); err != nil {
 			return err
 		}
 	}

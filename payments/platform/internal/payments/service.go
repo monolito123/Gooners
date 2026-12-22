@@ -60,6 +60,9 @@ type Config struct {
 	// (docs/03 §4.4). Default 24 hours.
 	RebindHold time.Duration
 	RelayURL   string
+	// InboxAddress is the NIP-05 name of whoever writes to merchants on Nostr (notices.go):
+	// inbox@ the host that serves /.well-known/nostr.json.
+	InboxAddress string
 	// RootMirrors are public relays the platform does not run, which get the daily public
 	// roots too (docs/03 §6.6).
 	RootMirrors []string
@@ -124,6 +127,7 @@ type Service struct {
 	payout       pixout.Sender
 	receipts     *receipts.Issuer
 	publisher    *receipts.Publisher
+	inbox        nostr.Author
 	attest       Attestor
 	transparency nostr.Author
 	registrar    registrar.Registrar
@@ -161,7 +165,9 @@ type Deps struct {
 	Payout    pixout.Sender
 	Receipts  *receipts.Issuer
 	Publisher *receipts.Publisher
-	Attestor  Attestor // device attestation; required in production
+	// Inbox writes to merchants on Nostr (notices.go); nil writes to nobody.
+	Inbox    nostr.Author
+	Attestor Attestor // device attestation; required in production
 	// Transparency signs the daily public roots (kind 7715). With Receipts, it turns on
 	// daily statements; in production it is the attested enclave signer.
 	Transparency nostr.Author
@@ -243,7 +249,7 @@ func New(cfg Config, d Deps) *Service {
 		cfg.TravelRuleRetention = 10 * 365 * 24 * time.Hour
 	}
 	s := &Service{cfg: cfg, pool: d.Pool, ledger: d.Ledger, sw: d.Switch, vault: d.Vault, dec: d.Decryptor, pins: d.PINs,
-		pix: d.Pix, payout: d.Payout, receipts: d.Receipts, publisher: d.Publisher, attest: d.Attestor, transparency: d.Transparency, registrar: d.Registrar, log: d.Logger,
+		pix: d.Pix, payout: d.Payout, receipts: d.Receipts, publisher: d.Publisher, inbox: d.Inbox, attest: d.Attestor, transparency: d.Transparency, registrar: d.Registrar, log: d.Logger,
 		exchanges: d.Exchanges, fx: d.FX, broker: d.Broker, screener: d.Screener, senders: d.Senders, travelRule: d.TravelRule, terminalCA: d.TerminalCA, kyb: d.KYB, stamps: d.Timestamps, ots: d.OpenTimestamps, worm: d.Audit, play: d.PlayIntegrity, nostrDue: make(chan struct{}, 1)}
 	s.outside = s.WebhookPolicy().Client(10 * time.Second)
 	return s
@@ -323,12 +329,14 @@ type Merchant struct {
 	// PayoutsFrozen is why money may not leave the merchant's accounts now (rootkeys.go).
 	PayoutsFrozen *PayoutFreeze `json:"payouts_frozen,omitempty"`
 	// KYB is the onboarding check's outcome and what the partner may see of it.
-	KYB        *KYBResult `json:"kyb,omitempty"`
-	CreatedAt  string     `json:"created_at,omitempty"`
-	rootPubHex string
-	document   string
-	pixKey     string
-	pixKeyType string
+	KYB *KYBResult `json:"kyb,omitempty"`
+	// NostrNotices say where the merchant is told what happens to it (notices.go).
+	NostrNotices *NostrNotices `json:"nostr_notices,omitempty"`
+	CreatedAt    string        `json:"created_at,omitempty"`
+	rootPubHex   string
+	document     string
+	pixKey       string
+	pixKeyType   string
 }
 
 // CreateMerchant registers a merchant and opens its ledger accounts. KYB happens before
@@ -400,8 +408,10 @@ func (s *Service) merchant(ctx context.Context, q pgx.Row) (*Merchant, error) {
 	var kybResult []byte
 	var frozen *string
 	var frozenUntil *time.Time
+	var noticeKey *string
+	var noticeRelays, noticeEvents []string
 	err := q.Scan(&m.ID, &m.AccountID, &m.LegalName, &m.TradeName, &m.document, &m.MCC, &m.SchemeMID, &m.City, &m.rootPubHex, &m.pixKey, &m.pixKeyType, &plan, &m.Status, &m.StatusNote, &created, &kybResult,
-		&frozen, &frozenUntil, &m.RiskReasons)
+		&frozen, &frozenUntil, &noticeKey, &noticeRelays, &noticeEvents, &m.RiskReasons)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -412,6 +422,7 @@ func (s *Service) merchant(ctx context.Context, q pgx.Row) (*Merchant, error) {
 	m.RiskTier = pricing.Lower(m.Plan.Tier, len(m.RiskReasons))
 	m.PayoutsFrozen = freezeInForce(frozen, frozenUntil, s.cfg.Now())
 	m.KYB = kybSummary(kybResult)
+	m.NostrNotices = s.nostrNotices(noticeKey, noticeRelays, noticeEvents)
 	m.CreatedAt = created.UTC().Format(time.RFC3339)
 	if m.rootPubHex != "" {
 		m.RootNpub, _ = nostr.EncodeNpub(m.rootPubHex)
@@ -420,7 +431,7 @@ func (s *Service) merchant(ctx context.Context, q pgx.Row) (*Merchant, error) {
 }
 
 const merchantCols = `id, account_id, legal_name, trade_name, document, mcc, scheme_mid, city, COALESCE(root_pubkey, ''), COALESCE(pix_key, ''), COALESCE(pix_key_type, ''), plan, status, COALESCE(status_reason, ''), created_at, kyb_result,
-	payouts_frozen_reason, payouts_frozen_until, ARRAY(SELECT d.reason FROM risk_downgrades d WHERE d.merchant_id = merchants.id AND d.cleared_at IS NULL ORDER BY d.created_at, d.reason)`
+	payouts_frozen_reason, payouts_frozen_until, notice_pubkey, notice_relays, notice_events, ARRAY(SELECT d.reason FROM risk_downgrades d WHERE d.merchant_id = merchants.id AND d.cleared_at IS NULL ORDER BY d.created_at, d.reason)`
 
 // GetMerchant loads a merchant.
 func (s *Service) GetMerchant(ctx context.Context, tenantID, id string) (*Merchant, error) {

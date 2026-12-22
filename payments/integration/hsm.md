@@ -7,7 +7,7 @@ In `sandbox` and `certification` the platform can run with software keys, so the
 | `vault.KEK`: wrap and unwrap data keys | `vault.LocalKEK` (`VAULT_KEK_HEX`) | `vault.AWSKMS` (KMS `Encrypt` / `Decrypt` with an encryption context) or `vault.GCPKMS` (Cloud KMS `encrypt` / `decrypt` with additional authenticated data) | `KEK_PROVIDER` (`aws-kms`, `gcp-kms`), `KEK_KEY_ID`, `AWS_REGION` |
 | `carddata.Decryptor`: a reader's blob → card data | `carddata.DevDecryptor` (the phones' `dev-aesgcm-v1`); `carddata.SoftwareDUKPT` (TDES DUKPT with the BDK in memory, `CARDDATA_BDK_HEX`) | `carddata.AWSPaymentCryptography`: `DecryptData` with DUKPT attributes, TDES or AES-128 | `CARDDATA_HSM_KEY_ARN`, `AWS_REGION` |
 | `carddata.PINTranslator`: a reader's PIN block → the network's | `carddata.SoftwareDUKPT` with the network's PIN key in memory (`CARDDATA_PIN_KEY_HEX`) | `carddata.AWSPaymentCryptography`: `TranslatePinData`, DUKPT in, format 0 out under the acquirer's PIN key | `CARDDATA_PIN_KEY_ARN` (with `CARDDATA_HSM_KEY_ARN`) |
-| `nostr.Author`: sign events, derive NIP-44 keys | `nostr.Keys` (`RECEIPTS_SECRET_HEX`, `TRANSPARENCY_SECRET_HEX`) | `signer.Remote`, a client of the `signer` service | `SIGNER_URL`, `SIGNER_TLS_CERT/KEY/CA` |
+| `nostr.Author`: sign events, derive NIP-44 keys | `nostr.Keys` (`RECEIPTS_SECRET_HEX`, `TRANSPARENCY_SECRET_HEX`, `INBOX_SECRET_HEX`) | `signer.Remote`, a client of the `signer` service | `SIGNER_URL`, `SIGNER_TLS_CERT/KEY/CA` |
 
 No SDK is involved:
 
@@ -56,13 +56,14 @@ The software path translates TDES blocks with the BDK and the PIN key in memory.
 
 ## The signer
 
-`cmd/signer` holds the receipts key and the transparency key.
+`cmd/signer` holds the receipts key, the transparency key and the inbox key, which writes to merchants ([03 §5](../docs/03-nostr-layer.md#5-merchant-notifications)). Without an inbox key the platform writes to no merchant, and everything else works.
 
-- **Keys at rest.** They are sealed under the KMS key (`signer seal -generate receipts,transparency -out keys.json`) and decrypted only in the signer's memory at start.
+- **Keys at rest.** They are sealed under the KMS key (`signer seal -generate receipts,transparency,inbox -out keys.json`) and decrypted only in the signer's memory at start. `signer seal -add -generate inbox -out keys.json` adds a key to a file that has others; without `-add` the command refuses to write over one.
 - **Access.** It answers over mutual TLS only. `SIGNER_CLIENT_CA` is the platform's client CA, and `SIGNER_ALLOWED_CLIENTS` is an optional list of certificate fingerprints.
 - **What it signs.** Each key signs only its kinds:
   - the receipts key: 7711, 7712, 13 and 7713;
-  - the transparency key: 7715.
+  - the transparency key: 7715;
+  - the inbox key: 0 (its profile), 13 and 22242 (logging in to a relay that asks).
 - **Times.** It refuses times more than 72 hours old or 10 minutes ahead, and logs every signature.
 - **Client checks.** `signer.Remote` checks that what comes back is the event it sent, signed by that key.
 

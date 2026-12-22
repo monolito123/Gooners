@@ -110,7 +110,10 @@ type Config struct {
 	PayoutBaseURL                                                 string
 
 	VaultKEK, VaultFingerprintKey, CardDataDevKey, ReceiptsSecret []byte
-	TransparencySecret                                            []byte // signs the daily public roots (kind 7715)
+	// InboxSecret is the key that writes to merchants on Nostr (docs/03 §5), in the sandbox; the
+	// signer holds it elsewhere.
+	InboxSecret        []byte
+	TransparencySecret []byte // signs the daily public roots (kind 7715)
 
 	// Key custody (integration/hsm.md). KEKProvider is local (VAULT_KEK_HEX: the sandbox), aws-kms
 	// or gcp-kms, with KEKKeyID. Card data from terminals: the phones' development format
@@ -384,6 +387,9 @@ func Read() (*Config, error) {
 	if c.TransparencySecret, err = hexEnv("TRANSPARENCY_SECRET_HEX"); err != nil {
 		return nil, err
 	}
+	if c.InboxSecret, err = hexEnv("INBOX_SECRET_HEX"); err != nil {
+		return nil, err
+	}
 	c.KEKProvider, c.KEKKeyID = env("KEK_PROVIDER", "local"), os.Getenv("KEK_KEY_ID")
 	if c.AWSRegion = os.Getenv("AWS_REGION"); c.AWSRegion == "" {
 		c.AWSRegion = os.Getenv("AWS_DEFAULT_REGION")
@@ -624,8 +630,8 @@ func (c *Config) Validate() error {
 		return errors.New("config: CARDDATA_PIN_KEY_ARN translates PIN blocks from the readers' BDK in the payment HSM: set CARDDATA_HSM_KEY_ARN")
 	case c.SignerURL != "" && (!strings.HasPrefix(c.SignerURL, "https://") || c.SignerTLS == nil || c.SignerTLS.Cert == "" || c.SignerTLS.CA == ""):
 		return errors.New("config: the signer is reached over mutual TLS: SIGNER_URL (https) and SIGNER_TLS_CERT/KEY/CA")
-	case c.SignerURL != "" && (len(c.ReceiptsSecret) > 0 || len(c.TransparencySecret) > 0):
-		return errors.New("config: with SIGNER_URL the receipts and transparency keys live in the signer: unset RECEIPTS_SECRET_HEX and TRANSPARENCY_SECRET_HEX")
+	case c.SignerURL != "" && len(c.ReceiptsSecret)+len(c.TransparencySecret)+len(c.InboxSecret) > 0:
+		return errors.New("config: with SIGNER_URL the receipts, transparency and inbox keys live in the signer: unset RECEIPTS_SECRET_HEX, TRANSPARENCY_SECRET_HEX and INBOX_SECRET_HEX")
 	case !areRelays(c.Relays, "ws", "wss") || !areRelays(c.RelaysPublic, "ws", "wss"):
 		return errors.New("config: RELAYS and RELAYS_PUBLIC are relay addresses: wss://…, comma-separated")
 	case slices.ContainsFunc(c.RootMirrors, func(m string) bool { return slices.Contains(c.Relays, m) || slices.Contains(c.RelaysPublic, m) }):
@@ -680,8 +686,8 @@ func (c *Config) Validate() error {
 			return errors.New("config: production decrypts card data and translates PINs only in the payment HSM: unset the development card decryptor (CARDDATA_DEV_KEY_HEX), the in-memory BDK (CARDDATA_BDK_HEX) and the in-memory PIN key (CARDDATA_PIN_KEY_HEX)")
 		case c.CardDataHSMKeyARN == "":
 			return errors.New("config: production decrypts readers' DUKPT data in the payment HSM: set CARDDATA_HSM_KEY_ARN (AWS Payment Cryptography) and AWS_REGION")
-		case len(c.ReceiptsSecret) > 0 || len(c.TransparencySecret) > 0:
-			return errors.New("config: production cannot hold the receipts key or the transparency key in process memory: use the signer service (SIGNER_URL)")
+		case len(c.ReceiptsSecret)+len(c.TransparencySecret)+len(c.InboxSecret) > 0:
+			return errors.New("config: production cannot hold the receipts, transparency or inbox key in process memory: use the signer service (SIGNER_URL)")
 		case c.SignerURL == "":
 			return errors.New("config: production signs receipts and roots through the signer service: set SIGNER_URL and SIGNER_TLS_CERT/KEY/CA")
 		case c.TerminalCAKey != "":

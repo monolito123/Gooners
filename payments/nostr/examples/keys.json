@@ -35,6 +35,11 @@
       "role": "customer-claim-1",
       "pubkey": "fbf9807f9fc6fab9673dbce8550e07a9a20ed26c9d3dff703fd378c3983623ee",
       "npub": "npub1l0ucqlulcmatjeeahn592rs84x3qa5nvn57l7upl6duv8xpky0hq82u4na"
+    },
+    {
+      "role": "merchant-owner",
+      "pubkey": "7f5276a9cb7d12aa79f74c30e19ae57200342a8bcd696af7397686536db766e2",
+      "npub": "npub10af8d2wt05f2570hfscwrxh9wgqrg25te45k4aeew6r9xmdhvm3qgztlc5"
     }
   ]
 }

@@ -87,7 +87,7 @@ The platform serves Prometheus metrics on `METRICS_ADDR` (internal network only)
 | `goonerspay_payments_interrupted` by `channel` | Above 0 for 10 minutes | §4.17: the job that ends them is not running, or fails |
 | `goonerspay_payments_given_up_total` by `reason` | `connection_lost` above 1% of card sales over an hour; any rise of `processing_error` | §4.17: approved cards that were given back because the terminal had left, or because the platform could not write the sale |
 | `goonerspay_receipts_missing` | Above 0 for 15 minutes | The receipts' signer is down ([signer](hsm.md)), or does not sign kind 7712 (`SIGNER_KINDS`). Sales and payouts go on; receipts and the notes on them are signed when it is back, and a sale without one at 01:00 goes to the next day's statement |
-| `goonerspay_nostr_late` by `relays` | `platform`: above 0 for 5 minutes. `named`: above 0 for a day | §4.20. `platform`: customers' QR codes find no receipt. `named`: a public mirror does not take the daily root |
+| `goonerspay_nostr_late` by `relays` | `platform`: above 0 for 5 minutes. `named`: above 0 for a day | §4.20. `platform`: customers' QR codes find no receipt. `named`: a public mirror does not take the daily root, or a merchant's own relay does not take its messages |
 | `goonerspay_nostr_abandoned` by `relays` | Any rise that `goonerspay_nostr_too_large_total` does not explain | §4.20: copies were given up after 72 hours. Send them again once the relays are back |
 | `goonerspay_nostr_too_large_total` | Never by itself | A merchant sold more than about 180 times in a day: its statement is read from the API, not from the relay ([03 §6.2](../docs/03-nostr-layer.md#62-formulas)) |
 | `goonerspay_webhook_backlog`, `goonerspay_webhook_abandoned` | Backlog growing for 15 minutes; any new abandoned delivery | A partner's endpoint is failing. Tell the partner; deliveries retry for 72 hours |
@@ -406,7 +406,7 @@ platform nostr-republish -since 2026-10-29T14:00:00-03:00 -until 2026-10-29T18:0
 
 It answers how many copies are on their way; the running platform sends them. A date is a day in Brasília, from its start. Copies whose time is over stay out: a QR code works for 90 days. A relay that had not lost them gets them again in new wraps, which changes nothing for whoever reads them. After changing the receipts key, copies of what the old key signed cannot be sent again; `GET /v1/payment-intents/{id}/receipt` and `GET /v1/settlements/{id}/statement` still return them.
 
-**One copy that never arrives** while others do: `last_error` in the table `nostr_deliveries` says what the relays answered.
+**One copy that never arrives** while others do: `last_error` in the table `nostr_deliveries` says what the relays answered. For a merchant's messages (role `notice`), the relays are the ones its partner named: ask the partner to name others.
 
 ## 5. Reconciliation exceptions
 

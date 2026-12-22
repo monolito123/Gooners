@@ -16,7 +16,6 @@ import (
 	"github.com/monolito123/Gooners/payments/platform/internal/ids"
 	"github.com/monolito123/Gooners/payments/platform/internal/ledger"
 	"github.com/monolito123/Gooners/payments/platform/internal/travelrule"
-	"github.com/monolito123/Gooners/payments/platform/internal/webhooks"
 )
 
 // What becomes of a crypto withdrawal or a payment abroad.
@@ -252,7 +251,8 @@ func (s *Service) bookSent(ctx context.Context, t *outgoing) error {
 		if _, err := tx.Exec(ctx, `UPDATE asset_transfers SET status = 'sent', updated_at = now() WHERE id = $1`, t.id); err != nil {
 			return err
 		}
-		return webhooks.Enqueue(ctx, tx, t.tenant, names.event+".sent", t.event())
+		return s.tell(ctx, tx, t.tenant, t.merchant, names.event+".sent", t.event(), map[string]string{"crypto": "envio de " + quantity(t.asset, t.units) + " feito.",
+			"fx": "pagamento de " + quantity(t.asset, t.units) + " ao exterior feito."}[t.kind])
 	}
 	n, custody := t.feeLeft(), ledger.Custody(t.venue, t.asset)
 	if n < 0 {
@@ -284,7 +284,8 @@ func (s *Service) giveOutgoingBack(ctx context.Context, t *outgoing, from, reaso
 		}
 		data := t.event()
 		data["reason"] = reason
-		return webhooks.Enqueue(ctx, tx, t.tenant, names.event+".failed", data)
+		return s.tell(ctx, tx, t.tenant, t.merchant, names.event+".failed", data, map[string]string{"crypto": "o envio de " + quantity(t.asset, t.units),
+			"fx": "o pagamento de " + quantity(t.asset, t.units) + " ao exterior"}[t.kind]+" não deu certo, e o valor voltou para o seu saldo.")
 	})
 	return err
 }

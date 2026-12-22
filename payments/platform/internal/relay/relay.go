@@ -32,8 +32,11 @@ import (
 type Relay struct {
 	// MaxEvents bounds the store (oldest dropped first); 0 means 50,000.
 	MaxEvents int
-	Log       *slog.Logger
-	Now       func() time.Time
+	// WritersLogin takes events only from connections that said who they are (NIP-42), as many
+	// inbox relays do.
+	WritersLogin bool
+	Log          *slog.Logger
+	Now          func() time.Time
 
 	mu      sync.Mutex
 	events  []*nostr.Event
@@ -186,6 +189,15 @@ func (r *Relay) event(ctx context.Context, c *conn, raw json.RawMessage) {
 	if json.Unmarshal(raw, &e) != nil {
 		c.send(ctx, "NOTICE", "invalid: not an event")
 		return
+	}
+	if r.WritersLogin {
+		c.mu.Lock()
+		known := len(c.authed) > 0
+		c.mu.Unlock()
+		if !known {
+			c.send(ctx, "OK", e.ID, false, "auth-required: say who you are")
+			return
+		}
 	}
 	if err := e.Verify(); err != nil {
 		c.send(ctx, "OK", e.ID, false, "invalid: "+err.Error())

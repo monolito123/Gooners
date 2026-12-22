@@ -14,7 +14,6 @@ import (
 	"github.com/monolito123/Gooners/payments/platform/internal/ledger"
 	"github.com/monolito123/Gooners/payments/platform/internal/pixout"
 	"github.com/monolito123/Gooners/payments/platform/internal/registrar"
-	"github.com/monolito123/Gooners/payments/platform/internal/webhooks"
 	"github.com/monolito123/Gooners/payments/platform/pkg/apipix"
 )
 
@@ -218,8 +217,9 @@ func (s *Service) concludePayout(ctx context.Context, p *Payout, res pixout.Resu
 // returns p as it is then, which another answer may have decided first.
 func (s *Service) endPayout(ctx context.Context, p *Payout, status string, res pixout.Result, reason string) (*Payout, error) {
 	key, typ, lines := "payout-done:"+p.ID, "payout_confirm", outflowConfirmed(p.Amount)
-	data := map[string]any{"id": p.ID, "merchant_id": p.MerchantID, "amount": p.Amount}
+	data, text := map[string]any{"id": p.ID, "merchant_id": p.MerchantID, "amount": p.Amount}, "o saque de "+reais(p.Amount)+" caiu na conta."
 	if status == PayoutFailed {
+		text = "o saque de " + reais(p.Amount) + " não deu certo, e o valor voltou para o seu saldo."
 		key, typ, lines = "payout-failed:"+p.ID, "payout_returned", ledger.PayoutReturned(p.MerchantID, p.Amount)
 		data["reason"] = reason
 	}
@@ -237,7 +237,7 @@ func (s *Service) endPayout(ctx context.Context, p *Payout, status string, res p
 		if tag.RowsAffected() == 0 {
 			return errEnded
 		}
-		return webhooks.Enqueue(ctx, tx, p.tenant, "payout."+status, data)
+		return s.tell(ctx, tx, p.tenant, p.MerchantID, "payout."+status, data, text)
 	})
 	if err != nil && !errors.Is(err, errEnded) {
 		return nil, err

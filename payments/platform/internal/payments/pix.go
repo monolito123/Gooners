@@ -176,7 +176,7 @@ func (s *Service) receivePix(ctx context.Context, pi *Intent, p *apipix.Pix) err
 		if tag.RowsAffected() == 0 {
 			return fmt.Errorf("%w: the payment changed meanwhile", ErrConflict)
 		}
-		return webhooks.Enqueue(ctx, tx, tenantID, "payment_intent.captured", capturedEvent(pi, amount))
+		return s.tell(ctx, tx, tenantID, pi.MerchantID, eventCaptured, capturedEvent(pi, amount), "Pix de "+reais(amount)+" recebido.")
 	})
 	if err != nil || !posted {
 		return err
@@ -263,7 +263,8 @@ func (s *Service) applyMED(ctx context.Context, pi *Intent, e2e string, d apipix
 			if err := recountRefunded(ctx, tx, pi.tenantID, pi.ID); err != nil {
 				return err
 			}
-			return webhooks.Enqueue(ctx, tx, pi.tenantID, "payment_intent.med_returned", map[string]any{"id": pi.ID, "object": "payment_intent", "amount": amount, "natureza": d.Natureza, "devolucao_id": d.ID})
+			return s.tell(ctx, tx, pi.tenantID, pi.MerchantID, "payment_intent.med_returned", map[string]any{"id": pi.ID, "object": "payment_intent", "amount": amount, "natureza": d.Natureza, "devolucao_id": d.ID},
+				"o banco do cliente pediu de volta um Pix de "+reais(amount)+" (MED), e o valor saiu do seu saldo.")
 		})
 		if errors.Is(err, ledger.ErrIdempotencyConflict) {
 			break // posted by a concurrent delivery, with the balance it saw
