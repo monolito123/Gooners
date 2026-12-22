@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -260,5 +261,110 @@ func TestOutboxDrain(t *testing.T) {
 	n, _ = l.DrainOutbox(ctx, 10, func(context.Context, pgx.Tx, string, string, []byte) error { return nil })
 	if n != 0 {
 		t.Fatal("event delivered twice")
+	}
+}
+
+// What changes with the money changes with it or not at all: Also runs in the journal's
+// transaction, once, and its error posts nothing.
+func TestAlso(t *testing.T) {
+	l := setup(t)
+	ctx := context.Background()
+	if _, err := l.Pool().Exec(ctx, `CREATE TABLE notes (id TEXT PRIMARY KEY)`); err != nil {
+		t.Fatal(err)
+	}
+	notes := func() (n int) {
+		t.Helper()
+		if err := l.Pool().QueryRow(ctx, `SELECT count(*) FROM notes`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	ps := ledger.CardCapture("visa", merchant, ledger.CardCaptureAmounts{Gross: 1000, MDR: 30})
+	journal := func(key string, also func(context.Context, pgx.Tx) error) ledger.Journal {
+		j := ledger.NewJournal(tenant, "jr_"+key, key, "card_capture", "pi_1", ps)
+		j.Also = also
+		return j
+	}
+	refused := errors.New("refused")
+	_, err := l.Post(ctx, journal("refused", func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `INSERT INTO notes VALUES ('refused')`); err != nil {
+			return err
+		}
+		return fmt.Errorf("no: %w", refused)
+	}))
+	if !errors.Is(err, refused) || notes() != 0 || balance(t, l, ledger.MerchantPayable(merchant)) != 0 {
+		t.Fatalf("a refusing hook: %v, %d notes, payable %d", err, notes(), balance(t, l, ledger.MerchantPayable(merchant)))
+	}
+	if left, err := l.Postings(ctx, tenant, "refused"); err != nil || len(left) != 0 {
+		t.Fatalf("postings of a journal that was not posted: %v %v", left, err)
+	}
+
+	runs := 0
+	hook := func(ctx context.Context, tx pgx.Tx) error {
+		runs++
+		_, err := tx.Exec(ctx, `INSERT INTO notes VALUES ('sale')`)
+		return err
+	}
+	if res, err := l.Post(ctx, journal("sale", hook)); err != nil || res.Replayed || notes() != 1 {
+		t.Fatalf("post: %+v %v, %d notes", res, err, notes())
+	}
+	if res, err := l.Post(ctx, journal("sale", hook)); err != nil || !res.Replayed || runs != 1 {
+		t.Fatalf("a replay ran the hook: %+v %v, %d runs", res, err, runs)
+	}
+
+	// Contended, every journal's hook has its effect exactly once.
+	var wg sync.WaitGroup
+	for i := range 30 {
+		wg.Go(func() {
+			key := fmt.Sprintf("sale-%d", i)
+			if _, err := l.Post(ctx, journal(key, func(ctx context.Context, tx pgx.Tx) error {
+				if _, err := tx.Exec(ctx, `UPDATE notes SET id = id WHERE id = 'sale'`); err != nil { // every hook writes the same row
+					return fmt.Errorf("wrapped: %w", err)
+				}
+				_, err := tx.Exec(ctx, `INSERT INTO notes VALUES ($1)`, key)
+				return err
+			})); err != nil {
+				t.Errorf("%s: %v", key, err)
+			}
+		})
+	}
+	wg.Wait()
+	if notes() != 31 || balance(t, l, ledger.MerchantPayable(merchant)) != 31*970 {
+		t.Fatalf("%d notes, payable %d", notes(), balance(t, l, ledger.MerchantPayable(merchant)))
+	}
+	assertInvariants(t, l)
+}
+
+// A journal is taken back by posting its own postings the other way round.
+func TestReverseWhatWasPosted(t *testing.T) {
+	l := setup(t)
+	ctx := context.Background()
+	want := ledger.CardCapture("visa", merchant, ledger.CardCaptureAmounts{Gross: 1000, MDR: 30, Interchange: 11, SchemeFees: 2})
+	if _, err := l.Post(ctx, ledger.NewJournal(tenant, "jr_sale", "sale", "card_capture", "pi_1", want)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := l.Postings(ctx, tenant, "sale")
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("postings: %v %v, want %v", got, err, want)
+	}
+	other := "00000000-0000-4000-8000-0000000000ff"
+	if ps, err := l.Postings(ctx, other, "sale"); err != nil || len(ps) != 0 {
+		t.Fatalf("another tenant's journal: %v %v", ps, err)
+	}
+	if _, err := l.Post(ctx, ledger.NewJournal(tenant, "jr_back", "back", "card_capture_reversal", "pi_1", ledger.Reverse(got))); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range want {
+		if b := balance(t, l, p.Account); b != 0 {
+			t.Errorf("%s holds %d after the reversal", p.Account, b)
+		}
+	}
+	assertInvariants(t, l)
+}
+
+func TestMerge(t *testing.T) {
+	got := ledger.Merge([]ledger.Posting{{"a", ledger.Debit, 1}, {"b", ledger.Credit, 5}, {"a", ledger.Debit, 2}, {"a", ledger.Credit, 4}, {"b", ledger.Credit, 1}})
+	if want := []ledger.Posting{{"a", ledger.Debit, 3}, {"b", ledger.Credit, 6}, {"a", ledger.Credit, 4}}; !slices.Equal(got, want) {
+		t.Fatalf("merged: %v", got)
 	}
 }

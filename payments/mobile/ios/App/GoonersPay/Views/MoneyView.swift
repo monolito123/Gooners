@@ -161,6 +161,7 @@ struct StatementView: View {
 
     var body: some View {
         let c = statement.check
+        let today = Wording.today()
         NavigationStack {
             List {
                 Section {
@@ -168,7 +169,7 @@ struct StatementView: View {
                         .bold()
                         .foregroundStyle(c.ok ? Theme.positive : Theme.critical)
                     ForEach([("Assinado pela goonersPAY", c.statementSigned), ("É desta loja", c.forThisMerchant),
-                             ("Totais batem com as vendas", c.totalsAddUp), ("Resumo (hash) confere", c.commitmentMatches),
+                             ("Totais batem com as vendas e as devoluções", c.totalsAddUp), ("Resumo (hash) confere", c.commitmentMatches),
                              ("Raiz pública do dia assinada", c.rootSigned), ("Incluído na raiz pública", c.inPublicRoot)], id: \.0) { label, ok in
                         Label(label, systemImage: ok ? "checkmark.circle" : "xmark.octagon")
                             .foregroundStyle(ok ? Theme.textPrimary : Theme.critical)
@@ -176,18 +177,25 @@ struct StatementView: View {
                 }
                 Section("Totais") {
                     LabeledContent("Bruto", value: Money(statement.gross).format())
-                    LabeledContent("Tarifas", value: Money(statement.fees).format())
-                    if statement.refunds > 0 { LabeledContent("Estornos", value: Money(statement.refunds).format()) }
-                    if statement.chargebacks > 0 { LabeledContent("Contestações", value: Money(statement.chargebacks).format()) }
+                    LabeledContent("Tarifas", value: Money(-statement.fees).signed())
+                    if statement.refunds != 0 { LabeledContent("Devolvido a clientes", value: Money(-statement.refunds).signed()) }
+                    if statement.chargebacks != 0 { LabeledContent("Contestações", value: Money(-statement.chargebacks).signed()) }
                     LabeledContent("Líquido", value: Money(statement.net).format()).bold()
                 }
                 Section("Vendas") {
                     ForEach(statement.lines, id: \.receiptEventId) { l in
-                        LabeledContent(Money(l.amount).format(), value: "tarifa " + Money(l.fee).format())
+                        LabeledContent(Money(l.amount).format(), value: l.canceled ? "cancelada" : "tarifa " + Money(l.fee).format())
+                    }
+                }
+                if !statement.adjustments.isEmpty {
+                    Section("Devoluções e contestações") {
+                        ForEach(Array(statement.adjustments.enumerated()), id: \.offset) { _, x in
+                            LabeledContent("\(Wording.adjustment(x.type)), \(Wording.day(x.date, today: today))", value: Money(x.effect).signed())
+                        }
                     }
                 }
             }
-            .navigationTitle("Extrato de \(statement.date)")
+            .navigationTitle("Extrato de \(Wording.day(statement.date, today: today))")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fechar") { dismiss() } } }
         }
     }

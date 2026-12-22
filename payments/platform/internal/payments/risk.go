@@ -221,35 +221,29 @@ func (s *Service) PurgeRiskAssessments(ctx context.Context, now time.Time) (int6
 }
 
 // releaseHold lets a held sale's receivables settle once its loss is charged to the merchant
-// (a refund or a chargeback): the hold guaranteed exactly that, and keeping it would charge
-// the merchant twice and leave the payable on the books for good.
-func (s *Service) releaseHold(ctx context.Context, tenantID, paymentIntentID string) {
-	if _, err := s.pool.Exec(ctx, `UPDATE receivables SET held = false WHERE tenant_id = $1 AND payment_intent_id = $2 AND held`, tenantID, paymentIntentID); err != nil {
-		s.log.Error("release held receivables", "payment_intent", paymentIntentID, "err", err)
-	}
+// (a refund of all of it or a chargeback): the hold guaranteed exactly that, and keeping it
+// would charge the merchant twice and leave the payable on the books for good.
+func releaseHold(ctx context.Context, tx pgx.Tx, tenantID, paymentIntentID string) error {
+	_, err := tx.Exec(ctx, `UPDATE receivables SET held = false WHERE tenant_id = $1 AND payment_intent_id = $2 AND held`, tenantID, paymentIntentID)
+	return err
 }
 
 // openReview opens the analyst review of an assessment; for decline_freeze it also freezes
 // the terminal, in the same transaction.
-func (s *Service) openReview(ctx context.Context, tenantID, merchantID, terminalID, paymentIntentID string, a *assessment) {
-	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `UPDATE risk_assessments SET review_status = 'open' WHERE id = $1`, a.id); err != nil {
+func (s *Service) openReview(ctx context.Context, tx pgx.Tx, tenantID, merchantID, terminalID, paymentIntentID string, a *assessment) error {
+	if _, err := tx.Exec(ctx, `UPDATE risk_assessments SET review_status = 'open' WHERE id = $1`, a.id); err != nil {
+		return err
+	}
+	if a.act() == risk.DeclineFreeze {
+		if _, err := tx.Exec(ctx, `UPDATE terminals SET status = 'frozen', frozen_reason = $2 WHERE id = $1 AND status = 'active'`, terminalID, "risk review "+a.id); err != nil {
 			return err
 		}
-		if a.act() == risk.DeclineFreeze {
-			if _, err := tx.Exec(ctx, `UPDATE terminals SET status = 'frozen', frozen_reason = $2 WHERE id = $1 AND status = 'active'`, terminalID, "risk review "+a.id); err != nil {
-				return err
-			}
-			if err := webhooks.Enqueue(ctx, tx, tenantID, "terminal.frozen", map[string]any{"terminal_id": terminalID, "merchant_id": merchantID, "review_id": a.id}); err != nil {
-				return err
-			}
+		if err := webhooks.Enqueue(ctx, tx, tenantID, "terminal.frozen", map[string]any{"terminal_id": terminalID, "merchant_id": merchantID, "review_id": a.id}); err != nil {
+			return err
 		}
-		return webhooks.Enqueue(ctx, tx, tenantID, "risk.review_opened", map[string]any{
-			"id": a.id, "object": "risk_review", "merchant_id": merchantID, "terminal_id": terminalID, "payment_intent_id": paymentIntentID, "action": string(a.Action)})
-	})
-	if err != nil {
-		s.log.Error("open risk review", "assessment", a.id, "err", err)
 	}
+	return webhooks.Enqueue(ctx, tx, tenantID, "risk.review_opened", map[string]any{
+		"id": a.id, "object": "risk_review", "merchant_id": merchantID, "terminal_id": terminalID, "payment_intent_id": paymentIntentID, "action": string(a.Action)})
 }
 
 // RiskReview is an assessment an analyst has to look at: a held sale or a frozen terminal.

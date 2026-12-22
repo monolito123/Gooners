@@ -267,6 +267,27 @@ func Reverse(ps []Posting) []Posting {
 	return out
 }
 
+// Merge adds up the postings to the same account on the same side. A journal holds 64 postings at
+// most, and one that takes back many releases repeats a few accounts many times.
+func Merge(ps []Posting) []Posting {
+	type line struct {
+		account string
+		side    Side
+	}
+	at := map[line]int{}
+	out := make([]Posting, 0, len(ps))
+	for _, p := range ps {
+		k := line{p.Account, p.Direction}
+		if i, ok := at[k]; ok {
+			out[i].Amount += p.Amount
+			continue
+		}
+		at[k] = len(out)
+		out = append(out, p)
+	}
+	return out
+}
+
 // NewJournal is a convenience constructor.
 func NewJournal(tenantID, id, key, typ, ref string, postings []Posting) Journal {
 	return Journal{TenantID: tenantID, ID: id, IdempotencyKey: key, Type: typ, Reference: ref, EffectiveDate: time.Now(), Postings: postings}

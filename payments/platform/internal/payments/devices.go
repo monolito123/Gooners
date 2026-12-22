@@ -603,9 +603,17 @@ func (s *Service) SessionByToken(ctx context.Context, token string) (*SessionInf
 	return si, err
 }
 
-// PurgeAuthState removes expired nonces and sessions expired for a day.
+// IdempotencyTTL is how long an Idempotency-Key and the response to its request are kept
+// (docs/02 §1.4). Some responses carry a secret shown only once, so not longer.
+const IdempotencyTTL = 24 * time.Hour
+
+// PurgeAuthState removes expired nonces, sessions expired for a day, and expired idempotency
+// keys with their stored responses.
 func (s *Service) PurgeAuthState(ctx context.Context) error {
 	if _, err := s.pool.Exec(ctx, `DELETE FROM auth_nonces WHERE expires_at < now()`); err != nil {
+		return err
+	}
+	if _, err := s.pool.Exec(ctx, `DELETE FROM idempotency_keys WHERE created_at < now() - make_interval(secs => $1)`, IdempotencyTTL.Seconds()); err != nil {
 		return err
 	}
 	_, err := s.pool.Exec(ctx, `DELETE FROM sessions WHERE expires_at < now() - interval '1 day'`)

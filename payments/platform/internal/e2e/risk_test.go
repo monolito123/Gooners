@@ -170,6 +170,11 @@ func TestFraudShield(t *testing.T) {
 	if num(st.balance(account)["held"]) == 0 {
 		t.Fatal("a confirmed fraud keeps the sale held")
 	}
+	held := num(st.balance(account)["held"])
+	st.call("POST", "/v1/refunds", map[string]any{"payment_intent_id": pi, "amount": 1}, 201)
+	if h := num(st.balance(account)["held"]); h != held {
+		t.Fatalf("a refund of one centavo freed %d of the %d held", held-h, held)
+	}
 	st.call("POST", "/v1/refunds", map[string]any{"payment_intent_id": pi}, 201)
 	if h := num(st.balance(account)["held"]); h != 0 {
 		t.Fatalf("held after the refund: %d", h)

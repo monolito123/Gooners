@@ -32,7 +32,7 @@ A request names the contract it was written against in `Api-Version: 2026-10-01`
 
 ### 1.4 Idempotency
 
-Every `POST` takes an `Idempotency-Key` header (a UUID or ULID). The edge stores `(tenant, key) → (request hash, response)` for 24 hours:
+Every `POST` takes an `Idempotency-Key` header (a UUID or ULID). The platform keeps `(tenant, key) → (request hash, response)` for 24 hours; after that the key counts as new:
 
 | Situation | Response |
 |-----------|----------|
@@ -40,6 +40,10 @@ Every `POST` takes an `Idempotency-Key` header (a UUID or ULID). The edge stores
 | Same key, same body, request finished | The stored response, with `Idempotent-Replayed: true` |
 | Same key, same body, request still running | `409 Conflict`, `type: .../idempotency-in-progress`, `Retry-After: 1` |
 | Same key, different body | `422`, `type: .../idempotency-key-reused` |
+
+A request runs for one minute at most. If a server stopped before answering one, the same key runs it again after two minutes. An answer that shows a secret once (a webhook's signing secret, an enrollment code) is replayed like any other, but kept sealed.
+
+A request that changes something runs to its end even when its client disconnects halfway, because the bank or the network it already asked will answer anyway. Ask again with the same key for the answer. A card sale is the exception: nobody saw that it was approved, so it is undone ([§4.5](#45-post-v1terminalauthorizations-card-present-cde)).
 
 ### 1.5 Errors
 
@@ -240,9 +244,10 @@ stateDiagram-v2
   requires_action --> processing: action completed
   processing --> authorized: approved, capture_method = manual
   processing --> captured: approved, capture_method = automatic
-  processing --> failed: declined / authentication failed
+  processing --> failed: declined, authentication failed, or given up (4.5)
   authorized --> captured: capture
   authorized --> canceled: cancel (reversal)
+  captured --> canceled: cancel on the day of the sale (reversal)
   captured --> partially_refunded
   partially_refunded --> refunded
   captured --> refunded
@@ -463,6 +468,8 @@ Sent by the MPoC SDK inside the merchant app to `terminal.goonerspay.example` ov
 
 `status` is `approved`, `declined` (with `decline_code`), `pin_required` (re-present with PIN on glass), or `timeout` (the platform has already queued a reversal; the app asks for another tap).
 
+**A terminal that leaves before the answer.** When the terminal's connection closes before the platform answers, nobody at the counter saw an approval. The platform then gives the payment up: an approval is reversed at the network, and the payment fails with `decline_code: "connection_lost"`. What a stopped server left halfway ends the same way within three minutes, with `processing_error`. A sale that was already captured stands. So after a lost answer, read the payment intent: `captured` is a sale, `failed` took nothing from the customer, and `processing` is not decided yet. Whatever proxies the platform must close or reset its own request at once when the client disconnects; otherwise a sale nobody saw stands until someone cancels it.
+
 **Card data formats.** `sred.format` says how the reader encrypted the card:
 
 | Format | What it is | Who decrypts it |
@@ -504,7 +511,7 @@ The example's block is real: PIN 1234 for the Visa test card ending in 0119, und
 | Endpoint | Body | Effect |
 |----------|------|--------|
 | `POST /v1/payment-intents/{id}/capture` | `{ "amount": 11990 }` (≤ authorized; optional) | Queues the clearing record. The uncaptured remainder is released by a partial reversal |
-| `POST /v1/payment-intents/{id}/cancel` | `{ "reason": "requested_by_customer" }` | Before clearing: full reversal (0400). After clearing: rejected, use a refund |
+| `POST /v1/payment-intents/{id}/cancel` | `{ "reason": "requested_by_customer" }` | On the day of the sale, in Brasília: a full reversal (0400), and what the sale already paid the merchant leaves the wallet again. From the next day on the network has cleared it: `409 cancel_window_closed`, refund it instead |
 | `POST /v1/refunds` | below | Online refund authorization + credit clearing record (card) or a Pix return (*devolução*) |
 
 ```json
@@ -523,14 +530,22 @@ The example's block is real: PIN 1234 for the Visa test card ending in 0119, und
   "payment_intent_id": "pi_01JBK3T2W8C9M4N5P6Q7R8S9TA",
   "amount": 4990,
   "currency": "BRL",
-  "status": "pending",
+  "status": "succeeded",
   "method": "card_credit",
-  "funding": { "account_id": "acc_01JB9SE77ER000000000000001", "held": 4990 },
+  "reason": "requested_by_customer",
+  "metadata": { "rma": "RMA-2231" },
   "created_at": "2026-10-29T18:03:44Z"
 }
 ```
 
-A refund is funded from the merchant's available balance. When the balance is short, the refund waits in `requires_funding` (or is debited from the merchant's reserve, by contract) and is never fronted by the platform without a risk decision.
+A refund takes the money from the merchant first and gives it to the customer second:
+
+1. The wallet is debited, with the other recipients' shares of a split sale ([§6.4](#64-split-payments)), and the refund is on record as `pending`. With too little in the wallet the answer is `422 insufficient_funds`: nobody is asked to pay, and the platform never fronts the money.
+2. The card network (an online refund authorization) or the Pix PSP (a *devolução*) is asked. When it accepts, the refund is `succeeded`, usually in the same answer.
+3. When it refuses, every centavo goes back to the wallets it came from, and the answer is `422 refund_failed`. The refund stays on record as `failed`, with its `failure_reason`.
+4. Without an answer the refund stays `pending`. The platform asks again every minute about the same refund, so the customer is paid once, and `refund.succeeded` or `refund.failed` says how it ended.
+
+Without `amount`, everything that is left is refunded: what was captured, less earlier refunds, less what the payer's bank took back under the MED, less a chargeback that was accepted or lost. While a dispute is open a refund answers `409`, because the chargeback already returns the money. `reason` is `requested_by_customer`, `duplicate`, `fraudulent` or `product_not_received`.
 
 ### 4.7 Payment methods (vault, CDE)
 
@@ -623,7 +638,7 @@ The alerts provider's adapter posts each alert, signed, to `POST /v1/dispute-ale
 - `already_refunded`;
 - `in_dispute` (a chargeback came first);
 - `not_found`;
-- `refund_failed` (the merchant's available balance cannot cover the refund, as for any refund; the chargeback then follows its course).
+- `refund_failed` (the merchant's available balance cannot cover the refund, or the network refused it, as for any refund; the chargeback then follows its course).
 
 The tenant receives `dispute.alert`, and `GET /v1/dispute-alerts` lists them. An alert delivered twice answers the first result.
 
@@ -648,7 +663,7 @@ A sale the fraud shield approved but held, and a terminal it froze, open a revie
 }
 ```
 
-`POST /v1/risk/reviews/{id}/resolve` with `{"resolution": "release", "note": "…"}` (scope `risk:write`) lets the held money settle on its schedule and a terminal frozen by the review sell again; `"fraud"` keeps the money held for the chargeback and revokes a frozen terminal. A refund or chargeback of a held sale releases its hold: the loss is then charged to the merchant, and the money settles on its schedule. A note is required, the call is audited and sends `risk.review_resolved`. `GET /v1/accounts/{id}/balance` shows held money apart from `pending`, as `held`.
+`POST /v1/risk/reviews/{id}/resolve` with `{"resolution": "release", "note": "…"}` (scope `risk:write`) lets the held money settle on its schedule and a terminal frozen by the review sell again; `"fraud"` keeps the money held for the chargeback and revokes a frozen terminal. A chargeback of a held sale, or a refund of all of it, releases its hold: the loss is then charged to the merchant, and the money settles on its schedule. A refund of part of it frees nothing. A note is required, the call is audited and sends `risk.review_resolved`. `GET /v1/accounts/{id}/balance` shows held money apart from `pending`, as `held`.
 
 ---
 
@@ -977,7 +992,7 @@ A merchant takes payments and receives payouts only while `active`. Risk can mak
 
 The merchant's day at a glance, in Brasília time (`?date=YYYY-MM-DD`; today by default): what the apps' and the console's home screens show first ([06 §6](06-design-system.md#6-zero-cognitive-friction-dashboard)). An app session reads its own merchant's; a partner key needs `payments:read`. Amounts are centavos.
 
-- `sales`, `gross`, `refunded`, `fees`, `net`, `average_ticket`: the payments captured that day.
+- `sales`, `gross`, `refunded`, `fees`, `net`, `average_ticket`: the payments captured that day and not canceled. `refunded` is what went back of them since, by refund or under the MED.
 - `by_method`: how customers paid (`credit`, `debit`, `card` when the funding is unknown, `pix`, `crypto`), largest first.
 - `hourly`: the gross captured in each of the 24 hours.
 - `last_week`: the same weekday a week before, up to the same time of day when the date is today, and `change_pct` against it (null when it sold nothing). Its `hourly` is that whole day by hour, for the comparison line in the charts: what the rest of today looked like a week ago.
@@ -1076,18 +1091,22 @@ Every list answers `{ "object": "list", "data": [...], "has_more": true, "next_c
   "currency": "BRL",
   "gross": 50880,
   "fees": 2023,
-  "refunds": 0,
+  "refunds": 10000,
   "chargebacks": 0,
-  "net": 48857,
+  "net": 38857,
   "transaction_count": 4,
   "statement": {
-    "nostr_event_id": "5d42a2272879566eb1f918d738b223cdc5ac7135ae65aea020357110d69d809d",
+    "nostr_event_id": "145febedae15bde34a2cb47ad1de473ee0e410605fb14ee9d5b3fe9fe5723f50",
     "merkle_root": "463dc56ba1bc78981866a4d2547a795344fd12098e0183df733f040034fa3b7f",
     "leaf_count": 4
   },
-  "transparency": { "log_date": "2026-10-29", "root_event_id": "be8254533179aec1f63b4adacbc3211997fdbe22c3d4f0dec36dbc87aef64f8d" }
+  "transparency": { "log_date": "2026-10-29", "root_event_id": "eb063e4518a53c88802bf53c18528e8caa983d858162defe57e8b1d7ad07de3c" }
 }
 ```
+
+`gross` and `fees` are the day's sales; a sale canceled on its day counts in `gross` with no fee, and again in `refunds`. `refunds` is what went back to customers that day, by refund, by cancellation or under the MED. `chargebacks` is what the schemes took less what was won back, so it can be negative. Both count sales of any day. `net` is `gross` less the other three.
+
+The signed statement lists every sale and every adjustment behind these totals, each on one statement only: its day's, or the next one when it was not ready by then ([03 §6.2](03-nostr-layer.md#62-formulas)).
 
 A merchant's day is closed after 01:00 in Brasília: the platform builds every merchant's statement, commits all of them to that day's padded transparency log, signs the day's root (chained to the previous day's) and gift-wraps each statement to the merchant's root key and devices. `GET /v1/settlements?merchant_id=` lists statements newest day first, and `GET /v1/settlements/{id}/statement` returns the signed kind 7713 event itself. A day's root is public: `GET /v1/transparency/{date}` serves it without credentials, so anyone holding a proof can check it.
 
@@ -1106,14 +1125,14 @@ A merchant's day is closed after 01:00 in Brasília: the platform builds every m
     "root": "463dc56ba1bc78981866a4d2547a795344fd12098e0183df733f040034fa3b7f"
   },
   "transparency_inclusion": {
-    "leaf_index": 6,
+    "leaf_index": 2,
     "tree_size": 8,
     "audit_path": [
       "05a70f10e2a8fc6603244b649ed4214cc67323627cfb38a33ec92f24afc067fc",
       "3d43f25db17bbdffff91fc6933da03edb86e89dc5a7ddaea3d29c40daf2ec330",
       "b03715f2093cc2a4ecec42a18e7e15dbbbe21949878595988274dc429800d022"
     ],
-    "root": "dd0bc1db86a3358f397bc33ab9506387e1c65ed8240063cc361b2fb6bd203dd8"
+    "root": "b24afc52bb20430f5d0773bb12facd5ee78294cbc5b64302de3d74c97f8511df"
   }
 }
 ```

@@ -49,7 +49,17 @@ object Merkle {
 }
 
 /** One sale in a statement. */
-data class StatementLine(val receiptEventId: String, val amount: Long, val fee: Long, val settles: String)
+data class StatementLine(val receiptEventId: String, val amount: Long, val fee: Long, val settles: String) {
+    /** Canceled on its day: no fee, and the money is in the day's refunds. */
+    val canceled: Boolean get() = settles == "canceled"
+}
+
+/** Money of a sale, maybe an earlier day's, that went back to its customer or came back from them. */
+data class StatementAdjustment(val type: String, val amount: Long, val date: String, val receiptEventId: String?) {
+    /** What it does to the net. */
+    val effect: Long get() = if (type == "chargeback_reversed") amount else -amount
+    val chargeback: Boolean get() = type == "chargeback" || type == "chargeback_reversed"
+}
 
 /** What the phone checked about a day's statement, each check on its own (docs/03 §6.5). */
 data class StatementCheck(
@@ -57,7 +67,7 @@ data class StatementCheck(
     val statementSigned: Boolean,
     /** It is this merchant's statement. */
     val forThisMerchant: Boolean,
-    /** Gross, fees and net add up from the lines. */
+    /** Every total adds up from the sales and the adjustments listed. */
     val totalsAddUp: Boolean,
     /** statement_commitment is the hash of the canonical statement. */
     val commitmentMatches: Boolean,
@@ -82,6 +92,7 @@ data class Statement(
     val chargebacks: Long,
     val net: Long,
     val lines: List<StatementLine>,
+    val adjustments: List<StatementAdjustment>,
     val receiptsRoot: String,
     val check: StatementCheck,
 ) {
@@ -105,6 +116,11 @@ data class Statement(
                 StatementLine(o["receipt_event_id"]!!.jsonPrimitive.content, o["amount"]!!.jsonPrimitive.long, o["fee"]!!.jsonPrimitive.long,
                     o["settles"]?.jsonPrimitive?.content ?: "")
             }
+            val adjustments = c["adjustments"]?.jsonArray.orEmpty().map {
+                val o = it.jsonObject
+                StatementAdjustment(o["type"]!!.jsonPrimitive.content, o["amount"]!!.jsonPrimitive.long, o["date"]!!.jsonPrimitive.content,
+                    o["receipt_event_id"]?.jsonPrimitive?.content)
+            }
             val commitment = c["statement_commitment"]!!.jsonPrimitive.content
             val t = c["transparency"]!!.jsonObject
             val body = JsonObject(c - "statement_commitment" - "transparency")
@@ -114,6 +130,8 @@ data class Statement(
                 statementSigned = statement.kind == KIND_STATEMENT && signedBy(statement),
                 forThisMerchant = c["merchant_id"]?.jsonPrimitive?.content == merchantId,
                 totalsAddUp = total("gross") == lines.sumOf { it.amount } && total("fees") == lines.sumOf { it.fee } &&
+                    total("refunds") == adjustments.filterNot { it.chargeback }.sumOf { -it.effect } &&
+                    total("chargebacks") == adjustments.filter { it.chargeback }.sumOf { -it.effect } &&
                     total("net") == total("gross") - total("fees") - total("refunds") - total("chargebacks"),
                 commitmentMatches = sha256(CanonicalJson.encode(body)).toHex() == commitment,
                 rootSigned = root.kind == KIND_ROOT && signedBy(root) && root.id == t["root_event_id"]?.jsonPrimitive?.content &&
@@ -126,7 +144,7 @@ data class Statement(
                 rootSigner = root.pubkey,
             )
             return Statement(c["date"]!!.jsonPrimitive.content, c["merchant_id"]!!.jsonPrimitive.content, c["currency"]!!.jsonPrimitive.content,
-                total("gross"), total("fees"), total("refunds"), total("chargebacks"), total("net"), lines, c["receipts_root"]!!.jsonPrimitive.content, check)
+                total("gross"), total("fees"), total("refunds"), total("chargebacks"), total("net"), lines, adjustments, c["receipts_root"]!!.jsonPrimitive.content, check)
         }
 
         const val KIND_STATEMENT = 7713

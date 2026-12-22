@@ -2,6 +2,7 @@ package backoffice
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/monolito123/Gooners/payments/platform/internal/payments"
 )
@@ -22,6 +24,12 @@ type handler func(w http.ResponseWriter, r *http.Request, op *operator)
 func (s *Server) routes(mux *http.ServeMux) {
 	api := func(pattern string, h handler) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet {
+				// A decision under way ends even if the operator's browser leaves halfway.
+				ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), time.Minute)
+				defer cancel()
+				r = r.WithContext(ctx)
+			}
 			op, err := s.session(r.Context(), r)
 			if err != nil {
 				s.fail(w, r, err)

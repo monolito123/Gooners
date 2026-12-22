@@ -108,6 +108,9 @@ func (s *Switch) Authorize(ctx context.Context, r Request) (Result, error) {
 		return s.replay(existing)
 	}
 
+	// From here on the outcome is recorded whatever becomes of the caller (a phone that loses its
+	// connection): what may have reached the issuer is either answered or reversed.
+	ctx = context.WithoutCancel(ctx)
 	timeout := s.cfg.CardPresentTimeout
 	if r.Channel == "ecommerce" {
 		timeout = s.cfg.CNPTimeout
@@ -194,14 +197,8 @@ func merchantAdviceCode(de48 string) string {
 }
 
 func (s *Switch) timedOut(ctx context.Context, authID string, rt *Route, stan, rrn string, sentAt time.Time) (Result, error) {
-	if err := s.store.Complete(ctx, authID, StatusTimedOut, "", "", ""); err != nil {
-		return Result{}, err
-	}
 	now := s.cfg.Now()
-	if err := s.store.EnqueueReversal(ctx, Reversal{
-		AuthID: authID, Route: rt.Name, Reason: "timeout", NetworkSTAN: rt.STAN.Next(),
-		DE7: now.UTC().Format("0102150405"), NextAt: now, CreatedAt: now,
-	}); err != nil {
+	if err := s.store.TimeOut(ctx, authID, s.fullReversal(authID, rt, "timeout", now)); err != nil {
 		return Result{}, err
 	}
 	s.cfg.Logger.Warn("authorization timed out; reversal queued", "auth_id", authID, "route", rt.Name, "rrn", rrn)
@@ -210,6 +207,51 @@ func (s *Switch) timedOut(ctx context.Context, authID string, rt *Route, stan, r
 		Decline: Decline{Code: "processing_error", Retry: RetryCascade, CustomerMessage: "Tempo esgotado. Aproxime o cartão de novo."},
 		SentAt:  sentAt, CompletedAt: now,
 	}, nil
+}
+
+// fullReversal is the queued reversal of an authorization whose outcome nobody knows.
+func (s *Switch) fullReversal(authID string, rt *Route, reason string, now time.Time) Reversal {
+	return Reversal{AuthID: authID, Route: rt.Name, Reason: reason, NetworkSTAN: rt.STAN.Next(), DE7: now.UTC().Format("0102150405"), NextAt: now, CreatedAt: now}
+}
+
+// FinishInterrupted closes the authorizations a stopped process left open, untouched for
+// olderThan: one that may have reached the network is reversed, like a timeout, and one that was
+// never sent ends as an error. olderThan must be longer than any authorization takes.
+func (s *Switch) FinishInterrupted(ctx context.Context, olderThan time.Duration) (int, error) {
+	open, err := s.store.Unfinished(ctx, olderThan, 500)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	var failed error
+	for _, rec := range open {
+		if rec.Status == StatusReceived {
+			err = s.store.Complete(ctx, rec.AuthID, StatusError, "", "", "")
+		} else if rt, ok := s.byName[rec.Route]; ok {
+			err = s.store.TimeOut(ctx, rec.AuthID, s.fullReversal(rec.AuthID, rt, "interrupted", s.cfg.Now()))
+		} else {
+			err = fmt.Errorf("authswitch: route %s no longer configured", rec.Route)
+		}
+		switch {
+		case errors.Is(err, ErrNotFound): // it ended meanwhile
+		case err != nil:
+			failed = errors.Join(failed, fmt.Errorf("authorization %s: %w", rec.AuthID, err))
+		default:
+			n++
+			s.cfg.Logger.Warn("an interrupted authorization was closed", "auth_id", rec.AuthID, "was", rec.Status)
+		}
+	}
+	return n, failed
+}
+
+// Outcome is what is known of an authorization: ErrNotFound when it was never sent, ErrInFlight
+// while its answer is awaited, and otherwise its stored result.
+func (s *Switch) Outcome(ctx context.Context, authID string) (Result, error) {
+	rec, err := s.store.Get(ctx, authID)
+	if err != nil {
+		return Result{}, err
+	}
+	return s.replay(rec)
 }
 
 // sameRequest reports whether a request repeats the stored one: same payment, kind, amount,
@@ -257,6 +299,7 @@ func (s *Switch) Reverse(ctx context.Context, authID string, amount int64, reaso
 	if amount <= 0 || amount > rec.Amount-rec.ReversedAmount {
 		amount = rec.Amount - rec.ReversedAmount
 	}
+	ctx = context.WithoutCancel(ctx) // a reversal that was started is delivered or queued
 	rt, ok := s.byName[rec.Route]
 	if !ok {
 		return Result{}, fmt.Errorf("authswitch: route %s no longer configured", rec.Route)
@@ -270,7 +313,6 @@ func (s *Switch) Reverse(ctx context.Context, authID string, amount int64, reaso
 		if qerr := s.store.EnqueueReversal(ctx, rv); qerr != nil {
 			return Result{}, qerr
 		}
-		_ = s.store.AddReversed(ctx, authID, 0, StatusReversalPending)
 		return Result{AuthID: authID, Status: StatusReversalPending, RRN: rec.RRN, Route: rt.Name, CompletedAt: now}, nil
 	}
 	return s.reversed(ctx, rec, amount)

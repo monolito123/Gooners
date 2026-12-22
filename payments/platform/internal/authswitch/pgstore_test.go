@@ -61,3 +61,14 @@ func TestPgStoreScenarios(t *testing.T) {
 		t.Fatalf("record after void: %+v", rec)
 	}
 }
+
+func TestPgStoreInterruptedAuthorizationsEnd(t *testing.T) {
+	if os.Getenv("TEST_DATABASE_URL") == "" {
+		t.Skip("PostgreSQL not available")
+	}
+	e := newEnv(t)
+	store := authswitch.NewPgStore(testpg.Pool(t))
+	sw := authswitch.New([]*authswitch.Route{e.route}, store, pans{"vault:1": "4111111111111111"},
+		authswitch.Config{CardPresentTimeout: 400 * time.Millisecond, ReversalTimeout: 400 * time.Millisecond})
+	storesAgree(t, e, store, sw, "00000000-0000-4000-8000-000000000001")
+}

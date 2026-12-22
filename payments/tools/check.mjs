@@ -150,7 +150,15 @@ section('3. Settlement statement, Merkle proofs, transparency chain');
 const statement = examples['7713-settlement-statement.json'];
 const sc = JSON.parse(statement.content);
 const sum = (k) => sc.lines.reduce((a, l) => a + l[k], 0);
+const adjusted = (...types) => sc.adjustments.filter((a) => types.includes(a.type)).reduce((n, a) => n + a.amount, 0);
 check(sc.totals.gross === sum('amount') && sc.totals.fees === sum('fee') && sc.totals.net === sc.totals.gross - sc.totals.fees - sc.totals.refunds - sc.totals.chargebacks, `statement totals match lines (gross ${sc.totals.gross}, fees ${sc.totals.fees}, net ${sc.totals.net})`);
+check(sc.totals.refunds === adjusted('refund', 'reversal', 'med_return') && sc.totals.chargebacks === adjusted('chargeback') - adjusted('chargeback_reversed'), `statement totals match adjustments (refunds ${sc.totals.refunds}, chargebacks ${sc.totals.chargebacks})`);
+{
+  const adj = examples['7712-adjustment.json'];
+  const ac = JSON.parse(adj.content);
+  const listed = sc.adjustments.find((a) => a.receipt_event_id === adj.tags.find((t) => t[3] === 'receipt')[1]);
+  check(listed && listed.type === ac.type && listed.amount === ac.amount.value, 'the statement lists the signed adjustment (7712), by the receipt it changes');
+}
 const { statement_commitment, transparency, ...body } = sc;
 check(bytesToHex(sha256(utf8ToBytes(canonicalJson(body)))) === statement_commitment, 'statement_commitment = SHA-256(canonical body)');
 const rootEv = examples['7715-transparency-root.json'];
@@ -564,6 +572,15 @@ if (existsSync(consoleFormat)) {
   check(Object.keys(web).length >= 30 && same(web, kt) && same(web, swift),
     `the console and both apps use the same words for ${Object.keys(web).length} kinds of ledger entry` +
     (same(web, kt) && same(web, swift) ? '' : `; console and Android differ: ${!same(web, kt)}, console and iOS: ${!same(web, swift)}`));
+  {
+    const [w, k, s] = [
+      words('platform/internal/console/static/app.js', /const ADJUSTMENT = \{([\s\S]*?)\n\};/, /(\w+): '([^']*)'/g),
+      words('mobile/android/core/src/main/kotlin/br/com/gooners/pay/core/wording/Wording.kt', /val adjustments = mapOf\(([\s\S]*?)\n {4}\)/, /"(\w+)" to "([^"]*)"/g),
+      words('mobile/ios/Sources/GoonersPayKit/Wording.swift', /let adjustments: \[String: String\] = \[([\s\S]*?)\n {4}\]/, /"(\w+)": "([^"]*)"/g),
+    ];
+    const types = JSON.parse(readFileSync(join(schemaDir, 'kind-7713.settlement-statement.schema.json'), 'utf8')).$defs.content.properties.adjustments.items.properties.type.enum;
+    check(same(w, k) && same(w, s) && same(Object.keys(w), [...types].sort()), 'the console and both apps have the same words for every adjustment a statement can list');
+  }
   check(same(f.ticks(0), [0, 10000]) && same(f.ticks(50), [0, 100]) && same(f.ticks(12000), [0, 5000, 10000, 15000]) && same(f.ticks(1000000), [0, 500000, 1000000])
     && same(f.ticks(1200000), [0, 500000, 1000000, 1500000]) && same(f.axis(24), [0, 6, 12, 18, 23]) && same(f.axis(7), [0, 1, 2, 3, 4, 5, 6]) && same(f.axis(30), [0, 6, 12, 18, 24, 29]),
   'axis ticks and labels match the app cores');
@@ -595,6 +612,8 @@ if (existsSync(consoleVerify)) {
   check(good.check.ok, 'the console verifies the example statement against the published root and keys');
   const forged = { ...st, content: st.content.replace(/"gross":\d+/, '"gross":1') };
   check(!(await cv.verifyStatement(forged, rt, mid, keys)).check.ok, 'the console rejects a statement with altered totals');
+  const unlisted = { ...st, content: st.content.replace(/"adjustments":\[[^\]]*\]/, '"adjustments":[]') };
+  check(!(await cv.verifyStatement(unlisted, rt, mid, keys)).check.totalsAddUp, 'the console rejects a refund that no adjustment lists');
   check(!(await cv.verifyStatement(st, rt, mid, [K['platform-receipts']])).check.ok, 'the console rejects a root signed by a key not on the list');
   check(!(await cv.verifyStatement(st, rt, 'mer_someone_else', keys)).check.ok, "the console rejects another merchant's statement");
   check(await cv.receiptIncluded(good.statement, examples['proof-receipt-0.json']), 'the console proves a receipt is in the statement');

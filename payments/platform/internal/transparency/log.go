@@ -32,10 +32,25 @@ type Line struct {
 	ReceiptEventID string `json:"receipt_event_id"`
 	Amount         int64  `json:"amount"`
 	Fee            int64  `json:"fee"`
-	Settles        string `json:"settles"` // instant, standard, per_installment
+	Settles        string `json:"settles"` // instant, standard, per_installment, canceled
 }
 
-// Totals are a statement's day totals. Net = gross − fees − refunds − chargebacks.
+// Canceled is how a sale canceled on its day settles: its line has no fee, and its amount is in
+// the day's refunds.
+const Canceled = "canceled"
+
+// Adjustment is money of a sale that went back to its customer after the sale, or came back
+// from them. The sale may be on an earlier statement.
+type Adjustment struct {
+	Type           string `json:"type"` // refund, reversal, med_return, chargeback, chargeback_reversed
+	Amount         int64  `json:"amount"`
+	Date           string `json:"date"`                       // YYYY-MM-DD, Brasília
+	ReceiptEventID string `json:"receipt_event_id,omitempty"` // the sale's receipt
+}
+
+// Totals are a statement's day totals. Net = gross − fees − refunds − chargebacks. Refunds are
+// everything that went back to customers but chargebacks; chargebacks are those received less
+// those won back, so they can be negative.
 type Totals struct {
 	Gross       int64 `json:"gross"`
 	Fees        int64 `json:"fees"`
@@ -50,8 +65,7 @@ type Statement struct {
 	Date        string // YYYY-MM-DD, Brasília business day
 	Currency    string
 	Lines       []Line // in capture order
-	Refunds     int64
-	Chargebacks int64
+	Adjustments []Adjustment
 }
 
 // Body is the committed statement body (docs/03 §6.2) as canonical-JSON-ready values.
@@ -67,16 +81,34 @@ func (s Statement) Body() (map[string]any, error) {
 		fees += l.Fee
 		lines[i] = map[string]any{"receipt_event_id": l.ReceiptEventID, "amount": l.Amount, "fee": l.Fee, "settles": l.Settles}
 	}
+	var refunds, chargebacks int64
+	adjustments := make([]any, len(s.Adjustments))
+	for i, a := range s.Adjustments {
+		switch a.Type {
+		case "chargeback":
+			chargebacks += a.Amount
+		case "chargeback_reversed":
+			chargebacks -= a.Amount
+		default:
+			refunds += a.Amount
+		}
+		m := map[string]any{"type": a.Type, "amount": a.Amount, "date": a.Date}
+		if a.ReceiptEventID != "" {
+			m["receipt_event_id"] = a.ReceiptEventID
+		}
+		adjustments[i] = m
+	}
 	return map[string]any{
 		"v":             1,
 		"merchant_id":   s.MerchantID,
 		"date":          s.Date,
 		"currency":      s.Currency,
-		"totals":        map[string]any{"gross": gross, "fees": fees, "refunds": s.Refunds, "chargebacks": s.Chargebacks, "net": gross - fees - s.Refunds - s.Chargebacks},
+		"totals":        map[string]any{"gross": gross, "fees": fees, "refunds": refunds, "chargebacks": chargebacks, "net": gross - fees - refunds - chargebacks},
 		"count":         len(s.Lines),
 		"receipts_root": hex.EncodeToString(MTH(leaves)),
 		"receipts_tree": receiptsTree,
 		"lines":         lines,
+		"adjustments":   adjustments,
 	}, nil
 }
 

@@ -18,6 +18,7 @@ import (
 	"github.com/monolito123/Gooners/payments/platform/internal/ids"
 	"github.com/monolito123/Gooners/payments/platform/internal/ledger"
 	"github.com/monolito123/Gooners/payments/platform/internal/travelrule"
+	"github.com/monolito123/Gooners/payments/platform/internal/webhooks"
 )
 
 // Crypto defaults (Config overrides them).
@@ -464,24 +465,28 @@ func (s *Service) settleCharge(ctx context.Context, venue exchange.Exchange, d e
 	}
 	ps = append(ps, result(raised-pi.Amount)...)
 	ps = append(ps, ledger.SafeguardTopup(net)...)
-	if err := s.post(ctx, tenantID, "crypto_settle:"+piID, "crypto_settle", piID, ps); err != nil {
-		return false, err
-	}
 	now := s.cfg.Now()
-	if _, err := s.pool.Exec(ctx, `UPDATE crypto_charges SET status = 'paid', deposit_id = $2, txid = $3, proceeds = $4, paid_at = $5 WHERE payment_intent_id = $1`,
-		piID, d.ID, d.TxID, raised, now); err != nil {
+	receipt := receiptInput{Method: map[string]any{"type": "crypto", "asset": d.Asset, "network": d.Network, "txid": d.TxID},
+		Authorization: map[string]any{"approved_at": now.UTC().Format(time.RFC3339)}, At: now}
+	posted, err := s.postAlso(ctx, tenantID, "crypto_settle:"+piID, "crypto_settle", piID, ps, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE crypto_charges SET status = 'paid', deposit_id = $2, txid = $3, proceeds = $4, paid_at = $5 WHERE payment_intent_id = $1`,
+			piID, d.ID, d.TxID, raised, now); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE payment_intents SET status = $3, amount_captured = amount, fee = $4, settlement_mode = 'instant', captured_at = $5, receipt_input = $6, updated_at = now()
+			WHERE tenant_id = $1 AND id = $2`, tenantID, piID, StatusCaptured, fee, now, s.receiptJSON(receipt)); err != nil {
+			return err
+		}
+		return webhooks.Enqueue(ctx, tx, tenantID, "payment_intent.captured", capturedEvent(pi, pi.Amount))
+	})
+	if err != nil {
 		return false, err
 	}
-	if _, err := s.pool.Exec(ctx, `UPDATE payment_intents SET status = $3, amount_captured = amount, fee = $4, settlement_mode = 'instant', captured_at = $5, updated_at = now()
-		WHERE tenant_id = $1 AND id = $2`, tenantID, piID, StatusCaptured, fee, now); err != nil {
-		return false, err
+	if posted {
+		if m, err := s.GetMerchant(ctx, tenantID, merchantID); err == nil {
+			s.issueReceipt(ctx, tenantID, pi, m, receipt)
+		}
 	}
-	if m, err := s.GetMerchant(ctx, tenantID, merchantID); err == nil {
-		s.issueReceipt(ctx, tenantID, pi, m, map[string]any{"type": "crypto", "asset": d.Asset, "network": d.Network, "txid": d.TxID},
-			map[string]any{"approved_at": now.UTC().Format(time.RFC3339)}, "")
-	}
-	s.notify(ctx, tenantID, "payment_intent.captured", map[string]any{"id": piID, "object": "payment_intent", "status": StatusCaptured, "amount": pi.Amount,
-		"currency": pi.Currency, "merchant_id": merchantID})
 	return true, nil
 }
 
@@ -501,8 +506,9 @@ func (s *Service) ExpireCryptoCharges(ctx context.Context, now time.Time) (int, 
 	}
 	rows.Close()
 	for _, v := range xs {
-		_, _ = s.pool.Exec(ctx, `UPDATE payment_intents SET status = $3, updated_at = now() WHERE tenant_id = $1 AND id = $2 AND status = $4`,
-			v.tenant, v.pi, StatusCanceled, StatusRequiresAction)
+		// Processing: the process that quoted it stopped before showing it.
+		_, _ = s.pool.Exec(ctx, `UPDATE payment_intents SET status = $3, updated_at = now() WHERE tenant_id = $1 AND id = $2 AND status IN ($4, $5)`,
+			v.tenant, v.pi, StatusCanceled, StatusRequiresAction, StatusProcessing)
 		s.notify(ctx, v.tenant, "payment_intent.canceled", map[string]any{"id": v.pi, "reason": "crypto quote expired"})
 	}
 	return len(xs), rows.Err()

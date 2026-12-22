@@ -255,7 +255,7 @@ Two channels, on purpose: the in-app sync and webhooks remain the guaranteed pat
 flowchart TB
   R1["Receipt 7711 id"] & R2["Receipt 7711 id"] & R3["…"] --> MT1["Statement Merkle tree<br/>RFC 6962, leaves = receipt ids in capture order"]
   MT1 --> RR["receipts_root"]
-  RR --> BODY["Statement body<br/>totals, count, lines, receipts_root"]
+  RR --> BODY["Statement body<br/>totals, count, lines, adjustments, receipts_root"]
   BODY -->|"SHA-256(canonical JSON)"| SC["statement_commitment"]
   SALT["Per-merchant, per-day random salt<br/>(only in the encrypted statement)"] --> LEAF
   SC --> LEAF["Log leaf = 'goonerspay/v1/statement-leaf' ‖ salt ‖ commitment"]
@@ -276,6 +276,12 @@ log_root(date)       = MTH( sort_by_leaf_hash( leaves(date) ∪ dummy_padding(da
 ```
 
 `MTH` uses RFC 6962 domain separation (`0x00` for leaves, `0x01` for nodes), so a leaf can never be confused with an internal node.
+
+The statement body lists every sale in `lines`, and every time money went back to a customer or came back from one in `adjustments`: `refund`, `reversal` (a sale canceled on its day), `med_return` (a Pix taken back under the MED), `chargeback` and `chargeback_reversed` (won back), each with its amount, its day and the sale's receipt. The totals are the sums of these two lists: `gross` and `fees` from the lines, `refunds` from the first three types, `chargebacks` from the fourth less the fifth. A refund or chargeback the platform did not list therefore shows as a total that does not add up.
+
+Every sale and every adjustment is on exactly one statement: its day's, or the next one when it was not ready by then. A sale is ready once its receipt is signed, and what went back of it waits for it.
+
+A relay event holds 64 KiB at most, and a gift wrap encrypts its content twice, so a day of more than about 270 sales does not fit in one. That statement is in the log like any other; the merchant reads it from the API (`GET /v1/settlements/{id}/statement`) instead of the relay.
 
 ### 6.3 What it proves and what it does not
 
@@ -305,7 +311,7 @@ The example day has four receipts and a log padded to 8 leaves (production pads 
 
 ```json
 {
-  "id": "be8254533179aec1f63b4adacbc3211997fdbe22c3d4f0dec36dbc87aef64f8d",
+  "id": "eb063e4518a53c88802bf53c18528e8caa983d858162defe57e8b1d7ad07de3c",
   "pubkey": "34decc3681764daa5132ca5fac8052d0db91b4d9bef3b5dfa7fa001bcadf9f89",
   "created_at": 1793325600,
   "kind": 7715,
@@ -314,12 +320,12 @@ The example day has four receipts and a log padded to 8 leaves (production pads 
     ["date", "2026-10-29"],
     ["e", "6e6de4463518d8806d3787cbd89991db6c45d9eb26e4781600111e9f7c831f47", "wss://relay.goonerspay.example", "prev"]
   ],
-  "content": "{\"date\":\"2026-10-29\",\"log\":\"goonerspay-settlement-v1\",\"padding\":\"dummy leaves to a multiple of 8 (production: 4096)\",\"prev\":\"6e6de4463518d8806d3787cbd89991db6c45d9eb26e4781600111e9f7c831f47\",\"root\":\"dd0bc1db86a3358f397bc33ab9506387e1c65ed8240063cc361b2fb6bd203dd8\",\"tree_size\":8,\"v\":1}",
-  "sig": "3660739aa05ab0f1b4973fecc871c9ce2ed207b9186f0bc7787f1cda71c6a52178b75cacd808280c3d7b362ff730a007b73b7f434f7481e2443234bdd5ddcc13"
+  "content": "{\"date\":\"2026-10-29\",\"log\":\"goonerspay-settlement-v1\",\"padding\":\"dummy leaves to a multiple of 8 (production: 4096)\",\"prev\":\"6e6de4463518d8806d3787cbd89991db6c45d9eb26e4781600111e9f7c831f47\",\"root\":\"b24afc52bb20430f5d0773bb12facd5ee78294cbc5b64302de3d74c97f8511df\",\"tree_size\":8,\"v\":1}",
+  "sig": "9903de718ffe9438ab7463fa4396f6f1220f564df36b99f15591181e25fdcaffb5e3c0df7d9fc36987430fa0da5e6624c6313caa7190d2ab3972aa2d54b16833"
 }
 ```
 
-Proof that receipt `2b694e…ee42` is in the statement, and that the statement is in the public log (`GET /v1/settlements/{id}/proofs/{receipt_event_id}`, [02 §9](02-api-reference.md#9-settlements-and-proofs)):
+Proof that receipt `ff0385…8ee2` is in the statement, and that the statement is in the public log (`GET /v1/settlements/{id}/proofs/{receipt_event_id}`, [02 §9](02-api-reference.md#9-settlements-and-proofs)):
 
 ```json
 {
@@ -334,14 +340,14 @@ Proof that receipt `2b694e…ee42` is in the statement, and that the statement i
     "root": "463dc56ba1bc78981866a4d2547a795344fd12098e0183df733f040034fa3b7f"
   },
   "transparency_inclusion": {
-    "leaf_index": 6,
+    "leaf_index": 2,
     "tree_size": 8,
     "audit_path": [
       "05a70f10e2a8fc6603244b649ed4214cc67323627cfb38a33ec92f24afc067fc",
       "3d43f25db17bbdffff91fc6933da03edb86e89dc5a7ddaea3d29c40daf2ec330",
       "b03715f2093cc2a4ecec42a18e7e15dbbbe21949878595988274dc429800d022"
     ],
-    "root": "dd0bc1db86a3358f397bc33ab9506387e1c65ed8240063cc361b2fb6bd203dd8"
+    "root": "b24afc52bb20430f5d0773bb12facd5ee78294cbc5b64302de3d74c97f8511df"
   }
 }
 ```
@@ -349,11 +355,12 @@ Proof that receipt `2b694e…ee42` is in the statement, and that the statement i
 Verifier steps (implemented in `tools/check.mjs`):
 
 1. Verify the receipt's inclusion in `receipts_root` (RFC 9162 §2.1.3.2).
-2. Recompute `statement_commitment` from the statement body and compare it with the value in the statement.
-3. Build `log_leaf` from the salt and the commitment, and verify its inclusion in the 7715 root.
-4. Verify the 7715 signature against the platform transparency key, and walk `prev` back to a root you have seen before, or to a timestamped one.
+2. Add up the lines and the adjustments, and compare the sums with the totals.
+3. Recompute `statement_commitment` from the statement body and compare it with the value in the statement.
+4. Build `log_leaf` from the salt and the commitment, and verify its inclusion in the 7715 root.
+5. Verify the 7715 signature against the platform transparency key, and walk `prev` back to a root you have seen before, or to a timestamped one.
 
-Daily totals in the example statement ([`7713-settlement-statement.json`](../nostr/examples/7713-settlement-statement.json)): gross R$ 508,80, fees R$ 20,23, net R$ 488,57. The checker recomputes those from the lines too.
+Daily totals in the example statement ([`7713-settlement-statement.json`](../nostr/examples/7713-settlement-statement.json)): gross R$ 508,80, fees R$ 20,23, refunds R$ 100,00, net R$ 388,57. The refund is the one in [`7712-adjustment.json`](../nostr/examples/7712-adjustment.json).
 
 ### 6.6 Anchoring
 

@@ -10,7 +10,7 @@
   "$defs": {
     "content": {
       "type": "object",
-      "required": ["v", "merchant_id", "date", "currency", "totals", "count", "receipts_root", "lines", "statement_commitment", "transparency"],
+      "required": ["v", "merchant_id", "date", "currency", "totals", "count", "receipts_root", "lines", "adjustments", "statement_commitment", "transparency"],
       "properties": {
         "v": { "const": 1 },
         "merchant_id": { "$ref": "common.schema.json#/$defs/ulid" },
@@ -36,7 +36,21 @@
               "receipt_event_id": { "$ref": "common.schema.json#/$defs/hex32" },
               "amount": { "type": "integer" },
               "fee": { "type": "integer" },
-              "settles": { "enum": ["instant", "standard", "per_installment"] }
+              "settles": { "enum": ["instant", "standard", "per_installment", "canceled"] }
+            }
+          }
+        },
+        "adjustments": {
+          "type": "array",
+          "description": "Money of a sale that went back to its customer, or came back from them, not listed by an earlier statement",
+          "items": {
+            "type": "object",
+            "required": ["type", "amount", "date"],
+            "properties": {
+              "type": { "enum": ["refund", "reversal", "med_return", "chargeback", "chargeback_reversed"] },
+              "amount": { "type": "integer", "minimum": 1 },
+              "date": { "type": "string", "format": "date" },
+              "receipt_event_id": { "$ref": "common.schema.json#/$defs/hex32" }
             }
           }
         },

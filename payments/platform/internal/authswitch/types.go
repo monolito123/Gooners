@@ -161,9 +161,18 @@ type Store interface {
 	// Begin inserts rec. If (tenant, terminal, terminal STAN, local date) exists, it returns the existing record.
 	Begin(ctx context.Context, rec *Record) (existing *Record, err error)
 	MarkSent(ctx context.Context, authID, route, networkSTAN, rrn, de7 string) error
+	// Complete records the outcome of an authorization still open (received or sent). One that
+	// was closed meanwhile keeps its outcome: ErrNotFound.
 	Complete(ctx context.Context, authID string, status Status, rc, authCode, networkTxnID string) error
+	// TimeOut closes a sent authorization as timed out and queues its reversal, both or
+	// neither; ErrNotFound when it is no longer open.
+	TimeOut(ctx context.Context, authID string, r Reversal) error
+	// Unfinished lists authorizations still open that nothing touched for olderThan.
+	Unfinished(ctx context.Context, olderThan time.Duration, limit int) ([]Record, error)
 	Get(ctx context.Context, authID string) (*Record, error)
 	AddReversed(ctx context.Context, authID string, amount int64, status Status) error
+	// EnqueueReversal queues the reversal of an authorization and marks it reversal_pending, both
+	// or neither.
 	EnqueueReversal(ctx context.Context, r Reversal) error
 	DueReversals(ctx context.Context, now time.Time, limit int) ([]Reversal, error)
 	UpdateReversal(ctx context.Context, id int64, done bool, attempts int, next time.Time, lastErr string) error

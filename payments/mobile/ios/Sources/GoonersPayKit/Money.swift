@@ -29,6 +29,9 @@ public struct Money: Hashable, Sendable, Comparable, CustomStringConvertible {
 
     public var description: String { format() }
 
+    /// With its sign in front, for amounts that add to or take from a total: "+R$ 1,00", "−R$ 1,00".
+    public func signed() -> String { centavos < 0 ? "−" + Money(-centavos).format() : isZero ? format() : "+" + format() }
+
     /// The keypad: digits shift in from the right, as on a card terminal.
     public func typed(_ digit: Int) -> Money {
         precondition((0...9).contains(digit))

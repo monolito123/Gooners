@@ -35,17 +35,28 @@ class ApiError extends Error {
   }
 }
 
+// A request whose answer never came may have been carried out. Sent again, it keeps its
+// Idempotency-Key, so the platform answers it instead of paying a second time (docs/02 §1.4).
+const unanswered = new Map();
+
 async function api(method, path, body) {
   const headers = { Authorization: 'Bearer ' + S.key };
+  const sent = body === undefined ? undefined : JSON.stringify(body);
+  const request = `${method} ${path} ${sent}`;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  if (method === 'POST') headers['Idempotency-Key'] = crypto.randomUUID();
-  let r;
-  try {
-    r = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
-  } catch {
-    throw new ApiError(0, { title: 'Sem conexão' });
+  if (method === 'POST') {
+    headers['Idempotency-Key'] = unanswered.get(request) ?? crypto.randomUUID();
+    unanswered.set(request, headers['Idempotency-Key']);
   }
-  const text = await r.text();
+  let r;
+  let text;
+  try {
+    r = await fetch(path, { method, headers, body: sent });
+    text = await r.text();
+  } catch {
+    throw new ApiError(0, { title: 'Sem resposta' });
+  }
+  if (r.status < 500 && !(r.status === 409 && text.includes('idempotency_in_progress'))) unanswered.delete(request);
   let data = null;
   try {
     data = text ? JSON.parse(text) : null;
@@ -64,7 +75,7 @@ const frozenUntil = (until) => (until ? `A chave raiz foi trocada; saques, trans
 function explain(e) {
   const d = (e.body && e.body.detail) || e.message || '';
   switch (e.status) {
-    case 0: return ['Sem conexão com a plataforma.', 'Nada foi enviado. Confira a rede e tente de novo.'];
+    case 0: return ['A plataforma não respondeu.', 'O pedido pode ter sido feito. Confira a rede e tente de novo: o mesmo pedido não é feito duas vezes.'];
     case 401: return ['A chave de API foi recusada.', 'Nada mudou. Confira a chave e entre de novo.'];
     case 403:
       if (e.body && e.body.code === 'address_refused') return ['Endereço recusado pela verificação de sanções.', 'Nada foi enviado. A tentativa fica registrada para a equipe de compliance.'];
@@ -72,15 +83,18 @@ function explain(e) {
     case 404: return ['Não encontrado.', d || 'Confira o identificador.'];
     case 409:
       if (e.body && e.body.code === 'payouts_frozen') return ['As saídas de dinheiro deste lojista estão paradas.', 'Nada saiu. ' + frozenUntil((/until (\S+Z)/.exec(d) || [])[1])];
+      if (e.body && e.body.code === 'cancel_window_closed') return ['Esta venda não pode mais ser cancelada.', 'O cancelamento só vale no dia da venda. Faça um estorno: o cliente recebe o dinheiro de volta do mesmo jeito.'];
+      if (e.body && e.body.code === 'idempotency_in_progress') return ['O pedido anterior ainda está sendo feito.', 'Espere um instante e tente de novo: ele não é feito duas vezes.'];
       return ['Não foi possível agora.', d];
     case 410: return ['Expirou.', 'Peça uma nova cotação; o preço anterior não vale mais.'];
     case 422:
       if (e.body && e.body.code === 'travel_rule_rejected') return ['A instituição de destino recusou a transferência.', 'Nada foi enviado. Confira com o destinatário o nome e a conta informados. ' + d];
+      if (e.body && e.body.code === 'refund_failed') return ['O estorno foi recusado.', 'O cliente não recebeu nada, e o valor voltou para o saldo do lojista. Combine com o cliente outra forma de devolver.'];
       if (/insufficient funds|holds less than/.test(d)) return ['Saldo insuficiente.', 'Nada foi cobrado. Use um valor menor ou receba antes.'];
       if (/suitability|profile/.test(d)) return ['Falta o perfil de investidor.', 'Responda o questionário de perfil antes de investir.'];
       return ['Algo no pedido não confere.', d];
     case 503: return ['Um parceiro não respondeu.', 'Nenhum dinheiro saiu. Tente de novo em instantes. ' + d];
-    default: return ['A plataforma não concluiu o pedido.', `Nada foi cobrado. ${d} (HTTP ${e.status})`];
+    default: return ['A plataforma não concluiu o pedido.', `Tente de novo: o mesmo pedido não é feito duas vezes. ${d} (HTTP ${e.status})`];
   }
 }
 
@@ -111,6 +125,8 @@ const badge = (text, tone) => h('span', { class: 'badge ' + (tone || '') }, text
 
 const brlFmt = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
 const brl = (c) => brlFmt.format((c || 0) / 100);
+const dayText = (iso) => iso.split('-').reverse().join('/'); // 2026-10-29 → 29/10/2026
+const signed = (c) => (c < 0 ? '−' : c > 0 ? '+' : '') + brl(Math.abs(c));
 
 const badAmount = () => flash('error', 'Valor inválido.', 'Digite em reais com vírgula nos centavos, por exemplo 1.234,56.');
 const badQuantity = () => flash('error', 'Quantia inválida.', 'Use vírgula para os decimais, por exemplo 0,5 ou 1.234,56.');
@@ -309,7 +325,7 @@ function recentSales(rows) {
 
 // The ledger's journal types in the words a merchant uses; anything new falls back to its code.
 const ENTRY = {
-  card_capture: 'Venda no cartão', card_capture_reversal: 'Venda no cartão desfeita', pix_received: 'Pix recebido', refund: 'Estorno', pix_refund_send: 'Estorno por Pix',
+  card_capture: 'Venda no cartão', card_capture_reversal: 'Venda no cartão desfeita', pix_received: 'Pix recebido', refund: 'Estorno', refund_returned: 'Estorno devolvido', pix_refund_send: 'Estorno por Pix',
   pix_refund_confirm: 'Estorno por Pix confirmado', pix_refund_returned: 'Estorno por Pix devolvido', pix_med_return: 'Devolução Pix (MED)', chargeback: 'Contestação',
   chargeback_won: 'Contestação ganha', payout_send: 'Saque por Pix', payout_confirm: 'Saque confirmado', payout_returned: 'Saque devolvido', scheme_settlement: 'Liquidação da bandeira',
   crypto_settle: 'Pagamento em cripto', crypto_deposit: 'Depósito em cripto', crypto_sale: 'Venda de cripto', crypto_withdrawal: 'Envio de cripto',
@@ -317,6 +333,11 @@ const ENTRY = {
   international_payout_reversed: 'Pagamento no exterior devolvido', investment_buy: 'Compra na B3', investment_settlement: 'Liquidação na B3',
   instant_release: 'Venda liberada na hora', scheduled_release: 'Venda liberada na data', transfer: 'Transferência', reserve_release: 'Reserva de garantia devolvida',
   shortfall_recovery: 'Valor em aberto quitado', suspense_allocation: 'Acerto de conciliação',
+};
+
+// What a daily statement calls money of a sale that went back, or came back (docs/03 §6.2).
+const ADJUSTMENT = {
+  refund: 'Estorno', reversal: 'Venda cancelada', med_return: 'Devolução Pix (MED)', chargeback: 'Contestação', chargeback_reversed: 'Contestação ganha',
 };
 
 function entriesTable(rows) {
@@ -593,7 +614,7 @@ views.statements = async () => {
   return [card('Extratos diários', h('p', { class: 'muted' }, 'Cada extrato é assinado pela goonersPAY e conferido aqui, no seu navegador, contra a raiz pública do dia. Nada do que a API diz além dos eventos assinados é levado em conta.'),
     field('Chaves da plataforma', keys),
     rows.length ? h('div', { class: 'table-wrap' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Dia'), h('th', { class: 'num' }, 'Vendas'), h('th', { class: 'num' }, 'Líquido'), h('th', {}))),
-      h('tbody', {}, rows.map((s) => h('tr', {}, h('td', {}, s.date), h('td', { class: 'num' }, s.transaction_count), h('td', { class: 'num' }, brl(s.net)),
+      h('tbody', {}, rows.map((s) => h('tr', {}, h('td', {}, dayText(s.date)), h('td', { class: 'num' }, s.transaction_count), h('td', { class: 'num' }, brl(s.net)),
         h('td', {}, h('button', { type: 'button', onclick: async (ev) => {
           const r = await act(ev.target, async () => {
             const [st, root] = await Promise.all([api('GET', `/v1/settlements/${s.id}/statement`), fetch(`/v1/transparency/${s.date}`).then((x) => x.json())]);
@@ -606,20 +627,26 @@ views.statements = async () => {
 };
 
 function statementView({ s, statement, check, signers }) {
-  const items = [['Assinado pela goonersPAY', check.statementSigned], ['É deste lojista', check.forThisMerchant], ['Totais batem com as vendas', check.totalsAddUp],
+  const items = [['Assinado pela goonersPAY', check.statementSigned], ['É deste lojista', check.forThisMerchant], ['Totais batem com as vendas e as devoluções', check.totalsAddUp],
     ['Resumo (hash) confere', check.commitmentMatches], ['Raiz pública do dia assinada', check.rootSigned], ['Incluído na raiz pública', check.inPublicRoot]];
-  return card(`Extrato de ${statement.date}`,
+  return card(`Extrato de ${dayText(statement.date)}`,
     h('p', {}, check.ok ? badge('Conferido ✓', 'ok') : badge('Não conferiu', 'bad'), ' ', check.ok ? 'Este extrato está na raiz pública do dia.' : 'Não use este extrato; fale com o suporte.'),
     h('ul', {}, items.map(([t, ok]) => h('li', { class: 'check' }, h('span', { class: 'mark ' + (ok ? 'pos' : 'neg') }, ok ? '✓' : '✗'), t))),
-    kv([['Bruto', brl(statement.totals.gross)], ['Tarifas', brl(statement.totals.fees)], ['Líquido', brl(statement.totals.net)], ['Assinatura do extrato', signers.statement], ['Assinatura da raiz', signers.root]]),
+    kv([['Bruto', brl(statement.totals.gross)], ['Tarifas', signed(-statement.totals.fees)],
+      ...(statement.totals.refunds ? [['Devolvido a clientes', signed(-statement.totals.refunds)]] : []),
+      ...(statement.totals.chargebacks ? [['Contestações', signed(-statement.totals.chargebacks)]] : []),
+      ['Líquido', brl(statement.totals.net)], ['Assinatura do extrato', signers.statement], ['Assinatura da raiz', signers.root]]),
     h('h3', {}, 'Vendas'), h('div', { class: 'table-wrap' }, h('table', {}, h('tbody', {}, statement.lines.map((l) => {
       const cell = h('td', {});
       cell.append(h('button', { type: 'button', onclick: async (ev) => {
         const p = await act(ev.target, () => api('GET', `/v1/settlements/${s.id}/proofs/${l.receipt_event_id}`));
         if (p) cell.replaceChildren((await verify.receiptIncluded(statement, p)) ? badge('Recibo incluído ✓', 'ok') : badge('Prova não confere', 'bad'));
       } }, 'Provar recibo'));
-      return h('tr', {}, h('td', { class: 'num' }, brl(l.amount)), h('td', { class: 'num muted' }, `tarifa ${brl(l.fee)}`), cell);
-    })))));
+      return h('tr', {}, h('td', { class: 'num' }, brl(l.amount)), h('td', { class: 'num muted' }, l.settles === 'canceled' ? 'cancelada' : `tarifa ${brl(l.fee)}`), cell);
+    })))),
+    (statement.adjustments ?? []).length ? [h('h3', {}, 'Devoluções e contestações'), h('div', { class: 'table-wrap' }, h('table', {}, h('tbody', {}, statement.adjustments.map((a) => h('tr', {},
+      h('td', {}, ADJUSTMENT[a.type] || a.type.replaceAll('_', ' ')), h('td', { class: 'muted' }, dayText(a.date)),
+      h('td', { class: 'num' }, signed(verify.adjustmentEffect(a))))))))] : null);
 }
 
 views.disputes = async () => {

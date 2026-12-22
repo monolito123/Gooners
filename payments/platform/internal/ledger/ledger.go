@@ -66,6 +66,10 @@ type Journal struct {
 	Postings       []Posting
 	Metadata       map[string]any
 	Outbox         []OutboxEvent
+	// Also runs in the journal's transaction, before the balances move: what changes with the
+	// money changes with it or not at all. An error from it posts nothing. It does not run on a
+	// replay. A serialization conflict runs it again from the start, so it acts only through tx.
+	Also func(ctx context.Context, tx pgx.Tx) error
 }
 
 // Result of posting.
@@ -248,6 +252,11 @@ func (l *Ledger) post(ctx context.Context, j Journal, hash string) (Result, erro
 			res = Result{JournalID: existingID, Replayed: true}
 			return nil
 		}
+		if j.Also != nil {
+			if err := j.Also(ctx, tx); err != nil {
+				return err
+			}
+		}
 
 		ids := make([]string, 0, len(j.Postings))
 		seen := map[string]bool{}
@@ -360,6 +369,23 @@ func (l *Ledger) post(ctx context.Context, j Journal, hash string) (Result, erro
 		return nil
 	})
 	return res, err
+}
+
+// Postings returns the postings of the journal with this idempotency key, in order; none when no
+// such journal was posted.
+func (l *Ledger) Postings(ctx context.Context, tenantID, key string) ([]Posting, error) {
+	rows, err := l.pool.Query(ctx, `SELECT p.account_id, p.direction, p.amount FROM postings p JOIN journals j ON j.tenant_id = p.tenant_id AND j.journal_id = p.journal_id
+		WHERE j.tenant_id = $1 AND j.idempotency_key = $2 ORDER BY p.seq`, tenantID, key)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Posting, error) {
+		var p Posting
+		var side string
+		err := r.Scan(&p.Account, &side, &p.Amount)
+		p.Direction = Side(side)
+		return p, err
+	})
 }
 
 // Balance returns the balance of an account in its normal-side terms (sum of shards).

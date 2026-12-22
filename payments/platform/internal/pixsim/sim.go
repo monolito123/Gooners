@@ -7,6 +7,9 @@
 //
 //	POST /sim/pagar/{txid}                    a payer pays an ATIVA charge → webhook
 //	POST /sim/devolucao/{e2eid}/{id}/liquidar settle a devolução → webhook
+//	POST /sim/devolucao/{e2eid}/{id}/recusar  the payer's PSP refuses a devolução → webhook
+//	POST /sim/med/{e2eid}                     the payer's PSP takes a Pix back (MED) → webhook
+//	POST /sim/perder/{method}/{n}             carry out the next n API requests with this method, but lose the answers
 package pixsim
 
 import (
@@ -54,6 +57,7 @@ type Sim struct {
 	pix      map[string]*apipix.Pix
 	webhooks map[string]string // chave → webhookUrl
 	xfers    map[string]map[string]string
+	lose     map[string]int // by method, the answers still to lose
 	locID    int64
 	hc       *http.Client
 	// Deliveries counts successful webhook calls (tests).
@@ -83,7 +87,7 @@ func New(cfg Config) *Sim {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.TLSClientConfig = cfg.WebhookTLS
 	return &Sim{cfg: cfg, tokens: map[string]time.Time{}, cobs: map[string]*apipix.Cob{}, pix: map[string]*apipix.Pix{},
-		webhooks: map[string]string{}, xfers: map[string]map[string]string{}, hc: &http.Client{Transport: tr, Timeout: 10 * time.Second}}
+		webhooks: map[string]string{}, xfers: map[string]map[string]string{}, lose: map[string]int{}, hc: &http.Client{Transport: tr, Timeout: 10 * time.Second}}
 }
 
 // Handler serves the PSP API under /api/v2, OAuth at /oauth/token and control under /sim.
@@ -102,8 +106,15 @@ func (s *Sim) Handler() http.Handler {
 	api("POST /api/v2/pagamentos/pix", s.postTransfer)
 	api("GET /api/v2/pagamentos/pix/{id}", s.getTransfer)
 	mux.HandleFunc("POST /sim/pagar/{txid}", s.simPay)
-	mux.HandleFunc("POST /sim/devolucao/{e2eid}/{id}/liquidar", s.simSettleDevolucao)
+	mux.HandleFunc("POST /sim/devolucao/{e2eid}/{id}/liquidar", s.simEndDevolucao(apipix.DevolucaoDevolvido, ""))
+	mux.HandleFunc("POST /sim/devolucao/{e2eid}/{id}/recusar", s.simEndDevolucao(apipix.DevolucaoNaoRealizado, "Conta do pagador encerrada"))
 	mux.HandleFunc("POST /sim/med/{e2eid}", s.simMED)
+	mux.HandleFunc("POST /sim/perder/{method}/{n}", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		s.lose[r.PathValue("method")] = atoi(r.PathValue("n"), 0)
+		s.mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	})
 	return mux
 }
 
@@ -146,9 +157,26 @@ func (s *Sim) auth(h http.HandlerFunc) http.HandlerFunc {
 			problem(w, http.StatusUnauthorized, "AcessoNegado", "Não autorizado", "token ausente ou expirado")
 			return
 		}
+		s.mu.Lock()
+		lost := s.lose[r.Method] > 0
+		if lost {
+			s.lose[r.Method]--
+		}
+		s.mu.Unlock()
+		if lost {
+			h(unheard{}, r)
+			panic(http.ErrAbortHandler) // the connection ends without an answer
+		}
 		h(w, r)
 	}
 }
+
+// unheard is an answer nobody receives.
+type unheard struct{}
+
+func (unheard) Header() http.Header         { return http.Header{} }
+func (unheard) Write(b []byte) (int, error) { return len(b), nil }
+func (unheard) WriteHeader(int)             {}
 
 func (s *Sim) ownsKey(k string) bool {
 	for _, own := range s.cfg.Keys {
@@ -437,33 +465,38 @@ func (s *Sim) simPay(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, pc)
 }
 
-func (s *Sim) simSettleDevolucao(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	p, ok := s.pix[r.PathValue("e2eid")]
-	if !ok {
-		s.mu.Unlock()
-		http.Error(w, "not found", http.StatusNotFound)
-		return
-	}
-	found := false
-	for i := range p.Devolucoes {
-		if p.Devolucoes[i].ID == r.PathValue("id") {
-			p.Devolucoes[i].Status = apipix.DevolucaoDevolvido
-			p.Devolucoes[i].Horario.Liquidacao = s.cfg.Now().UTC().Format(time.RFC3339)
-			found = true
+// simEndDevolucao ends a devolução with status, as the payer's PSP decides, and calls the webhook.
+func (s *Sim) simEndDevolucao(status, motivo string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		p, ok := s.pix[r.PathValue("e2eid")]
+		if !ok {
+			s.mu.Unlock()
+			http.Error(w, "not found", http.StatusNotFound)
+			return
 		}
+		found := false
+		for i := range p.Devolucoes {
+			if d := &p.Devolucoes[i]; d.ID == r.PathValue("id") && d.Status == apipix.DevolucaoEmProcessamento {
+				d.Status, d.Motivo = status, motivo
+				if status == apipix.DevolucaoDevolvido {
+					d.Horario.Liquidacao = s.cfg.Now().UTC().Format(time.RFC3339)
+				}
+				found = true
+			}
+		}
+		hook := s.webhooks[p.Chave]
+		pc := *p
+		s.mu.Unlock()
+		if !found {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		if hook != "" {
+			_ = s.deliver(r.Context(), hook, pc)
+		}
+		writeJSON(w, http.StatusOK, pc)
 	}
-	hook := s.webhooks[p.Chave]
-	pc := *p
-	s.mu.Unlock()
-	if !found {
-		http.Error(w, "not found", http.StatusNotFound)
-		return
-	}
-	if hook != "" {
-		_ = s.deliver(r.Context(), hook, pc)
-	}
-	writeJSON(w, http.StatusOK, pc)
 }
 
 // simMED returns part or all of a received Pix under the MED, as the payer's PSP would

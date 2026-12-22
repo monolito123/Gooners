@@ -147,13 +147,19 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /c", claim)
 	mux.Handle("GET /c/", claim)
 
+	handle := func(pattern string, h http.Handler) {
+		if !strings.HasPrefix(pattern, "GET ") {
+			h = detached(h)
+		}
+		mux.Handle(pattern, instrument(pattern, h))
+	}
 	route := func(pattern, scope string, idem bool, h http.HandlerFunc) {
 		if idem {
-			h = s.idempotent(h)
+			h = s.idempotent(h, secretRoutes[pattern])
 		}
-		mux.Handle(pattern, instrument(pattern, s.authenticate(scope, sessionRoutes[pattern], stoppedRoutes[pattern], h)))
+		handle(pattern, s.authenticate(scope, sessionRoutes[pattern], stoppedRoutes[pattern], h))
 	}
-	open := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, instrument(pattern, h)) }
+	open := func(pattern string, h http.HandlerFunc) { handle(pattern, h) }
 	open("GET /.well-known/nostr.json", s.nip05)
 	open("POST /oauth2/token", s.token)
 	open("POST /v1/dispute-alerts/inbound", s.disputeAlertInbound)
@@ -235,6 +241,29 @@ func (s *Server) Handler() http.Handler {
 	return s.recover(s.requestID(secureHeaders(limitBody(cleanInput(versioned(mux))))))
 }
 
+// requestBudget is how long a request that changes something may run. What a stopped process
+// leaves open is taken up after twice as long (payments.FinishInterruptedPayments, idempotent).
+const requestBudget = time.Minute
+
+type clientKey struct{}
+
+// detached lets a request that changes something run to its end when its client leaves halfway:
+// a bank already asked still answers, and somebody has to act on it. clientGone tells the
+// handlers for which it matters.
+func detached(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), requestBudget)
+		defer cancel()
+		next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, clientKey{}, r.Context())))
+	})
+}
+
+// clientGone reports whether the client of a detached request is no longer connected.
+func clientGone(ctx context.Context) bool {
+	client, ok := ctx.Value(clientKey{}).(context.Context)
+	return ok && client.Err() != nil
+}
+
 // APIVersion is the contract version this platform answers (02 §1.3).
 const APIVersion = "2026-10-01"
 
@@ -258,6 +287,14 @@ func versioned(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// secretRoutes answer with a secret that is shown only once. The answer kept for replays is
+// sealed, like the secret itself.
+var secretRoutes = map[string]bool{
+	"POST /v1/webhook-endpoints":                    true,
+	"POST /v1/webhook-endpoints/{id}/rotate-secret": true,
+	"POST /v1/merchants/{id}/enrollment-codes":      true,
 }
 
 // scopeTerminalCertificate marks the route that issues a terminal's certificate: open to the
@@ -316,7 +353,7 @@ var sessionRoutes = map[string]bool{
 // listener that requires the PSP's client certificate.
 func (s *Server) PixWebhookHandler() http.Handler {
 	mux := http.NewServeMux()
-	mux.Handle("POST /pix", apipix.WebhookHandler(s.svc.OnPix, s.log))
+	mux.Handle("POST /pix", detached(apipix.WebhookHandler(s.svc.OnPix, s.log)))
 	return mux
 }
 
@@ -671,7 +708,10 @@ func (r *recorder) Write(b []byte) (int, error) {
 
 // idempotent implements docs/02 §1.4: replay the stored response for a repeated key with the
 // same body, 409 while the first request runs, 422 when the key is reused with another body.
-func (s *Server) idempotent(next http.HandlerFunc) http.HandlerFunc {
+// A key lives for payments.IdempotencyTTL; one whose first request never ended, because its
+// process stopped, is taken over by the next attempt. The stored response of a request that
+// answers with a secret is sealed.
+func (s *Server) idempotent(next http.HandlerFunc, secret bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		key := r.Header.Get("Idempotency-Key")
 		if len(key) < 8 || len(key) > 64 {
@@ -691,7 +731,11 @@ func (s *Server) idempotent(next http.HandlerFunc) http.HandlerFunc {
 		h := sha256.Sum256(append([]byte(r.Method+" "+r.URL.Path+"\n"), body...))
 		hash := hex.EncodeToString(h[:])
 		tenant := from(r.Context()).tenantID
-		tag, err := s.pool.Exec(r.Context(), `INSERT INTO idempotency_keys (tenant_id, key, request_hash) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, tenant, key, hash)
+		tag, err := s.pool.Exec(r.Context(), `INSERT INTO idempotency_keys AS k (tenant_id, key, request_hash) VALUES ($1, $2, $3)
+			ON CONFLICT (tenant_id, key) DO UPDATE SET request_hash = EXCLUDED.request_hash, status_code = NULL, response_body = NULL, created_at = now()
+			WHERE k.created_at < now() - make_interval(secs => $4)
+				OR k.status_code IS NULL AND k.request_hash = EXCLUDED.request_hash AND k.created_at < now() - make_interval(secs => $5)`,
+			tenant, key, hash, payments.IdempotencyTTL.Seconds(), 2*requestBudget.Seconds())
 		if err != nil {
 			problem(w, r, http.StatusInternalServerError, "internal", "Internal error", "")
 			return
@@ -711,21 +755,34 @@ func (s *Server) idempotent(next http.HandlerFunc) http.HandlerFunc {
 				w.Header().Set("Retry-After", "1")
 				problem(w, r, http.StatusConflict, "idempotency-in-progress", "A request with this key is still in progress", "")
 			default:
+				if resp, err = s.svc.OpenAnswer(r.Context(), resp, tenant+":"+key); err != nil {
+					s.fail(w, r, err)
+					return
+				}
 				w.Header().Set("Content-Type", "application/json")
+				if *code >= 400 {
+					w.Header().Set("Content-Type", "application/problem+json")
+				}
 				w.Header().Set("Idempotent-Replayed", "true")
 				w.WriteHeader(*code)
-				_, _ = w.Write(resp)
+				_, _ = w.Write(resp) // #nosec G705 -- the platform's own JSON answer, served as application/json with nosniff
 			}
 			return
 		}
 		rec := &recorder{ResponseWriter: w}
 		next(rec, r)
-		if rec.status >= 500 {
+		answer := rec.buf.Bytes()
+		if secret && rec.status < 300 {
+			if answer, err = s.svc.SealAnswer(r.Context(), answer, tenant+":"+key); err != nil {
+				s.log.Error("seal an answer kept for replays", "path", r.URL.Path, "err", err)
+			}
+		}
+		if rec.status >= 500 || err != nil {
 			// Server errors are not stored, so the client can retry with the same key.
 			_, _ = s.pool.Exec(context.WithoutCancel(r.Context()), `DELETE FROM idempotency_keys WHERE tenant_id = $1 AND key = $2`, tenant, key)
 			return
 		}
-		_, _ = s.pool.Exec(context.WithoutCancel(r.Context()), `UPDATE idempotency_keys SET status_code = $3, response_body = $4 WHERE tenant_id = $1 AND key = $2`, tenant, key, rec.status, rec.buf.Bytes())
+		_, _ = s.pool.Exec(context.WithoutCancel(r.Context()), `UPDATE idempotency_keys SET status_code = $3, response_body = $4 WHERE tenant_id = $1 AND key = $2`, tenant, key, rec.status, answer)
 	}
 }
 
@@ -780,8 +837,12 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		problem(w, r, http.StatusForbidden, "card-version-blocked", "Card sales are off in this version of the app", err.Error())
 	case errors.Is(err, payments.ErrPayoutsFrozen):
 		problem(w, r, http.StatusConflict, "payouts-frozen", "Payouts are frozen", err.Error())
+	case errors.Is(err, payments.ErrCancelWindow):
+		problem(w, r, http.StatusConflict, "cancel-window-closed", "The sale can no longer be canceled", err.Error())
 	case errors.Is(err, payments.ErrConflict):
 		problem(w, r, http.StatusConflict, "conflict", "Conflict", err.Error())
+	case errors.Is(err, payments.ErrRefundFailed):
+		problem(w, r, http.StatusUnprocessableEntity, "refund-failed", "The refund was refused", err.Error())
 	case errors.Is(err, payments.ErrFunds):
 		problem(w, r, http.StatusUnprocessableEntity, "insufficient-funds", "Insufficient funds", err.Error())
 	case errors.Is(err, payments.ErrDeclined):

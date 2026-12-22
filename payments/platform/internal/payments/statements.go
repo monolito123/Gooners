@@ -133,6 +133,7 @@ func (s *Service) CloseDueDays(ctx context.Context, now time.Time) (int, error) 
 type statementDraft struct {
 	tenant, merchant, rootPub string
 	st                        transparency.Statement
+	sales, adjustments        []string // the payments and adjustments it lists
 	body                      map[string]any
 	commitment, salt          string
 	leaf                      []byte
@@ -141,14 +142,15 @@ type statementDraft struct {
 
 // CloseDay builds every merchant's statement for the Brasília business day of day, the
 // day's padded log and its signed root chained to the previous one, stores them in one
-// transaction and publishes them. Closing a day twice returns the stored root.
+// transaction and publishes them. Closing a day twice returns the stored root. Every sale and
+// every adjustment is listed by exactly one statement: its day's, or, when it was not ready by
+// then, the next one's.
 func (s *Service) CloseDay(ctx context.Context, day time.Time) (*TransparencyRoot, error) {
 	if s.transparency == nil || s.receipts == nil {
 		return nil, fmt.Errorf("%w: statements need the receipts and transparency signers", ErrDisabled)
 	}
 	d := day.In(brt)
 	start := time.Date(d.Year(), d.Month(), d.Day(), 0, 0, 0, 0, brt)
-	end := start.AddDate(0, 0, 1)
 	date := start.Format("2006-01-02")
 	if r, err := s.GetTransparencyRoot(ctx, date); err == nil {
 		return r, nil
@@ -165,7 +167,7 @@ func (s *Service) CloseDay(ctx context.Context, day time.Time) (*TransparencyRoo
 	if later {
 		return nil, fmt.Errorf("%w: a later day is already in the transparency log; days close in order", ErrConflict)
 	}
-	drafts, err := s.statementDrafts(ctx, start, end, date)
+	drafts, err := s.statementDrafts(ctx, start.AddDate(0, 0, 1), date)
 	if err != nil {
 		return nil, err
 	}
@@ -238,6 +240,16 @@ func (s *Service) CloseDay(ctx context.Context, day time.Time) (*TransparencyRoo
 				transparency.HexPath(transparency.AuditPath(x.index, log.Leaves)), x.ev.ID, evJSON); err != nil {
 				return err
 			}
+			// Each sale and adjustment is on one statement only.
+			for table, listed := range map[string][]string{"payment_intents": x.dr.sales, "adjustments": x.dr.adjustments} {
+				tag, err := tx.Exec(ctx, `UPDATE `+table+` SET statement_date = $1 WHERE id = ANY($2) AND statement_date IS NULL`, start, listed)
+				if err != nil {
+					return err
+				}
+				if tag.RowsAffected() != int64(len(listed)) {
+					return fmt.Errorf("%w: %s of merchant %s went to another statement meanwhile", ErrConflict, table, x.dr.merchant)
+				}
+			}
 		}
 		return nil
 	})
@@ -255,9 +267,15 @@ func (s *Service) CloseDay(ctx context.Context, day time.Time) (*TransparencyRoo
 			if pub == "" {
 				continue
 			}
-			if _, w, err := nostr.Wrap(x.ev, s.receipts.Author, pub, nostr.WrapOptions{}); err == nil {
-				events = append(events, w)
+			_, w, err := nostr.Wrap(x.ev, s.receipts.Author, pub, nostr.WrapOptions{})
+			if err != nil {
+				// A day of more than some 270 sales does not fit in a gift wrap (docs/03 §6.2):
+				// the merchant reads it from the API.
+				mUnwrapped.Inc()
+				s.log.Warn("a statement is not sent over Nostr", "settlement", x.id, "lines", len(x.dr.st.Lines), "err", err)
+				break
 			}
+			events = append(events, w)
 		}
 		s.notify(ctx, x.dr.tenant, "settlement.published", map[string]any{"id": x.id, "object": "settlement", "merchant_id": x.dr.merchant,
 			"date": date, "net": x.dr.body["totals"].(map[string]any)["net"], "statement_event_id": x.ev.ID, "root_event_id": rootEv.ID})
@@ -275,21 +293,23 @@ func (s *Service) CloseDay(ctx context.Context, day time.Time) (*TransparencyRoo
 	return s.GetTransparencyRoot(ctx, date)
 }
 
-// statementDrafts gathers the day's captures, refunds and chargebacks by merchant.
-func (s *Service) statementDrafts(ctx context.Context, start, end time.Time, date string) ([]statementDraft, error) {
+// statementDrafts gathers, by merchant, the sales and adjustments no statement has listed yet: the
+// day's, and earlier ones that were not ready when their own day closed. A sale is ready once
+// its receipt is signed, and what went back of it waits for it.
+func (s *Service) statementDrafts(ctx context.Context, end time.Time, date string) ([]statementDraft, error) {
 	byMerchant := map[string]*statementDraft{}
 	var order []string
 	get := func(tenant, merchant string) *statementDraft {
 		if d, ok := byMerchant[merchant]; ok {
 			return d
 		}
-		d := &statementDraft{tenant: tenant, merchant: merchant, st: transparency.Statement{MerchantID: merchant, Date: date, Currency: s.cfg.Currency, Lines: []transparency.Line{}}}
+		d := &statementDraft{tenant: tenant, merchant: merchant, st: transparency.Statement{MerchantID: merchant, Date: date, Currency: s.cfg.Currency}}
 		byMerchant[merchant] = d
 		order = append(order, merchant)
 		return d
 	}
 	scan := func(q string, f func(pgx.Rows) error) error {
-		rows, err := s.pool.Query(ctx, q, start, end)
+		rows, err := s.pool.Query(ctx, q, end)
 		if err != nil {
 			return err
 		}
@@ -301,41 +321,36 @@ func (s *Service) statementDrafts(ctx context.Context, start, end time.Time, dat
 		}
 		return rows.Err()
 	}
-	err := scan(`SELECT tenant_id::text, merchant_id, receipt_event_id, amount_captured, COALESCE(fee, 0), COALESCE(settlement_mode, 'standard')
-		FROM payment_intents WHERE captured_at >= $1 AND captured_at < $2 AND receipt_event_id IS NOT NULL
+	// A sale canceled on its day keeps its line, without a fee; its reversal is an adjustment.
+	err := scan(`SELECT tenant_id::text, merchant_id, id, receipt_event_id, amount_captured, CASE WHEN status = 'canceled' THEN 0 ELSE COALESCE(fee, 0) END,
+			CASE WHEN status = 'canceled' THEN '`+transparency.Canceled+`' ELSE COALESCE(settlement_mode, 'standard') END
+		FROM payment_intents WHERE statement_date IS NULL AND captured_at < $1 AND receipt_event_id IS NOT NULL
 		ORDER BY merchant_id, captured_at, id`, func(r pgx.Rows) error {
-		var tenant, merchant string
+		var tenant, merchant, sale string
 		var l transparency.Line
-		if err := r.Scan(&tenant, &merchant, &l.ReceiptEventID, &l.Amount, &l.Fee, &l.Settles); err != nil {
+		if err := r.Scan(&tenant, &merchant, &sale, &l.ReceiptEventID, &l.Amount, &l.Fee, &l.Settles); err != nil {
 			return err
 		}
 		d := get(tenant, merchant)
+		d.sales = append(d.sales, sale)
 		d.st.Lines = append(d.st.Lines, l)
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	err = scan(`SELECT p.tenant_id::text, p.merchant_id, sum(r.amount) FROM refunds r JOIN payment_intents p ON p.id = r.payment_intent_id
-		WHERE r.status = 'succeeded' AND r.updated_at >= $1 AND r.updated_at < $2 GROUP BY 1, 2`, func(r pgx.Rows) error {
-		var tenant, merchant string
-		var amount int64
-		if err := r.Scan(&tenant, &merchant, &amount); err != nil {
+	err = scan(`SELECT a.tenant_id::text, a.merchant_id, a.id, a.type, a.amount, COALESCE(p.receipt_event_id, ''), to_char(a.occurred_at AT TIME ZONE 'America/Sao_Paulo', 'YYYY-MM-DD')
+		FROM adjustments a JOIN payment_intents p ON p.id = a.payment_intent_id
+		WHERE a.statement_date IS NULL AND a.occurred_at < $1 AND p.receipt_input IS NULL
+		ORDER BY a.merchant_id, a.occurred_at, a.id`, func(r pgx.Rows) error {
+		var tenant, merchant, id string
+		var a transparency.Adjustment
+		if err := r.Scan(&tenant, &merchant, &id, &a.Type, &a.Amount, &a.ReceiptEventID, &a.Date); err != nil {
 			return err
 		}
-		get(tenant, merchant).st.Refunds = amount
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	err = scan(`SELECT tenant_id::text, merchant_id, sum(amount) FROM disputes WHERE created_at >= $1 AND created_at < $2 GROUP BY 1, 2`, func(r pgx.Rows) error {
-		var tenant, merchant string
-		var amount int64
-		if err := r.Scan(&tenant, &merchant, &amount); err != nil {
-			return err
-		}
-		get(tenant, merchant).st.Chargebacks = amount
+		d := get(tenant, merchant)
+		d.adjustments = append(d.adjustments, id)
+		d.st.Adjustments = append(d.st.Adjustments, a)
 		return nil
 	})
 	if err != nil {

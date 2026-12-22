@@ -325,3 +325,99 @@ func TestOnlinePINIsChecked(t *testing.T) {
 		t.Fatalf("DE 52 on the wire: %v", sent)
 	}
 }
+
+// Two processes may decide the same authorization, one of them taken for dead: the first outcome
+// stays, and an authorization left open ends, reversed when the network may have approved it.
+func storesAgree(t *testing.T, e *env, store authswitch.Store, sw *authswitch.Switch, tenant string) {
+	t.Helper()
+	ctx := context.Background()
+	begin := func(status authswitch.Status) string {
+		t.Helper()
+		r := request(5000)
+		rec := &authswitch.Record{AuthID: r.AuthID, TenantID: tenant, Kind: r.Kind, TerminalID: r.TerminalID, TerminalSTAN: r.TerminalSTAN, LocalDate: "20261029", Amount: r.Amount,
+			CurrencyNumeric: r.CurrencyNumeric, ProcessingCode: "003000", EntryMode: "071", PANRef: "vault:1", MerchantMID: r.Merchant.SchemeMID, MCC: r.Merchant.MCC, Status: authswitch.StatusReceived}
+		if existing, err := store.Begin(ctx, rec); err != nil || existing != nil {
+			t.Fatalf("begin: %+v %v", existing, err)
+		}
+		if status == authswitch.StatusSent {
+			if err := store.MarkSent(ctx, r.AuthID, "sponsor", "000123", "430200000123", "1029174208"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return r.AuthID
+	}
+	statusOf := func(id string) authswitch.Status {
+		t.Helper()
+		rec, err := store.Get(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rec.Status
+	}
+	rv := func(id string) authswitch.Reversal {
+		return authswitch.Reversal{AuthID: id, Route: "sponsor", Reason: "timeout", NetworkSTAN: "000124", DE7: "1029174218", NextAt: time.Now().Add(time.Hour), CreatedAt: time.Now()}
+	}
+
+	// An answer that comes after the authorization was closed changes nothing, and the other way round.
+	late := begin(authswitch.StatusSent)
+	if err := store.TimeOut(ctx, late, rv(late)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Complete(ctx, late, authswitch.StatusApproved, "00", "123456", ""); !errors.Is(err, authswitch.ErrNotFound) || statusOf(late) != authswitch.StatusTimedOut {
+		t.Fatalf("an answer after the timeout: %v, %s", err, statusOf(late))
+	}
+	answered := begin(authswitch.StatusSent)
+	if err := store.Complete(ctx, answered, authswitch.StatusApproved, "00", "123456", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.TimeOut(ctx, answered, rv(answered)); !errors.Is(err, authswitch.ErrNotFound) || statusOf(answered) != authswitch.StatusApproved {
+		t.Fatalf("a timeout after the answer: %v, %s", err, statusOf(answered))
+	}
+	if due, err := store.DueReversals(ctx, time.Now().Add(2*time.Hour), 10); err != nil || len(due) != 1 || due[0].AuthID != late {
+		t.Fatalf("queued reversals: %+v %v", due, err)
+	}
+
+	// What a stopped process left: never sent, and sent without an answer.
+	unsent, sent := begin(authswitch.StatusReceived), begin(authswitch.StatusSent)
+	if _, err := sw.Outcome(ctx, sent); !errors.Is(err, authswitch.ErrInFlight) {
+		t.Fatalf("the outcome of an open authorization: %v", err)
+	}
+	if n, err := sw.FinishInterrupted(ctx, time.Hour); err != nil || n != 0 {
+		t.Fatalf("closed %d that may still be running: %v", n, err)
+	}
+	if n, err := sw.FinishInterrupted(ctx, 0); err != nil || n != 2 {
+		t.Fatalf("closed %d, want 2: %v", n, err)
+	}
+	if statusOf(unsent) != authswitch.StatusError || statusOf(sent) != authswitch.StatusTimedOut {
+		t.Fatalf("left open: %s and %s", statusOf(unsent), statusOf(sent))
+	}
+	if n, err := sw.FinishInterrupted(ctx, 0); err != nil || n != 0 {
+		t.Fatalf("closed %d twice: %v", n, err)
+	}
+	before := len(e.sim.ReceivedMTI("0400"))
+	sw.ProcessReversals(ctx)
+	if n := len(e.sim.ReceivedMTI("0400")) - before; n != 1 {
+		t.Fatalf("%d reversals sent, want one, for the authorization the network saw", n)
+	}
+
+	// The outcome asked for later is the one that was stored.
+	for id, want := range map[string]bool{answered: true, late: false, unsent: false} {
+		if res, err := sw.Outcome(ctx, id); err != nil || res.Approved != want || !res.Replayed {
+			t.Fatalf("outcome of %s: %+v %v", id, res, err)
+		}
+	}
+	if _, err := sw.Outcome(ctx, "auth_never"); !errors.Is(err, authswitch.ErrNotFound) {
+		t.Fatalf("an authorization nobody asked for: %v", err)
+	}
+	if err := store.EnqueueReversal(ctx, rv("auth_never")); !errors.Is(err, authswitch.ErrNotFound) {
+		t.Fatalf("a reversal of an unknown authorization: %v", err)
+	}
+	if err := store.EnqueueReversal(ctx, rv(answered)); err != nil || statusOf(answered) != authswitch.StatusReversalPending {
+		t.Fatalf("a queued reversal: %v, %s", err, statusOf(answered))
+	}
+}
+
+func TestInterruptedAuthorizationsEnd(t *testing.T) {
+	e := newEnv(t)
+	storesAgree(t, e, e.store, e.sw, "ten_1")
+}

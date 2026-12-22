@@ -269,7 +269,7 @@ func (s *Service) MonitorMerchants(ctx context.Context, now time.Time) (int, err
 				FROM disputes d WHERE d.scheme = $1 AND d.created_at > $2::timestamptz - interval '30 days' AND d.created_at <= $2 GROUP BY 1, 2)
 			SELECT d.tenant_id::text, d.merchant_id, d.disputes, d.fresh, p.month, p.before FROM d, LATERAL (
 				SELECT count(*) FILTER (WHERE captured_at > $2::timestamptz - interval '30 days') AS month, count(*) FILTER (WHERE captured_at <= $2::timestamptz - interval '30 days') AS before
-				FROM payment_intents i WHERE i.tenant_id = d.tenant_id AND i.merchant_id = d.merchant_id AND i.card_brand = $1
+				FROM payment_intents i WHERE i.tenant_id = d.tenant_id AND i.merchant_id = d.merchant_id AND i.card_brand = $1 AND i.status <> 'canceled'
 					AND i.captured_at > $2::timestamptz - interval '60 days' AND i.captured_at <= $2) p ORDER BY 1, 2`, p.Brand, now)
 		if err != nil {
 			return 0, err
@@ -306,7 +306,7 @@ func (s *Service) MonitorMerchants(ctx context.Context, now time.Time) (int, err
 		if _, err := s.pool.Exec(ctx, `INSERT INTO platform_monitoring (programme, day, events, total, ratio_bps)
 			SELECT $1, $2::date, d.n, p.n, CASE WHEN d.n = 0 THEN 0 WHEN p.n = 0 THEN 10000 ELSE d.n * 10000 / p.n END
 			FROM (SELECT count(*) AS n FROM disputes WHERE scheme = $3 AND created_at > $4::timestamptz - interval '30 days' AND created_at <= $4) d,
-				(SELECT count(*) AS n FROM payment_intents WHERE card_brand = $3 AND captured_at > $4::timestamptz - interval '30 days' AND captured_at <= $4) p
+				(SELECT count(*) AS n FROM payment_intents WHERE card_brand = $3 AND status <> 'canceled' AND captured_at > $4::timestamptz - interval '30 days' AND captured_at <= $4) p
 			ON CONFLICT (programme, day) DO UPDATE SET events = EXCLUDED.events, total = EXCLUDED.total, ratio_bps = EXCLUDED.ratio_bps`,
 			p.Name, day, p.Brand, now); err != nil {
 			return 0, err

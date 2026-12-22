@@ -551,6 +551,7 @@ func (s *Server) terminalAuthorization(w http.ResponseWriter, r *http.Request) {
 	ta := payments.TerminalAuth{
 		PaymentIntentID: in.PaymentIntentID, TerminalID: in.TerminalID, TerminalSTAN: in.STAN, LocalTime: local, Application: in.EMVApplication,
 		Format: in.SRED.Format, KSN: in.SRED.KSN, Ciphertext: ct, JournalEventID: in.JournalEventID,
+		Gone: func() bool { return clientGone(r.Context()) },
 	}
 	if in.PIN != nil {
 		blk, err := base64.StdEncoding.DecodeString(in.PIN.Ciphertext)
@@ -577,14 +578,21 @@ func (s *Server) terminalAuthorization(w http.ResponseWriter, r *http.Request) {
 func (s *Server) createRefund(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		PaymentIntentID string            `json:"payment_intent_id"`
-		Amount          int64             `json:"amount"`
+		Amount          *int64            `json:"amount"` // all that is left to refund when absent
 		Reason          string            `json:"reason"`
 		Metadata        map[string]string `json:"metadata"`
 	}
 	if !decode(w, r, &in) || !s.ownIntent(w, r, in.PaymentIntentID) {
 		return
 	}
-	ref, err := s.svc.CreateRefund(r.Context(), from(r.Context()).tenantID, in.PaymentIntentID, in.Amount)
+	ri := payments.RefundInput{PaymentIntentID: in.PaymentIntentID, Reason: in.Reason, Metadata: in.Metadata, Key: r.Header.Get("Idempotency-Key")}
+	if in.Amount != nil {
+		if ri.Amount = *in.Amount; ri.Amount <= 0 {
+			problem(w, r, http.StatusUnprocessableEntity, "invalid-request", "Invalid request", "amount must be positive")
+			return
+		}
+	}
+	ref, err := s.svc.CreateRefund(r.Context(), from(r.Context()).tenantID, ri)
 	if err != nil {
 		s.fail(w, r, err)
 		return

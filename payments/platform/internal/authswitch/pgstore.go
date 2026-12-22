@@ -58,7 +58,28 @@ func (s *PgStore) MarkSent(ctx context.Context, authID, route, stan, rrn, de7 st
 
 func (s *PgStore) Complete(ctx context.Context, authID string, st Status, rc, code, ntid string) error {
 	return s.exec1(ctx, `UPDATE authorizations SET status = $2, response_code = NULLIF($3, ''), auth_code = NULLIF($4, ''), network_txn_id = NULLIF($5, ''), updated_at = now()
-		WHERE auth_id = $1`, authID, string(st), rc, code, ntid)
+		WHERE auth_id = $1 AND status IN ('received', 'sent')`, authID, string(st), rc, code, ntid)
+}
+
+func (s *PgStore) TimeOut(ctx context.Context, authID string, r Reversal) error {
+	return s.exec1(ctx, `WITH closed AS (UPDATE authorizations SET status = 'timed_out', updated_at = now() WHERE auth_id = $1 AND status IN ('received', 'sent') RETURNING auth_id)
+		INSERT INTO reversal_queue (auth_id, route, amount, reason, network_stan, de7, attempts, next_at)
+		SELECT auth_id, $2, $3, $4, $5, $6, $7, $8 FROM closed`, authID, r.Route, r.Amount, r.Reason, r.NetworkSTAN, r.DE7, r.Attempts, r.NextAt)
+}
+
+func (s *PgStore) Unfinished(ctx context.Context, olderThan time.Duration, limit int) ([]Record, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+recCols+` FROM authorizations WHERE status IN ('received', 'sent') AND updated_at <= now() - make_interval(secs => $1)
+		ORDER BY updated_at LIMIT $2`, olderThan.Seconds(), limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Record, error) {
+		r, err := scanRecord(row)
+		if err != nil {
+			return Record{}, err
+		}
+		return *r, nil
+	})
 }
 
 func (s *PgStore) Get(ctx context.Context, authID string) (*Record, error) {
@@ -70,9 +91,9 @@ func (s *PgStore) AddReversed(ctx context.Context, authID string, amount int64, 
 }
 
 func (s *PgStore) EnqueueReversal(ctx context.Context, r Reversal) error {
-	_, err := s.pool.Exec(ctx, `INSERT INTO reversal_queue (auth_id, route, amount, reason, network_stan, de7, attempts, next_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, r.AuthID, r.Route, r.Amount, r.Reason, r.NetworkSTAN, r.DE7, r.Attempts, r.NextAt)
-	return err
+	return s.exec1(ctx, `WITH pending AS (UPDATE authorizations SET status = 'reversal_pending', updated_at = now() WHERE auth_id = $1 RETURNING auth_id)
+		INSERT INTO reversal_queue (auth_id, route, amount, reason, network_stan, de7, attempts, next_at)
+		SELECT auth_id, $2, $3, $4, $5, $6, $7, $8 FROM pending`, r.AuthID, r.Route, r.Amount, r.Reason, r.NetworkSTAN, r.DE7, r.Attempts, r.NextAt)
 }
 
 // DueReversals leases due items for 30 s (SKIP LOCKED), so several switch instances share the queue.

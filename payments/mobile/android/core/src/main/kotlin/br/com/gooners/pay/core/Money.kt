@@ -19,6 +19,13 @@ value class Money(val centavos: Long) {
         return (if (neg) "-" else "") + "R$ " + grouped + "," + cents
     }
 
+    /** With its sign in front, for amounts that add to or take from a total: "+R$ 1,00", "−R$ 1,00". */
+    fun signed(): String = when {
+        centavos < 0 -> "−" + Money(-centavos).format()
+        centavos > 0 -> "+" + format()
+        else -> format()
+    }
+
     /** The keypad: digits shift in from the right, as on a card terminal. */
     fun typed(digit: Int): Money {
         require(digit in 0..9)

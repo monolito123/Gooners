@@ -44,12 +44,13 @@ func testKey(t *testing.T, role string) nostr.Keys {
 }
 
 type statementContent struct {
-	MerchantID   string `json:"merchant_id"`
-	Date         string `json:"date"`
-	Currency     string `json:"currency"`
-	Totals       Totals `json:"totals"`
-	Lines        []Line `json:"lines"`
-	Commitment   string `json:"statement_commitment"`
+	MerchantID   string       `json:"merchant_id"`
+	Date         string       `json:"date"`
+	Currency     string       `json:"currency"`
+	Totals       Totals       `json:"totals"`
+	Lines        []Line       `json:"lines"`
+	Adjustments  []Adjustment `json:"adjustments"`
+	Commitment   string       `json:"statement_commitment"`
 	Transparency struct {
 		RootEventID string   `json:"root_event_id"`
 		Salt        string   `json:"leaf_salt"`
@@ -68,7 +69,7 @@ func TestReproducesTheSpecStatementAndRoot(t *testing.T) {
 	if err := json.Unmarshal([]byte(stmt.Content), &c); err != nil {
 		t.Fatal(err)
 	}
-	s := Statement{MerchantID: c.MerchantID, Date: c.Date, Currency: c.Currency, Lines: c.Lines, Refunds: c.Totals.Refunds, Chargebacks: c.Totals.Chargebacks}
+	s := Statement{MerchantID: c.MerchantID, Date: c.Date, Currency: c.Currency, Lines: c.Lines, Adjustments: c.Adjustments}
 	body, err := s.Body()
 	if err != nil {
 		t.Fatal(err)

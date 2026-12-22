@@ -82,9 +82,9 @@ go run ./cmd/tapsim -key $KEY -merchant mer_… -terminal T… -amount 12990 \
 | `99` | Answers after `-late-delay`: a late response after the timeout |
 | anything else | `00` approved, 6-character authorization code, network transaction ID, issuer data in DE 55 |
 
-It answers 0800 sign-on and echo, sends host-initiated echoes on request, and refuses financial messages before sign-on (`-require-sign-on`).
+A refund is approved whatever its cents, except `57` (refused) and `98` (no answer), so that part of any sale can be given back. It answers 0800 sign-on and echo, sends host-initiated echoes on request, and refuses financial messages before sign-on (`-require-sign-on`).
 
-**`pixsim`** implements the PSP side of API Pix (OAuth2, `PUT/GET /cob/{txid}`, `GET /pix` with paging, `GET /pix/{e2eid}`, `PUT/GET /pix/{e2eid}/devolucao/{id}`, `PUT/GET /webhook/{chave}`) with mutual TLS, the generic transfer contract of `internal/pixout`, and three control endpoints: `POST /sim/pagar/{txid}` (a payer pays; `?webhook=false` loses the notification), `POST /sim/devolucao/{e2eid}/{id}/liquidar` (a refund settles) and `POST /sim/med/{e2eid}` (the payer's PSP returns the Pix under the MED). They send the webhook to `{webhookUrl}/pix` over mutual TLS.
+**`pixsim`** implements the PSP side of API Pix (OAuth2, `PUT/GET /cob/{txid}`, `GET /pix` with paging, `GET /pix/{e2eid}`, `PUT/GET /pix/{e2eid}/devolucao/{id}`, `PUT/GET /webhook/{chave}`) with mutual TLS, the generic transfer contract of `internal/pixout`, and five control endpoints: `POST /sim/pagar/{txid}` (a payer pays; `?webhook=false` loses the notification), `POST /sim/devolucao/{e2eid}/{id}/liquidar` and `/recusar` (a refund settles, or the payer's bank refuses it), `POST /sim/med/{e2eid}` (the payer's PSP returns the Pix under the MED) and `POST /sim/perder/{method}/{n}` (the next *n* API requests with this HTTP method are carried out, but their answers are lost). The first four send the webhook to `{webhookUrl}/pix` over mutual TLS.
 
 ## Configuration
 

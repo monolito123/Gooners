@@ -15,6 +15,7 @@ import (
 	"github.com/monolito123/Gooners/payments/platform/internal/ids"
 	"github.com/monolito123/Gooners/payments/platform/internal/metrics"
 	"github.com/monolito123/Gooners/payments/platform/internal/travelrule"
+	"github.com/monolito123/Gooners/payments/platform/internal/vault"
 )
 
 // TravelRuleProvider sends travel-rule data to other providers (travelrule.Service).
@@ -104,6 +105,23 @@ func (s *Service) openPII(ctx context.Context, plain []byte, sealed, aad string)
 	}
 	pt, err := s.vault.OpenSecret(ctx, sealed, aad)
 	return []byte(pt), err
+}
+
+// SealAnswer seals an API answer that shows a secret once, for the time it is kept for replays
+// (docs/02 §1.4). OpenAnswer reads a kept answer, sealed or not.
+func (s *Service) SealAnswer(ctx context.Context, answer []byte, aad string) ([]byte, error) {
+	sealed, err := s.sealPII(ctx, answer, aad)
+	if err != nil || sealed == "" {
+		return answer, err
+	}
+	return []byte(sealed), nil
+}
+
+func (s *Service) OpenAnswer(ctx context.Context, kept []byte, aad string) ([]byte, error) {
+	if !vault.IsSealed(string(kept)) {
+		return kept, nil
+	}
+	return s.openPII(ctx, nil, string(kept), aad)
 }
 
 // reveal opens a message's payload.

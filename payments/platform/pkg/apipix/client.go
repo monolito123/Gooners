@@ -344,6 +344,20 @@ func IsNotFound(err error) bool {
 	return errors.As(err, &pe) && pe.Status == http.StatusNotFound
 }
 
+// IsRefused reports an answer that says the PSP did not do what was asked, and will not: a 4xx
+// other than a timeout or a rate limit. After any other error the request may have gone through.
+func IsRefused(err error) bool {
+	var pe *Error
+	if !errors.As(err, &pe) || pe.Status < 400 || pe.Status >= 500 {
+		return false
+	}
+	switch pe.Status {
+	case http.StatusRequestTimeout, http.StatusTooEarly, http.StatusTooManyRequests:
+		return false
+	}
+	return true
+}
+
 // Token returns a valid access token. Partner-bank APIs that share the PSP's OAuth server
 // (for example the transfer API in internal/pixout) can reuse it.
 func (c *Client) Token(ctx context.Context) (string, error) { return c.accessToken(ctx) }

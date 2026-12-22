@@ -28,7 +28,7 @@ object Wording {
 
     private val entries = mapOf(
         "card_capture" to "Venda no cartão", "card_capture_reversal" to "Venda no cartão desfeita", "pix_received" to "Pix recebido",
-        "refund" to "Estorno", "pix_refund_send" to "Estorno por Pix", "pix_refund_confirm" to "Estorno por Pix confirmado",
+        "refund" to "Estorno", "refund_returned" to "Estorno devolvido", "pix_refund_send" to "Estorno por Pix", "pix_refund_confirm" to "Estorno por Pix confirmado",
         "pix_refund_returned" to "Estorno por Pix devolvido", "pix_med_return" to "Devolução Pix (MED)", "chargeback" to "Contestação",
         "chargeback_won" to "Contestação ganha", "payout_send" to "Saque por Pix", "payout_confirm" to "Saque confirmado",
         "payout_returned" to "Saque devolvido", "scheme_settlement" to "Liquidação da bandeira", "crypto_settle" to "Pagamento em cripto",
@@ -43,6 +43,14 @@ object Wording {
 
     /** A ledger entry's type in the merchant's words; an unknown type reads as its code. */
     fun entry(type: String): String = entries[type] ?: type.replace('_', ' ')
+
+    private val adjustments = mapOf(
+        "refund" to "Estorno", "reversal" to "Venda cancelada", "med_return" to "Devolução Pix (MED)", "chargeback" to "Contestação",
+        "chargeback_reversed" to "Contestação ganha",
+    )
+
+    /** What a daily statement calls money of a sale that went back, or came back (docs/03 §6.2). */
+    fun adjustment(type: String): String = adjustments[type] ?: type.replace('_', ' ')
 
     /** Why an approved sale pays less, or later, than usual (docs/07 §1.4); null when it does not. */
     fun saleNote(reserve: Long, limited: Boolean): String? = when {

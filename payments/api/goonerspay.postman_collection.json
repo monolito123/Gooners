@@ -811,7 +811,7 @@
           }
         },
         {
-          "name": "Cancel (reverse) before clearing",
+          "name": "Cancel on the day of the sale (reverse before clearing)",
           "request": {
             "method": "POST",
             "header": [
@@ -846,7 +846,7 @@
                 }
               ]
             },
-            "description": "Cancel (reverse) before clearing",
+            "description": "Cancel on the day of the sale (reverse before clearing)\n\nUndoes a captured card sale on the day it was made, in Brasília, or gives up a payment\nnobody paid. From the next day on the network has cleared the sale and the answer is\n`409` with code `cancel_window_closed`: refund it instead. A captured Pix is refunded,\nnever canceled (docs/02 §4.6).\n",
             "body": {
               "mode": "raw",
               "raw": "{}",
@@ -954,7 +954,7 @@
                 "refunds"
               ]
             },
-            "description": "Refund a captured payment",
+            "description": "Refund a captured payment\n\nTakes the money from the merchant's wallet first and pays the customer second. The answer\nis `succeeded`, or `pending` while the network or the Pix PSP has not answered:\n`refund.succeeded` or `refund.failed` then says how it ended. With too little in the\nwallet it is `422 insufficient_funds` and nobody is asked to pay; a refund the network or\nthe PSP refuses is `422 refund_failed`, and the money is back in the wallet. An open\ndispute, or a chargeback that already returned the money, is `409` (docs/02 §4.6).\n",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"payment_intent_id\": \"pi_01JBK3T2W8C9M4N5P6Q7R8S9TA\",\n  \"amount\": 4990,\n  \"reason\": \"requested_by_customer\",\n  \"metadata\": {\n    \"rma\": \"RMA-2231\"\n  }\n}",

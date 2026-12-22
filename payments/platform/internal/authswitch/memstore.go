@@ -46,19 +46,45 @@ func (s *MemStore) MarkSent(_ context.Context, authID, route, stan, rrn, de7 str
 	if !ok {
 		return ErrNotFound
 	}
-	r.Route, r.NetworkSTAN, r.RRN, r.TransmissionDT, r.Status = route, stan, rrn, de7, StatusSent
+	r.Route, r.NetworkSTAN, r.RRN, r.TransmissionDT, r.Status, r.UpdatedAt = route, stan, rrn, de7, StatusSent, time.Now()
 	return nil
 }
 
 func (s *MemStore) Complete(_ context.Context, authID string, st Status, rc, code, ntid string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.complete(authID, st, rc, code, ntid)
+}
+
+func (s *MemStore) complete(authID string, st Status, rc, code, ntid string) error {
 	r, ok := s.recs[authID]
-	if !ok {
+	if !ok || r.Status != StatusReceived && r.Status != StatusSent {
 		return ErrNotFound
 	}
 	r.Status, r.ResponseCode, r.AuthCode, r.NetworkTxnID, r.UpdatedAt = st, rc, code, ntid, time.Now()
 	return nil
+}
+
+func (s *MemStore) TimeOut(_ context.Context, authID string, rv Reversal) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.complete(authID, StatusTimedOut, "", "", ""); err != nil {
+		return err
+	}
+	s.enqueue(rv)
+	return nil
+}
+
+func (s *MemStore) Unfinished(_ context.Context, olderThan time.Duration, limit int) ([]Record, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []Record
+	for _, r := range s.recs {
+		if (r.Status == StatusReceived || r.Status == StatusSent) && time.Since(r.UpdatedAt) >= olderThan && len(out) < limit {
+			out = append(out, *r)
+		}
+	}
+	return out, nil
 }
 
 func (s *MemStore) Get(_ context.Context, authID string) (*Record, error) {
@@ -87,13 +113,22 @@ func (s *MemStore) AddReversed(_ context.Context, authID string, amount int64, s
 func (s *MemStore) EnqueueReversal(_ context.Context, rv Reversal) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	r, ok := s.recs[rv.AuthID]
+	if !ok {
+		return ErrNotFound
+	}
+	r.Status, r.UpdatedAt = StatusReversalPending, time.Now()
+	s.enqueue(rv)
+	return nil
+}
+
+func (s *MemStore) enqueue(rv Reversal) {
 	s.nextID++
 	rv.ID = s.nextID
 	if rv.CreatedAt.IsZero() {
 		rv.CreatedAt = time.Now()
 	}
 	s.reversals = append(s.reversals, &rv)
-	return nil
 }
 
 func (s *MemStore) DueReversals(_ context.Context, now time.Time, limit int) ([]Reversal, error) {

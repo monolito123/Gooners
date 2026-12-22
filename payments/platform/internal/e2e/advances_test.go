@@ -394,17 +394,27 @@ func TestInterruptedReleases(t *testing.T) {
 	}
 	st.verify("dropped")
 
-	// A cancellation that stopped after the ledger's reversal is completed: the network's
-	// reversal, the sale's status, its receivable and its reserve.
+	// A cancellation that stopped after the ledger's reversal is certain, and what is left of it
+	// is completed: the network's reversal, the sale's receivable and its reserve.
 	exec(`UPDATE merchants SET plan = plan || '{"instant": true}' WHERE id = $1`, merchant)
 	reserved := num(st.balance(account)["reserved"])
 	pi, _ = st.settled(merchant, terminal, 10_000)
+	authorization := func() (status string) {
+		t.Helper()
+		if err := st.pool.QueryRow(ctx, `SELECT status FROM authorizations WHERE payment_intent_id = $1`, pi).Scan(&status); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
 	exec(`CREATE FUNCTION stop() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'stopped'; END $$`)
 	exec(`CREATE TRIGGER stop BEFORE UPDATE ON authorizations FOR EACH ROW EXECUTE FUNCTION stop()`)
-	if _, err := st.svc.Cancel(ctx, tenant, pi); err == nil {
-		t.Fatal("the cancellation was not interrupted")
+	if p, err := st.svc.Cancel(ctx, tenant, pi); err != nil || p.Status != "canceled" {
+		t.Fatalf("a cancellation interrupted at the network: %+v %v", p, err)
 	}
 	exec(`DROP TRIGGER stop ON authorizations`)
+	if status, claimed, _, _ := state(pi); status != "advanced" || !claimed || authorization() != "approved" {
+		t.Fatalf("the interrupted cancellation: receivable %s (claimed %t), authorization %s", status, claimed, authorization())
+	}
 	st.verifyLedger("interrupted cancellation")
 	if _, err := st.svc.Cancel(ctx, tenant, pi); !errors.Is(err, payments.ErrConflict) {
 		t.Fatalf("a second cancellation while the first may be at work: %v", err)
@@ -418,10 +428,8 @@ func TestInterruptedReleases(t *testing.T) {
 	if _, p := st.call("GET", "/v1/payment-intents/"+pi, nil, 200); p["status"] != "canceled" {
 		t.Fatalf("the cancelled sale is %v", p["status"])
 	}
-	var auth string
-	_ = st.pool.QueryRow(ctx, `SELECT status FROM authorizations WHERE payment_intent_id = $1`, pi).Scan(&auth)
-	if status, claimed, _, _ := state(pi); status != "reversed" || claimed || auth != "reversed" {
-		t.Fatalf("the cancelled sale's receivable is %s (claimed %t), its authorization %s", status, claimed, auth)
+	if status, claimed, _, _ := state(pi); status != "reversed" || claimed || authorization() != "reversed" {
+		t.Fatalf("the cancelled sale's receivable is %s (claimed %t), its authorization %s", status, claimed, authorization())
 	}
 	if got := num(st.balance(account)["reserved"]); got != 0 {
 		t.Fatalf("reserved %d (it was %d before the sale)", got, reserved)

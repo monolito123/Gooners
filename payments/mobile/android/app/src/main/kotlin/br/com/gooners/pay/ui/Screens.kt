@@ -691,7 +691,7 @@ private fun MoneyTab(vm: MainViewModel) {
     val busy by vm.busy.collectAsStateWithLifecycle()
     var payout by rememberSaveable { mutableStateOf(false) }
     val today = LocalDate.now(Brasilia)
-    m.statement?.let { StatementDialog(it, vm::closeStatement) }
+    m.statement?.let { StatementDialog(it, today, vm::closeStatement) }
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             Spacer(Modifier.height(8.dp))
@@ -946,12 +946,12 @@ private fun ConvertCard(vm: MainViewModel, a: AssetsState, busy: Boolean) {
 
 /** A day's statement and what the phone checked about it (docs/03 §6.5). */
 @Composable
-private fun StatementDialog(s: Statement, onClose: () -> Unit) {
+private fun StatementDialog(s: Statement, today: LocalDate, onClose: () -> Unit) {
     val c = s.check
     AlertDialog(
         onDismissRequest = onClose,
         confirmButton = { TextButton(onClose, border = controlBorder) { Text("Fechar") } },
-        title = { Text("Extrato de ${s.date}") },
+        title = { Text("Extrato de ${Wording.day(s.date, today)}") },
         text = {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 item {
@@ -960,23 +960,33 @@ private fun StatementDialog(s: Statement, onClose: () -> Unit) {
                     listOf(
                         "Assinado pela goonersPAY" to c.statementSigned,
                         "É desta loja" to c.forThisMerchant,
-                        "Totais batem com as vendas" to c.totalsAddUp,
+                        "Totais batem com as vendas e as devoluções" to c.totalsAddUp,
                         "Resumo (hash) confere" to c.commitmentMatches,
                         "Raiz pública do dia assinada" to c.rootSigned,
                         "Incluído na raiz pública" to c.inPublicRoot,
                     ).forEach { (label, ok) -> Text((if (ok) "✓ " else "✗ ") + label, color = if (ok) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error) }
                     HorizontalDivider()
                     Text("Bruto: ${Money(s.gross).format()}")
-                    Text("Tarifas: ${Money(s.fees).format()}")
-                    if (s.refunds > 0) Text("Estornos: ${Money(s.refunds).format()}")
-                    if (s.chargebacks > 0) Text("Contestações: ${Money(s.chargebacks).format()}")
+                    Text("Tarifas: ${Money(-s.fees).signed()}")
+                    if (s.refunds != 0L) Text("Devolvido a clientes: ${Money(-s.refunds).signed()}")
+                    if (s.chargebacks != 0L) Text("Contestações: ${Money(-s.chargebacks).signed()}")
                     Text("Líquido: ${Money(s.net).format()}", fontWeight = FontWeight.SemiBold)
                     HorizontalDivider()
                 }
                 items(s.lines) { l ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(Money(l.amount).format())
-                        Hint("tarifa ${Money(l.fee).format()}")
+                        Hint(if (l.canceled) "cancelada" else "tarifa ${Money(l.fee).format()}")
+                    }
+                }
+                if (s.adjustments.isNotEmpty()) item {
+                    HorizontalDivider()
+                    Text("Devoluções e contestações", fontWeight = FontWeight.SemiBold)
+                }
+                items(s.adjustments) { x ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("${Wording.adjustment(x.type)}, ${Wording.day(x.date, today)}")
+                        Text(Money(x.effect).signed())
                     }
                 }
             }

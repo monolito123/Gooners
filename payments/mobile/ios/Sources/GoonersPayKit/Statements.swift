@@ -43,6 +43,21 @@ public struct StatementLine: Sendable, Equatable {
     public var amount: Int64
     public var fee: Int64
     public var settles: String
+
+    /// Canceled on its day: no fee, and the money is in the day's refunds.
+    public var canceled: Bool { settles == "canceled" }
+}
+
+/// Money of a sale, maybe an earlier day's, that went back to its customer or came back from them.
+public struct StatementAdjustment: Sendable, Equatable {
+    public var type: String
+    public var amount: Int64
+    public var date: String
+    public var receiptEventId: String?
+
+    /// What it does to the net.
+    public var effect: Int64 { type == "chargeback_reversed" ? amount : -amount }
+    public var chargeback: Bool { type == "chargeback" || type == "chargeback_reversed" }
 }
 
 /// What the phone checked about a day's statement, each check on its own (docs/03 §6.5).
@@ -51,7 +66,7 @@ public struct StatementCheck: Sendable, Equatable {
     public var statementSigned: Bool
     /// It is this merchant's statement.
     public var forThisMerchant: Bool
-    /// Gross, fees and net add up from the lines.
+    /// Every total adds up from the sales and the adjustments listed.
     public var totalsAddUp: Bool
     /// statement_commitment is the hash of the canonical statement.
     public var commitmentMatches: Bool
@@ -79,6 +94,7 @@ public struct Statement: Sendable, Equatable {
     public var chargebacks: Int64
     public var net: Int64
     public var lines: [StatementLine]
+    public var adjustments: [StatementAdjustment]
     public var receiptsRoot: String
     public var check: StatementCheck
 
@@ -108,6 +124,14 @@ public struct Statement: Sendable, Equatable {
             guard let id = str(o, "receipt_event_id"), let amount = int(o, "amount"), let fee = int(o, "fee") else { throw Malformed.statement }
             lines.append(StatementLine(receiptEventId: id, amount: amount, fee: fee, settles: str(o, "settles") ?? ""))
         }
+        var adjustments: [StatementAdjustment] = []
+        if case let .array(raw)? = c["adjustments"] {
+            for v in raw {
+                guard case let .object(o) = v, let type = str(o, "type"), let amount = int(o, "amount"), let day = str(o, "date") else { throw Malformed.statement }
+                adjustments.append(StatementAdjustment(type: type, amount: amount, date: day, receiptEventId: str(o, "receipt_event_id")))
+            }
+        }
+        let wentBack = { (chargeback: Bool) in adjustments.reduce(Int64(0)) { $1.chargeback == chargeback ? $0 - $1.effect : $0 } }
         guard let gross = int(totals, "gross"), let fees = int(totals, "fees"), let refunds = int(totals, "refunds"),
               let chargebacks = int(totals, "chargebacks"), let net = int(totals, "net") else { throw Malformed.statement }
         var body = c
@@ -126,13 +150,14 @@ public struct Statement: Sendable, Equatable {
         let check = StatementCheck(
             statementSigned: statement.kind == statementKind && signedBy(statement),
             forThisMerchant: merchant == merchantId,
-            totalsAddUp: gross == lines.reduce(0) { $0 + $1.amount } && fees == lines.reduce(0) { $0 + $1.fee } && net == gross - fees - refunds - chargebacks,
+            totalsAddUp: gross == lines.reduce(0) { $0 + $1.amount } && fees == lines.reduce(0) { $0 + $1.fee } &&
+                refunds == wentBack(false) && chargebacks == wentBack(true) && net == gross - fees - refunds - chargebacks,
             commitmentMatches: sha256(Data(JSONValue.object(body).canonical.utf8)).hex == commitment,
             rootSigned: root.kind == rootKind && signedBy(root) && root.id == str(t, "root_event_id") && str(rootContent, "date") == date,
             inPublicRoot: inRoot,
             statementSigner: statement.pubkey,
             rootSigner: root.pubkey)
         return Statement(date: date, merchantId: merchant, currency: currency, gross: gross, fees: fees, refunds: refunds, chargebacks: chargebacks,
-                         net: net, lines: lines, receiptsRoot: receiptsRoot, check: check)
+                         net: net, lines: lines, adjustments: adjustments, receiptsRoot: receiptsRoot, check: check)
     }
 }

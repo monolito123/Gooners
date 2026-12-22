@@ -4,7 +4,10 @@ import br.com.gooners.pay.core.api.InclusionProof
 import br.com.gooners.pay.core.nostr.Event
 import br.com.gooners.pay.core.statements.Merkle
 import br.com.gooners.pay.core.statements.Statement
+import br.com.gooners.pay.core.statements.StatementAdjustment
+import br.com.gooners.pay.core.wording.Wording
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -30,6 +33,10 @@ class StatementsTest {
         assertTrue(s.check.toString(), s.check.ok)
         assertEquals("2026-10-29", s.date)
         assertEquals(s.gross - s.fees - s.refunds - s.chargebacks, s.net)
+        assertEquals(10000L, s.refunds)
+        assertEquals(listOf(StatementAdjustment("refund", 10000, "2026-10-29", s.lines[3].receiptEventId)), s.adjustments)
+        assertEquals("Estorno", Wording.adjustment(s.adjustments[0].type))
+        assertEquals("−R$\u00A0100,00", Money(s.adjustments[0].effect).signed())
         val proof = json.decodeFromString(InclusionProof.serializer(), file("proof-receipt-0.json"))
         val p = proof.statementInclusion
         assertTrue(s.includes(proof.receiptEventId, p.leafIndex, p.treeSize, p.auditPath))
@@ -42,6 +49,16 @@ class StatementsTest {
         val edited = Statement.verify(statement.copy(content = content), root, merchant).check
         assertFalse(edited.statementSigned)
         assertFalse(edited.totalsAddUp)
+        // A refund in the totals that no adjustment explains, and a chargeback won back.
+        fun with(refunds: Long, chargebacks: Long, net: Long, listed: String): Boolean {
+            val c = Json.parseToJsonElement(statement.content).jsonObject.toMutableMap()
+            c["adjustments"] = Json.parseToJsonElement(listed)
+            c["totals"] = Json.parseToJsonElement("""{"gross":50880,"fees":2023,"refunds":$refunds,"chargebacks":$chargebacks,"net":$net}""")
+            return Statement.verify(statement.copy(content = JsonObject(c).toString()), root, merchant).check.totalsAddUp
+        }
+        assertFalse(with(10000, 0, 38857, "[]"))
+        assertFalse(with(0, 0, 48857, """[{"type":"med_return","amount":2390,"date":"2026-10-29"}]"""))
+        assertTrue(with(0, -31000, 79857, """[{"type":"chargeback_reversed","amount":31000,"date":"2026-10-29"}]"""))
         // Another day's root, or a root nobody signed.
         assertFalse(Statement.verify(statement, event("7715-transparency-root-2026-10-28.json"), merchant).check.rootSigned)
         val forged = root.copy(content = root.content.replace("\"tree_size\":8", "\"tree_size\":9"))

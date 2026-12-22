@@ -198,12 +198,3 @@ func publicSplits(stored []storedSplit) []Split {
 	}
 	return out
 }
-
-// splitKeys are the registrar effect keys of a sale's other recipients.
-func splitKeys(piID string, others []share) []string {
-	out := make([]string, len(others))
-	for i, o := range others {
-		out[i] = "capture:" + piID + ":" + o.merchant
-	}
-	return out
-}

@@ -29,6 +29,20 @@ func (s *Service) RunPeriodic(ctx context.Context, holder string) {
 		return err == nil && ok
 	}
 	now := s.cfg.Now()
+	// What a stopped process left halfway: customers first.
+	if n, err := s.FinishInterruptedPayments(ctx); err != nil {
+		s.log.Error("finish interrupted payments", "err", err)
+	} else if n > 0 {
+		s.log.Info("interrupted payments ended", "count", n)
+	}
+	if n, err := s.ResumeRefunds(ctx); err != nil {
+		s.log.Error("resume refunds", "err", err)
+	} else if n > 0 {
+		s.log.Info("refunds that had no answer ended", "count", n)
+	}
+	if !renew() {
+		return
+	}
 	if n, err := s.FinishClaims(ctx); err != nil {
 		s.log.Error("finish interrupted releases", "err", err)
 	} else if n > 0 {
@@ -59,6 +73,12 @@ func (s *Service) RunPeriodic(ctx context.Context, holder string) {
 		s.log.Error("register receivable units", "err", err)
 	} else if n > 0 {
 		s.log.Info("receivable units registered", "count", n)
+	}
+	// A day closes with the sales whose receipts are signed.
+	if n, err := s.IssueMissingReceipts(ctx); err != nil {
+		s.log.Error("issue missing receipts", "err", err)
+	} else if n > 0 {
+		s.log.Info("missing receipts signed", "count", n)
 	}
 	if n, err := s.CloseDueDays(ctx, now); err != nil {
 		s.log.Error("close days", "err", err)
@@ -251,6 +271,8 @@ var (
 	mPixReceived    = metrics.Default.Counter("goonerspay_pix_received_total", "Pix payments credited to merchants.")
 	mDisputes       = metrics.Default.Counter("goonerspay_disputes_opened_total", "Chargebacks received.", "scheme")
 	mMED            = metrics.Default.Counter("goonerspay_pix_med_returns_total", "Pix returned under the MED.", "natureza")
+	mGivenUp        = metrics.Default.Counter("goonerspay_payments_given_up_total", "Approved cards that did not become a sale and were reversed, by reason.", "reason")
+	mUnwrapped      = metrics.Default.Counter("goonerspay_statements_not_wrapped_total", "Statements too large to be sent over Nostr; the merchant reads them from the API.")
 	mAdvanceLimited = metrics.Default.Counter("goonerspay_advances_limited_total", "Instant releases and payout advances a merchant's exposure limit stopped.", "flow")
 )
 
@@ -290,6 +312,13 @@ func (s *Service) RegisterMetrics(r *metrics.Registry) {
 	count("goonerspay_risk_reviews_open", "Fraud shield reviews waiting for an analyst.", `SELECT count(*) FROM risk_assessments WHERE review_status = 'open'`)
 	count("goonerspay_terminals_frozen", "Terminals the fraud shield froze, pending review.", `SELECT count(*) FROM terminals WHERE status = 'frozen'`)
 	count("goonerspay_payouts_processing", "Payouts whose outcome is not known yet.", `SELECT count(*) FROM payouts WHERE status = 'processing'`)
+	grouped("goonerspay_refunds_unanswered", "Refunds the network or the PSP has not answered for over 30 minutes, by method. The merchant's money is set aside meanwhile.", "method",
+		`SELECT method, count(*) FROM refunds WHERE status = 'pending' AND created_at < now() - interval '30 minutes' GROUP BY method`)
+	grouped("goonerspay_payments_interrupted", "Payments left halfway for over 5 minutes, by channel. The periodic jobs end them, so this stays at zero.", "channel",
+		`SELECT channel, count(*) FROM payment_intents p WHERE status = 'processing' AND updated_at < now() - interval '5 minutes'
+			AND NOT EXISTS (SELECT 1 FROM crypto_charges c WHERE c.payment_intent_id = p.id) GROUP BY channel`)
+	count("goonerspay_receipts_missing", "Sales captured over 5 minutes ago whose receipt is not signed yet.",
+		`SELECT count(*) FROM payment_intents WHERE receipt_input IS NOT NULL AND captured_at < now() - interval '5 minutes'`)
 	grouped("goonerspay_disputes_open", "Open disputes by status.", "status",
 		`SELECT status, count(*) FROM disputes WHERE status IN ('evidence_required', 'represented', 'pre_arbitration') GROUP BY status`)
 	grouped("goonerspay_recon_exceptions_open", "Unresolved reconciliation exceptions by kind.", "kind",

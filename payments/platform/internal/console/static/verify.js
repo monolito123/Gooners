@@ -142,6 +142,9 @@ export async function verifyInclusion(leafData, index, treeSize, path, rootHex) 
 /** The leaf committing a merchant's statement into the day's public log (docs/03 §6.2). */
 export const statementLeafData = (saltHex, commitmentHex) => concat(enc.encode('goonerspay/v1/statement-leaf'), unhex(saltHex), unhex(commitmentHex));
 
+/** What an adjustment does to the day's net: a chargeback won back adds, everything else takes. */
+export const adjustmentEffect = (a) => (a.type === 'chargeback_reversed' ? a.amount : -a.amount);
+
 /**
  * Checks a statement against its day's public root. platformKeys, when given, are the keys
  * the platform publishes; both events must be signed by one of them.
@@ -158,10 +161,13 @@ export async function verifyStatement(statement, root, merchantId, platformKeys 
   })();
   const signedBy = async (ev) => (await verifyEvent(ev)) && (platformKeys.length === 0 || platformKeys.includes(ev.pubkey));
   const sum = (k) => c.lines.reduce((a, l) => a + l[k], 0);
+  // Every refund and chargeback in the totals must be listed: one that is not is a total nobody can check.
+  const adjusted = (chargebacks) => (c.adjustments ?? []).filter((a) => a.type.startsWith('chargeback') === chargebacks).reduce((n, a) => n - adjustmentEffect(a), 0);
   const check = {
     statementSigned: statement.kind === 7713 && (await signedBy(statement)),
     forThisMerchant: c.merchant_id === merchantId,
-    totalsAddUp: c.totals.gross === sum('amount') && c.totals.fees === sum('fee') && c.totals.net === c.totals.gross - c.totals.fees - c.totals.refunds - c.totals.chargebacks,
+    totalsAddUp: c.totals.gross === sum('amount') && c.totals.fees === sum('fee') && c.totals.refunds === adjusted(false) && c.totals.chargebacks === adjusted(true) &&
+      c.totals.net === c.totals.gross - c.totals.fees - c.totals.refunds - c.totals.chargebacks,
     commitmentMatches: hex(await sha256(enc.encode(canonicalJson(body)))) === commitment,
     rootSigned: root.kind === 7715 && (await signedBy(root)) && root.id === t.root_event_id && rc.date === c.date,
     inPublicRoot: await verifyInclusion(statementLeafData(t.leaf_salt, commitment), t.leaf_index, t.tree_size, t.audit_path.map(unhex), rc.root),

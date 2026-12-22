@@ -245,30 +245,18 @@ func (s *Service) claimCancel(ctx context.Context, tenantID, paymentIntentID str
 	return ps, err
 }
 
-// resumeCancel takes over a cancellation whose journal was posted, once its claims lapsed.
-func (s *Service) resumeCancel(ctx context.Context, tenantID, paymentIntentID string) error {
+// resumeCancel takes over a cancellation the ledger has, once its claims lapsed. It reports false
+// when it is no longer open.
+func (s *Service) resumeCancel(ctx context.Context, tenantID, paymentIntentID string) (bool, error) {
 	now := s.cfg.Now()
 	tag, err := s.pool.Exec(ctx, `UPDATE receivables SET claimed_until = $3 WHERE tenant_id = $1 AND payment_intent_id = $2 AND claim = 'cancel' AND claimed_until < $4`,
 		tenantID, paymentIntentID, now.Add(claimTTL), now)
-	if err != nil || tag.RowsAffected() > 0 {
-		return err
-	}
-	var underWay bool
-	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM receivables WHERE tenant_id = $1 AND payment_intent_id = $2 AND claim = 'cancel')`, tenantID, paymentIntentID).Scan(&underWay); err != nil {
-		return err
-	}
-	if underWay {
-		return fmt.Errorf("%w: the sale is being cancelled", ErrConflict)
-	}
-	return nil
+	return err == nil && tag.RowsAffected() > 0, err
 }
 
-// finishCancel closes a cancellation, once the ledger and the network have it.
-func (s *Service) finishCancel(ctx context.Context, tenantID, paymentIntentID string) error {
+// closeCancel closes a cancellation, once the ledger and the network have it.
+func (s *Service) closeCancel(ctx context.Context, tenantID, paymentIntentID string) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `UPDATE payment_intents SET status = $3, updated_at = now() WHERE tenant_id = $1 AND id = $2`, tenantID, paymentIntentID, StatusCanceled); err != nil {
-			return err
-		}
 		if _, err := tx.Exec(ctx, `UPDATE receivables SET status = 'reversed', claim = NULL, claimed_until = NULL WHERE tenant_id = $1 AND payment_intent_id = $2`, tenantID, paymentIntentID); err != nil {
 			return err
 		}
@@ -322,7 +310,10 @@ func (s *Service) FinishClaims(ctx context.Context) (int, error) {
 			continue
 		case x.claim == "cancel" && x.journal != "":
 			canceled[x.pi] = true
-			_, err = s.Cancel(ctx, x.tenant, x.pi)
+			var mine bool
+			if mine, err = s.resumeCancel(ctx, x.tenant, x.pi); mine {
+				err = s.finishCancel(ctx, x.tenant, x.pi)
+			}
 		case x.claim == "cancel":
 			canceled[x.pi] = true
 			err = s.dropCancel(ctx, x.tenant, x.pi)

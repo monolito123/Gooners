@@ -312,7 +312,7 @@ func TestOperations(t *testing.T) {
 	metrics.Default.Write(ctx, &mb)
 	for _, want := range []string{`goonerspay_recon_exceptions_open{kind="duplicate_settlement"} 1`, `goonerspay_recon_suspense_centavos{tenant="` + tenant + `"} 12764`,
 		`goonerspay_merchants{status="active"}`, `goonerspay_safeguarding_headroom_centavos{tenant="` + tenant + `"}`, `goonerspay_card_authorizations_total{outcome="approved"}`,
-		`goonerspay_http_requests_total{code="201",route="POST /v1/payment-intents"}`, `goonerspay_pix_med_returns_total{natureza="MED_FRAUDE"} 1`} {
+		`goonerspay_http_requests_total{code="201",route="POST /v1/payment-intents"}`, `goonerspay_pix_med_returns_total{natureza="MED_FRAUDE"}`} { // counters are shared by every test: only their presence is checked
 		if !strings.Contains(mb.String(), want) {
 			t.Errorf("metrics lack %s", want)
 		}

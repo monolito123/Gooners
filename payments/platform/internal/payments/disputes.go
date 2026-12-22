@@ -214,16 +214,26 @@ func (s *Service) ApplyDisputeNotice(ctx context.Context, tenantID string, n Dis
 	if !slices.Contains(from, d.Status) {
 		return nil, fmt.Errorf("%w: a %s dispute cannot become %s", ErrConflict, d.Status, to)
 	}
-	if n.Event == NoticeWon {
-		// The issuer withdrew the chargeback: the scheme owes the amount back (cleared by the
-		// chargeback_reversal line of a later settlement report) and the merchant is credited.
-		// Any shortfall still booked as owed is recovered from this credit by RecoverShortfalls.
-		ps := []ledger.Posting{{Account: ledger.SchemeReceivable(d.Scheme), Direction: ledger.Debit, Amount: d.Amount}, {Account: ledger.MerchantWallet(d.MerchantID), Direction: ledger.Credit, Amount: d.Amount}}
-		if err := s.post(ctx, tenantID, "chargeback-won:"+d.ID, "chargeback_won", d.ID, append(ps, ledger.SafeguardTopup(d.Amount)...)); err != nil {
+	move := func(ctx context.Context, tx pgx.Tx) error {
+		return moveDispute(ctx, tx, d, to, n.Event, n.Source, from...)
+	}
+	if n.Event != NoticeWon {
+		if err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error { return move(ctx, tx) }); err != nil {
 			return nil, err
 		}
+		return s.GetDispute(ctx, tenantID, d.ID)
 	}
-	if err := s.moveDispute(ctx, d, to, n.Event, n.Source, from...); err != nil {
+	// The issuer withdrew the chargeback: the scheme owes the amount back (cleared by the
+	// chargeback_reversal line of a later settlement report) and the merchant is credited.
+	// Any shortfall still booked as owed is recovered from this credit by RecoverShortfalls.
+	ps := []ledger.Posting{{Account: ledger.SchemeReceivable(d.Scheme), Direction: ledger.Debit, Amount: d.Amount}, {Account: ledger.MerchantWallet(d.MerchantID), Direction: ledger.Credit, Amount: d.Amount}}
+	if err := s.postThen(ctx, tenantID, "chargeback-won:"+d.ID, "chargeback_won", d.ID, append(ps, ledger.SafeguardTopup(d.Amount)...), func(ctx context.Context, tx pgx.Tx) error {
+		if err := move(ctx, tx); err != nil {
+			return err
+		}
+		return adjust(ctx, tx, adjustment{tenant: tenantID, merchant: d.MerchantID, paymentIntent: d.PaymentIntentID, kind: adjChargebackReversed,
+			subject: "chargeback_reversed:" + d.ID, amount: d.Amount, reason: d.ReasonCode, at: s.cfg.Now()})
+	}); err != nil {
 		return nil, err
 	}
 	return s.GetDispute(ctx, tenantID, d.ID)
@@ -235,25 +245,23 @@ func (s *Service) disputeEventDone(ctx context.Context, id, event string) (bool,
 	return done, err
 }
 
-// moveDispute changes the status, records the event and sends the webhook in one transaction.
-func (s *Service) moveDispute(ctx context.Context, d *Dispute, to, event, source string, from ...string) error {
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `UPDATE disputes SET status = $2, updated_at = now() WHERE id = $1 AND status = ANY($3)`, d.ID, to, from)
-		if err != nil {
-			return err
-		}
-		if tag.RowsAffected() == 0 {
-			return fmt.Errorf("%w: dispute %s is %s", ErrConflict, d.ID, d.Status)
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO dispute_events (dispute_id, event, source) VALUES ($1, $2, $3)`, d.ID, event, source); err != nil {
-			return err
-		}
-		typ := map[string]string{DisputeWon: "dispute.won", DisputeLost: "dispute.lost", DisputeAccepted: "dispute.lost"}[to]
-		if typ == "" {
-			return nil
-		}
-		return webhooks.Enqueue(ctx, tx, d.tenantID, typ, map[string]any{"id": d.ID, "object": "dispute", "status": to})
-	})
+// moveDispute changes the status, records the event and sends the webhook, in tx.
+func moveDispute(ctx context.Context, tx pgx.Tx, d *Dispute, to, event, source string, from ...string) error {
+	tag, err := tx.Exec(ctx, `UPDATE disputes SET status = $2, updated_at = now() WHERE id = $1 AND status = ANY($3)`, d.ID, to, from)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%w: dispute %s is %s", ErrConflict, d.ID, d.Status)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO dispute_events (dispute_id, event, source) VALUES ($1, $2, $3)`, d.ID, event, source); err != nil {
+		return err
+	}
+	typ := map[string]string{DisputeWon: "dispute.won", DisputeLost: "dispute.lost", DisputeAccepted: "dispute.lost"}[to]
+	if typ == "" {
+		return nil
+	}
+	return webhooks.Enqueue(ctx, tx, d.tenantID, typ, map[string]any{"id": d.ID, "object": "dispute", "status": to})
 }
 
 func (s *Service) openDispute(ctx context.Context, tenantID string, n DisputeNotice) (*Dispute, error) {
@@ -317,7 +325,21 @@ func (s *Service) openDispute(ctx context.Context, tenantID string, n DisputeNot
 				return nil, err
 			}
 		}
-		err := s.post(ctx, tenantID, "chargeback:"+d.ID, "chargeback", d.ID, chargebackPostings(d))
+		err := s.postThen(ctx, tenantID, "chargeback:"+d.ID, "chargeback", d.ID, chargebackPostings(d), func(ctx context.Context, tx pgx.Tx) error {
+			tag, err := tx.Exec(ctx, `INSERT INTO dispute_events (dispute_id, event, source) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, d.ID, NoticeOpened, n.Source)
+			if err != nil || tag.RowsAffected() == 0 {
+				return err
+			}
+			if err := adjust(ctx, tx, adjustment{tenant: tenantID, merchant: d.MerchantID, paymentIntent: d.PaymentIntentID, kind: adjChargeback,
+				subject: "chargeback:" + d.ID, amount: d.Amount, reason: d.ReasonCode, at: s.cfg.Now()}); err != nil {
+				return err
+			}
+			if err := releaseHold(ctx, tx, tenantID, d.PaymentIntentID); err != nil {
+				return err
+			}
+			// Thin payload (docs/02 §10.2): the partner fetches the dispute with GET /v1/disputes/{id}.
+			return webhooks.Enqueue(ctx, tx, tenantID, "dispute.opened", map[string]any{"id": d.ID, "object": "dispute", "status": DisputeEvidenceRequired})
+		})
 		if err == nil {
 			break
 		}
@@ -326,17 +348,6 @@ func (s *Service) openDispute(ctx context.Context, tenantID string, n DisputeNot
 		}
 		d.heldWallet, d.heldRecover = 0, 0 // the balance moved: split again
 	}
-	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `INSERT INTO dispute_events (dispute_id, event, source) VALUES ($1, $2, $3)`, d.ID, NoticeOpened, n.Source); err != nil {
-			return err
-		}
-		// Thin payload (docs/02 §10.2): the partner fetches the dispute with GET /v1/disputes/{id}.
-		return webhooks.Enqueue(ctx, tx, tenantID, "dispute.opened", map[string]any{"id": d.ID, "object": "dispute", "status": DisputeEvidenceRequired})
-	})
-	if err != nil {
-		return nil, err
-	}
-	s.releaseHold(ctx, tenantID, d.PaymentIntentID)
 	mDisputes.Inc(d.Scheme)
 	return s.GetDispute(ctx, tenantID, d.ID)
 }
@@ -384,10 +395,14 @@ func (s *Service) SubmitEvidence(ctx context.Context, tenantID, id string, in Ev
 		return nil, err
 	}
 	if in.Submit {
-		if err := s.moveDispute(ctx, d, DisputeRepresented, "represented", "api", DisputeEvidenceRequired); err != nil {
-			return nil, err
-		}
-		if _, err := s.pool.Exec(ctx, `UPDATE disputes SET submitted_at = now() WHERE id = $1`, d.ID); err != nil {
+		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+			if err := moveDispute(ctx, tx, d, DisputeRepresented, "represented", "api", DisputeEvidenceRequired); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `UPDATE disputes SET submitted_at = now() WHERE id = $1`, d.ID)
+			return err
+		})
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -400,7 +415,9 @@ func (s *Service) AcceptDispute(ctx context.Context, tenantID, id string) (*Disp
 	if err != nil {
 		return nil, err
 	}
-	if err := s.moveDispute(ctx, d, DisputeAccepted, "accepted", "api", DisputeEvidenceRequired); err != nil {
+	if err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		return moveDispute(ctx, tx, d, DisputeAccepted, "accepted", "api", DisputeEvidenceRequired)
+	}); err != nil {
 		return nil, err
 	}
 	return s.GetDispute(ctx, tenantID, d.ID)
@@ -449,7 +466,10 @@ func (s *Service) SweepDisputes(ctx context.Context, now time.Time) (expired int
 		return 0, err
 	}
 	for _, d := range due {
-		if err := s.moveDispute(ctx, d, DisputeAccepted, "expired", "deadline", DisputeEvidenceRequired); err != nil && !errors.Is(err, ErrConflict) {
+		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+			return moveDispute(ctx, tx, d, DisputeAccepted, "expired", "deadline", DisputeEvidenceRequired)
+		})
+		if err != nil && !errors.Is(err, ErrConflict) {
 			return expired, err
 		}
 		expired++

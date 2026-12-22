@@ -206,20 +206,21 @@ write('1059-receipt-giftwrap.json', {
   ...receiptWrapped,
 });
 
-// ---------- 7712 adjustment (next day: partial refund of the installment sale) ----------
+// ---------- 7712 adjustment (the same afternoon: partial refund of the installment sale) ----------
+const refund = { type: 'refund', amount: 10000, at: T0 + 7200, receipt: receipts[3].id };
 const adjustment = signEvent(
   {
     kind: 7712,
-    created_at: T0 + 86400,
-    tags: [['merchant', K.root.pk], ['e', receipts[3].id, RELAY, 'receipt']],
+    created_at: refund.at,
+    tags: [['merchant', K.root.pk], ['e', refund.receipt, RELAY, 'receipt']],
     content: canonicalJson({
       v: 1,
-      type: 'refund',
+      type: refund.type,
       refund_id: 're_01JBMQ0A9S8D7F6G5H4J3K2M1N',
       payment_intent_id: sales[3].pi,
-      amount: { value: 10000, currency: 'BRL', exponent: 2 },
+      amount: { value: refund.amount, currency: 'BRL', exponent: 2 },
       reason: 'requested_by_customer',
-      processed_at: iso(T0 + 86400),
+      processed_at: iso(refund.at),
     }),
   },
   K.receipts,
@@ -237,11 +238,12 @@ const body = {
   merchant_id: MERCHANT_ID,
   date: '2026-10-29',
   currency: 'BRL',
-  totals: { gross, fees, refunds: 0, chargebacks: 0, net: gross - fees },
+  totals: { gross, fees, refunds: refund.amount, chargebacks: 0, net: gross - fees - refund.amount },
   count: receipts.length,
   receipts_root: receiptsRoot,
   receipts_tree: 'rfc6962-sha256, leaves = receipt event ids (32 bytes) in capture order',
   lines: sales.map((s, i) => ({ receipt_event_id: receipts[i].id, amount: s.amount, fee: fee(s.amount, s.bps), settles: s.installments.type === 'merchant' ? 'per_installment' : 'instant' })),
+  adjustments: [{ type: refund.type, amount: refund.amount, date: '2026-10-29', receipt_event_id: refund.receipt }],
 };
 const statementCommitment = bytesToHex(sha256(utf8ToBytes(canonicalJson(body))));
 

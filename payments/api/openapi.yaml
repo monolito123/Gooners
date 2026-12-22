@@ -418,7 +418,12 @@ paths:
     post:
       tags: [payments]
       operationId: cancelPaymentIntent
-      summary: Cancel (reverse) before clearing
+      summary: Cancel on the day of the sale (reverse before clearing)
+      description: |
+        Undoes a captured card sale on the day it was made, in Brasília, or gives up a payment
+        nobody paid. From the next day on the network has cleared the sale and the answer is
+        `409` with code `cancel_window_closed`: refund it instead. A captured Pix is refunded,
+        never canceled (docs/02 §4.6).
       parameters:
         - $ref: "#/components/parameters/ApiVersion"
         - $ref: "#/components/parameters/IdempotencyKey"
@@ -573,6 +578,13 @@ paths:
       tags: [payments]
       operationId: createRefund
       summary: Refund a captured payment
+      description: |
+        Takes the money from the merchant's wallet first and pays the customer second. The answer
+        is `succeeded`, or `pending` while the network or the Pix PSP has not answered:
+        `refund.succeeded` or `refund.failed` then says how it ended. With too little in the
+        wallet it is `422 insufficient_funds` and nobody is asked to pay; a refund the network or
+        the PSP refuses is `422 refund_failed`, and the money is back in the wallet. An open
+        dispute, or a chargeback that already returned the money, is `409` (docs/02 §4.6).
       parameters:
         - $ref: "#/components/parameters/ApiVersion"
         - $ref: "#/components/parameters/IdempotencyKey"
@@ -588,9 +600,9 @@ paths:
                   $ref: "#/components/schemas/Id"
                 amount:
                   $ref: "#/components/schemas/MinorUnits"
+                  description: Everything that is left to refund, when absent.
                 reason:
-                  type: string
-                  enum: [requested_by_customer, duplicate, fraudulent, product_not_received]
+                  $ref: "#/components/schemas/RefundReason"
                 metadata:
                   $ref: "#/components/schemas/Metadata"
       responses:
@@ -600,6 +612,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Refund"
+        "409":
+          $ref: "#/components/responses/Problem"
         "422":
           $ref: "#/components/responses/Problem"
         default:
@@ -2901,6 +2915,7 @@ components:
         - incorrect_cvc
         - stop_recurring
         - risk_declined
+        - connection_lost
 
     ListEnvelope:
       type: object
@@ -3584,9 +3599,13 @@ components:
           items:
             type: string
 
+    RefundReason:
+      type: string
+      enum: [requested_by_customer, duplicate, fraudulent, product_not_received]
+
     Refund:
       type: object
-      required: [id, object, payment_intent_id, amount, currency, status]
+      required: [id, object, payment_intent_id, amount, currency, status, method, created_at]
       properties:
         id:
           $ref: "#/components/schemas/Id"
@@ -3600,17 +3619,22 @@ components:
           $ref: "#/components/schemas/Currency"
         status:
           type: string
-          enum: [pending, requires_funding, succeeded, failed]
+          enum: [pending, succeeded, failed]
+          description: |
+            pending: the money left the merchant's wallet and the network or the PSP has not
+            answered yet. failed: it refused, and the money is back in the wallet.
         method:
           type: string
           enum: [card_credit, pix_return]
-        funding:
-          type: object
-          properties:
-            account_id:
-              $ref: "#/components/schemas/Id"
-            held:
-              $ref: "#/components/schemas/MinorUnits"
+        reason:
+          $ref: "#/components/schemas/RefundReason"
+        failure_reason:
+          type: string
+          description: |
+            Why it failed: a card network's decline code, `psp_refused` (the Pix PSP would not
+            send it) or `returned_by_payer_bank`.
+        metadata:
+          $ref: "#/components/schemas/Metadata"
         created_at:
           $ref: "#/components/schemas/Timestamp"
 

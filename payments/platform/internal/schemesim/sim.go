@@ -10,6 +10,8 @@
 //	..96 → 96 system malfunction    ..98 → no response (timeout)    ..99 → late response (LateDelay)
 //	anything else → 00 approved with a 6-character authorization code
 //
+// Refunds are approved whatever the cents, except ..57 (not permitted) and ..98 (no response).
+//
 // With PINKey set, the issuer checks online PINs (DE 52, ISO 9564-1 format 0 under that key):
 // a PIN other than TestPIN, or a block for another card, is declined 55; the right one approves
 // an authorization the script would have answered 65 (PIN required), since the PIN it asked
@@ -212,9 +214,15 @@ func (s *Sim) handle(m *iso8583.Message, write func(*iso8583.Message)) {
 		if a := m.Get(4); len(a) >= 2 {
 			cents = a[len(a)-2:]
 		}
-		refund := strings.HasPrefix(m.Get(3), "20")
 		rc := "00"
-		if !refund {
+		if strings.HasPrefix(m.Get(3), "20") { // a refund
+			switch cents {
+			case "57":
+				rc = cents
+			case "98":
+				return
+			}
+		} else {
 			switch cents {
 			case "05", "51", "54", "55", "57", "59", "61", "65", "91", "96":
 				rc = cents

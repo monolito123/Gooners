@@ -29,6 +29,10 @@ final class StatementsTests: XCTestCase {
         XCTAssertTrue(s.check.ok, "\(s.check)")
         XCTAssertEqual(s.date, "2026-10-29")
         XCTAssertEqual(s.net, s.gross - s.fees - s.refunds - s.chargebacks)
+        XCTAssertEqual(s.refunds, 10000)
+        XCTAssertEqual(s.adjustments, [StatementAdjustment(type: "refund", amount: 10000, date: "2026-10-29", receiptEventId: s.lines[3].receiptEventId)])
+        XCTAssertEqual(Wording.adjustment(s.adjustments[0].type), "Estorno")
+        XCTAssertEqual(Money(s.adjustments[0].effect).signed(), "−R$\u{00A0}100,00")
         let proof = try GoonersPayAPI.decoder.decode(InclusionProof.self, from: Data(contentsOf: Self.examples.appendingPathComponent("proof-receipt-0.json")))
         let p = proof.statementInclusion
         XCTAssertTrue(s.includes(proof.receiptEventId, leafIndex: p.leafIndex, treeSize: p.treeSize, auditPath: p.auditPath))
@@ -44,6 +48,18 @@ final class StatementsTests: XCTestCase {
         let e = try Statement.verify(statement: edited, root: root, merchantId: m).check
         XCTAssertFalse(e.statementSigned)
         XCTAssertFalse(e.totalsAddUp)
+        // A refund in the totals that no adjustment explains, and a chargeback won back.
+        func with(refunds: Int64, chargebacks: Int64, net: Int64, _ listed: String) throws -> Bool {
+            guard case var .object(c) = try JSONDecoder().decode(JSONValue.self, from: Data(statement.content.utf8)) else { throw Statement.Malformed.statement }
+            c["adjustments"] = try JSONDecoder().decode(JSONValue.self, from: Data(listed.utf8))
+            c["totals"] = .object(["gross": .int(50880), "fees": .int(2023), "refunds": .int(refunds), "chargebacks": .int(chargebacks), "net": .int(net)])
+            var e = statement
+            e.content = JSONValue.object(c).canonical
+            return try Statement.verify(statement: e, root: root, merchantId: m).check.totalsAddUp
+        }
+        XCTAssertFalse(try with(refunds: 10000, chargebacks: 0, net: 38857, "[]"))
+        XCTAssertFalse(try with(refunds: 0, chargebacks: 0, net: 48857, #"[{"type":"med_return","amount":2390,"date":"2026-10-29"}]"#))
+        XCTAssertTrue(try with(refunds: 0, chargebacks: -31000, net: 79857, #"[{"type":"chargeback_reversed","amount":31000,"date":"2026-10-29"}]"#))
         XCTAssertFalse(try Statement.verify(statement: statement, root: try event("7715-transparency-root-2026-10-28.json"), merchantId: m).check.rootSigned)
         var forged = root
         forged.content = root.content.replacingOccurrences(of: "\"tree_size\":8", with: "\"tree_size\":9")

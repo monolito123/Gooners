@@ -12,8 +12,8 @@ type DaySummary struct {
 	Object     string `json:"object"`
 	MerchantID string `json:"merchant_id"`
 	Date       string `json:"date"`
-	// Sales are the payments captured that day; Gross what they captured, Refunded what went
-	// back, Fees what the platform kept, Net what the merchant keeps.
+	// Sales are the payments captured that day and not canceled; Gross what they captured,
+	// Refunded what went back, Fees what the platform kept, Net what the merchant keeps.
 	Sales         int64 `json:"sales"`
 	Gross         int64 `json:"gross"`
 	Refunded      int64 `json:"refunded"`
@@ -70,12 +70,14 @@ type RecentPayment struct {
 	CreatedAt string `json:"created_at"`
 }
 
-// totals sums a merchant's captures in [start, end) by payment method, largest first.
+// soldSQL picks a merchant's sales in [$3, $4): captured then, and not canceled since.
+const soldSQL = `tenant_id = $1 AND merchant_id = $2 AND captured_at >= $3 AND captured_at < $4 AND status <> 'canceled'`
+
+// totals sums a merchant's sales in [start, end) by payment method, largest first.
 func (s *Service) totals(ctx context.Context, tenantID, merchantID string, start, end time.Time) (byMethod []MethodTotal, sales, gross, refunded, fees int64, err error) {
 	byMethod = []MethodTotal{}
 	rows, err := s.pool.Query(ctx, `SELECT `+methodSQL+`, count(*), COALESCE(sum(amount_captured), 0), COALESCE(sum(amount_refunded), 0), COALESCE(sum(fee), 0)
-		FROM payment_intents WHERE tenant_id = $1 AND merchant_id = $2 AND captured_at >= $3 AND captured_at < $4
-		GROUP BY 1 ORDER BY 3 DESC, 1`, tenantID, merchantID, start, end)
+		FROM payment_intents WHERE `+soldSQL+` GROUP BY 1 ORDER BY 3 DESC, 1`, tenantID, merchantID, start, end)
 	if err != nil {
 		return nil, 0, 0, 0, 0, err
 	}
@@ -92,7 +94,7 @@ func (s *Service) totals(ctx context.Context, tenantID, merchantID string, start
 	return byMethod, sales, gross, refunded, fees, rows.Err()
 }
 
-// buckets sums a merchant's captures in [start, end) by Brasília hour of the day ("hour") or
+// buckets sums a merchant's sales in [start, end) by Brasília hour of the day ("hour") or
 // by Brasília day ("day", keyed by date); fn receives each bucket.
 func (s *Service) buckets(ctx context.Context, tenantID, merchantID, unit string, start, end time.Time, fn func(key string, sales, gross int64)) error {
 	key := `extract(hour FROM captured_at AT TIME ZONE 'America/Sao_Paulo')::int::text`
@@ -100,7 +102,7 @@ func (s *Service) buckets(ctx context.Context, tenantID, merchantID, unit string
 		key = `to_char(captured_at AT TIME ZONE 'America/Sao_Paulo', 'YYYY-MM-DD')`
 	}
 	rows, err := s.pool.Query(ctx, `SELECT `+key+`, count(*), COALESCE(sum(amount_captured), 0)
-		FROM payment_intents WHERE tenant_id = $1 AND merchant_id = $2 AND captured_at >= $3 AND captured_at < $4 GROUP BY 1`, tenantID, merchantID, start, end)
+		FROM payment_intents WHERE `+soldSQL+` GROUP BY 1`, tenantID, merchantID, start, end)
 	if err != nil {
 		return err
 	}
@@ -180,8 +182,7 @@ func (s *Service) DaySummary(ctx context.Context, tenantID, merchantID, date str
 		lwEnd = now.AddDate(0, 0, -7)
 	}
 	out.LastWeek.Date = lwStart.Format("2006-01-02")
-	if err := s.pool.QueryRow(ctx, `SELECT count(*), COALESCE(sum(amount_captured), 0) FROM payment_intents
-		WHERE tenant_id = $1 AND merchant_id = $2 AND captured_at >= $3 AND captured_at < $4`, tenantID, merchantID, lwStart, lwEnd).
+	if err := s.pool.QueryRow(ctx, `SELECT count(*), COALESCE(sum(amount_captured), 0) FROM payment_intents WHERE `+soldSQL, tenantID, merchantID, lwStart, lwEnd).
 		Scan(&out.LastWeek.Sales, &out.LastWeek.Gross); err != nil {
 		return nil, err
 	}

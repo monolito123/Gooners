@@ -33,7 +33,7 @@ public enum Wording {
 
     private static let entries: [String: String] = [
         "card_capture": "Venda no cartão", "card_capture_reversal": "Venda no cartão desfeita", "pix_received": "Pix recebido",
-        "refund": "Estorno", "pix_refund_send": "Estorno por Pix", "pix_refund_confirm": "Estorno por Pix confirmado",
+        "refund": "Estorno", "refund_returned": "Estorno devolvido", "pix_refund_send": "Estorno por Pix", "pix_refund_confirm": "Estorno por Pix confirmado",
         "pix_refund_returned": "Estorno por Pix devolvido", "pix_med_return": "Devolução Pix (MED)", "chargeback": "Contestação",
         "chargeback_won": "Contestação ganha", "payout_send": "Saque por Pix", "payout_confirm": "Saque confirmado",
         "payout_returned": "Saque devolvido", "scheme_settlement": "Liquidação da bandeira", "crypto_settle": "Pagamento em cripto",
@@ -48,6 +48,14 @@ public enum Wording {
 
     /// A ledger entry's type in the merchant's words; an unknown type reads as its code.
     public static func entry(_ type: String) -> String { entries[type] ?? type.replacingOccurrences(of: "_", with: " ") }
+
+    private static let adjustments: [String: String] = [
+        "refund": "Estorno", "reversal": "Venda cancelada", "med_return": "Devolução Pix (MED)", "chargeback": "Contestação",
+        "chargeback_reversed": "Contestação ganha",
+    ]
+
+    /// What a daily statement calls money of a sale that went back, or came back (docs/03 §6.2).
+    public static func adjustment(_ type: String) -> String { adjustments[type] ?? type.replacingOccurrences(of: "_", with: " ") }
 
     /// Why an approved sale pays less, or later, than usual (docs/07 §1.4); nil when it does not.
     public static func saleNote(reserve: Int64, limited: Bool) -> String? {

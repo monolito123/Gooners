@@ -90,10 +90,11 @@ func TestStatementsAndTransparencyLog(t *testing.T) {
 		t.Fatalf("statement event: %v %+v", err, stmt)
 	}
 	var content struct {
-		Lines        []transparency.Line `json:"lines"`
-		Totals       transparency.Totals `json:"totals"`
-		ReceiptsRoot string              `json:"receipts_root"`
-		Commitment   string              `json:"statement_commitment"`
+		Lines        []transparency.Line       `json:"lines"`
+		Adjustments  []transparency.Adjustment `json:"adjustments"`
+		Totals       transparency.Totals       `json:"totals"`
+		ReceiptsRoot string                    `json:"receipts_root"`
+		Commitment   string                    `json:"statement_commitment"`
 		Transparency struct {
 			Salt string `json:"leaf_salt"`
 		} `json:"transparency"`
@@ -108,7 +109,7 @@ func TestStatementsAndTransparencyLog(t *testing.T) {
 		t.Fatalf("pix line: %+v", content.Lines[2])
 	}
 	// The commitment is recomputed from the body the merchant received.
-	body, _ := (transparency.Statement{MerchantID: merchant, Date: root.Date, Currency: "BRL", Lines: content.Lines, Refunds: content.Totals.Refunds, Chargebacks: content.Totals.Chargebacks}).Body()
+	body, _ := (transparency.Statement{MerchantID: merchant, Date: root.Date, Currency: "BRL", Lines: content.Lines, Adjustments: content.Adjustments}).Body()
 	if c, _ := transparency.Commitment(body); c != content.Commitment {
 		t.Fatalf("commitment %s, statement says %s", c, content.Commitment)
 	}

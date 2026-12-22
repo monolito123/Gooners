@@ -123,6 +123,11 @@ func (s *Service) resolveAlert(ctx context.Context, tenantID string, a *DisputeA
 	a.MerchantID = pi.MerchantID
 	var disputed bool
 	_ = s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM disputes WHERE tenant_id = $1 AND payment_intent_id = $2)`, tenantID, pi.ID).Scan(&disputed)
+	key := "alert:" + a.Provider + ":" + a.AlertID
+	if r, err := s.GetRefund(ctx, tenantID, refundID(tenantID, key)); err == nil && r.Status != refundFailed {
+		a.Outcome, a.RefundID = AlertRefunded, r.ID // an earlier delivery stopped before its answer was written down
+		return
+	}
 	refundable := pi.AmountCaptured - pi.AmountRefunded
 	switch {
 	case disputed:
@@ -133,7 +138,11 @@ func (s *Service) resolveAlert(ctx context.Context, tenantID string, a *DisputeA
 		return
 	}
 	amount := min(a.Amount, refundable)
-	ref, err := s.CreateRefund(ctx, tenantID, pi.ID, amount)
+	in := RefundInput{PaymentIntentID: pi.ID, Amount: amount, Reason: "requested_by_customer", Key: key}
+	if a.Type == "fraud" {
+		in.Reason = "fraudulent"
+	}
+	ref, err := s.CreateRefund(ctx, tenantID, in)
 	if err != nil {
 		a.Outcome, a.Detail = AlertRefundFailed, err.Error()
 		s.log.Warn("a pre-dispute alert could not be refunded", "alert", a.AlertID, "payment_intent", pi.ID, "err", err)

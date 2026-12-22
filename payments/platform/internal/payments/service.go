@@ -561,14 +561,31 @@ func cardRefund(brand string, shares []share, n int64) []ledger.Posting {
 }
 
 func (s *Service) post(ctx context.Context, tenantID, key, typ, ref string, ps []ledger.Posting) error {
+	_, err := s.postAlso(ctx, tenantID, key, typ, ref, ps, nil)
+	return err
+}
+
+// postAlso posts a journal together with what also writes, in one transaction: both or neither
+// (ledger.Journal.Also). It reports false when the journal had been posted before.
+func (s *Service) postAlso(ctx context.Context, tenantID, key, typ, ref string, ps []ledger.Posting, also func(context.Context, pgx.Tx) error) (bool, error) {
 	j := ledger.NewJournal(tenantID, ids.New("jr"), key, typ, ref, ps)
-	j.EffectiveDate = s.cfg.Now()
-	_, err := s.ledger.Post(ctx, j)
+	j.EffectiveDate, j.Also = s.cfg.Now(), also
+	res, err := s.ledger.Post(ctx, j)
 	var ife *ledger.InsufficientFundsError
 	if errors.As(err, &ife) {
-		return fmt.Errorf("%w: %v", ErrFunds, err)
+		return false, fmt.Errorf("%w: %v", ErrFunds, err)
 	}
-	return err
+	return err == nil && !res.Replayed, err
+}
+
+// postThen is postAlso for a journal an earlier version may have posted without what also writes:
+// also then runs by itself, so it must do nothing when its work is already done.
+func (s *Service) postThen(ctx context.Context, tenantID, key, typ, ref string, ps []ledger.Posting, also func(context.Context, pgx.Tx) error) error {
+	posted, err := s.postAlso(ctx, tenantID, key, typ, ref, ps, also)
+	if err != nil || posted {
+		return err
+	}
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error { return also(ctx, tx) })
 }
 
 // notify updates nothing but the webhook outbox, in its own transaction.

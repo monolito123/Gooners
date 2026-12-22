@@ -16,7 +16,7 @@ Who ran it comes from the company's identity provider. Run `platform login` once
 
 | When | What | How |
 |------|------|-----|
-| Every minute | Scheduled receivable releases, unknown payout outcomes, dispute deadlines and 48-hour warnings, recovery of what merchants owe (from their wallets, then their reserves), reserves past their 90 days | `platform serve`. One replica runs them at a time (lease in `job_leases`) |
+| Every minute | Payments, cancellations and refunds a stopped server left halfway (§4.17), scheduled receivable releases, unknown payout outcomes, receipts the signer owes, dispute deadlines and 48-hour warnings, recovery of what merchants owe (from their wallets, then their reserves), reserves past their 90 days | `platform serve`. One replica runs them at a time (lease in `job_leases`) |
 | 06:00 | Pix reconciliation of the previous day against `GET /pix` | Automatic. Re-run with `platform recon-pix -tenant … -date YYYY-MM-DD` |
 | When the sponsor's settlement report arrives | Card settlement reconciliation | `platform recon-card -tenant … -report <report id> -date … -file report.csv` |
 | When the sponsor's chargeback file arrives | Chargeback intake and outcomes | `platform disputes-import -tenant … -file chargebacks.csv` |
@@ -79,6 +79,11 @@ The platform serves Prometheus metrics on `METRICS_ADDR` (internal network only)
 | `goonerspay_card_authorizations_total{outcome="timeout"}` | More than 1% of authorizations over 5 minutes | Same as above. The router moves traffic to a healthy route if there is one |
 | `goonerspay_http_requests_total` with `code` 5xx | More than 1% of requests over 5 minutes | Incident. Check the database (`/readyz`) and the logs by `request_id` |
 | `goonerspay_payouts_processing` | Above 0 for 30 minutes | The bank's transfer API is down or slow. Outcomes are re-read every minute; open a ticket with the bank |
+| `goonerspay_refunds_unanswered` by `method` | Above 0 for 10 minutes | §4.17: refunds without an answer for over half an hour. The merchants' money is set aside meanwhile |
+| `goonerspay_payments_interrupted` by `channel` | Above 0 for 10 minutes | §4.17: the job that ends them is not running, or fails |
+| `goonerspay_payments_given_up_total` by `reason` | `connection_lost` above 1% of card sales over an hour; any rise of `processing_error` | §4.17: approved cards that were given back because the terminal had left, or because the platform could not write the sale |
+| `goonerspay_receipts_missing` | Above 0 for 15 minutes | The receipts' signer is down ([signer](hsm.md)). Sales and payouts go on; the receipts are signed when it is back, and a sale without one at 01:00 goes to the next day's statement |
+| `goonerspay_statements_not_wrapped_total` | Never by itself | A merchant sold more than about 270 times in a day: its statement is read from the API, not from the relay ([03 §6.2](../docs/03-nostr-layer.md#62-formulas)) |
 | `goonerspay_webhook_backlog`, `goonerspay_webhook_abandoned` | Backlog growing for 15 minutes; any new abandoned delivery | A partner's endpoint is failing. Tell the partner; deliveries retry for 72 hours |
 | `goonerspay_recon_exceptions_open` | Any, at 09:00 | Work the queue (§5) |
 | `goonerspay_recon_suspense_centavos` | Not zero at the end of the day | Allocate it (§5) |
@@ -300,6 +305,31 @@ platform app-unblock -block vbl_… -reason "2.3.2 verified, ticket 702" -actor 
 ```
 
 `-component` is `android` or `ios` (with the build number) or the card SDK's name (with its version). The header is the app's own word: a modified app can claim a good version, and App Attest and Play Integrity are what stop that one.
+
+### 4.17 Money halfway: refunds without an answer, interrupted sales
+
+The platform finishes these by itself, every minute. This is for when it does not, or when somebody asks where their money is.
+
+**"The card was charged, but the app showed an error."** Open the payment (`GET /v1/payment-intents/{id}`, or the merchant's recent sales in the back-office):
+
+| `status` | What happened | What to say |
+|----------|---------------|-------------|
+| `captured` | It is a sale. Only the answer was lost | The merchant keeps it, or cancels it the same day |
+| `failed`, `connection_lost` | The phone lost its connection before the answer, so the approval was reversed | The amount leaves the customer's statement when their bank applies the reversal: minutes for most, a few days for some |
+| `failed`, `processing_error` | The network did not answer, or a server stopped halfway. Reversed as well | The same |
+| `processing` | Not decided yet. It ends within three minutes | Look again before charging a second time |
+
+If a customer still sees the charge after a week, take the authorization's RRN to the sponsor: the reversal went out (`reversal_queue`, or `goonerspay_reversal_queue_depth` if it is still waiting), and the issuer has to apply it.
+
+**A refund stays `pending`.** The merchant's wallet has already paid, and the customer has not been paid yet, or nobody confirmed it. **Never send the money again by hand**: the platform asks again under the same ID, and a transfer beside it pays the customer twice.
+
+1. Read the reason in the logs (`resume refunds`).
+2. *Pix* (`pix_return`): ask the PSP about the *devolução*. Its ID is the refund's in lower case without `re_`, on the original Pix's end-to-end ID. While the PSP is down or says `EM_PROCESSAMENTO`, there is nothing to do but wait and open a ticket. Once it answers `DEVOLVIDO` or `NAO_REALIZADO`, the refund ends within a minute.
+3. *Card* (`card_credit`): the card vault, the card host or the database is unreachable. The refund goes on when it is back.
+
+**`connection_lost` is rising.** Terminals leave before the answer. One merchant: its internet. Every merchant at once: something in front of the platform gives up sooner than the card network answers. No proxy or load balancer may cut `POST /v1/terminal/authorizations` before 30 seconds, and each must close its own request when the phone disconnects ([02 §4.5](../docs/02-api-reference.md#45-post-v1terminalauthorizations-card-present-cde)).
+
+**`goonerspay_payments_interrupted` or `processing_error` is rising.** Servers stop in the middle of sales. Look for restarts and for a deploy that kills a server before its requests end (it needs 15 seconds after `SIGTERM`), and for database errors under `capture`.
 
 ## 5. Reconciliation exceptions
 
