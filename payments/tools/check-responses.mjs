@@ -85,7 +85,9 @@ for (const r of lines) {
   }
   if (r.status < 300 && r.request && op.requestBody) {
     const rb = deref(op.requestBody);
-    const media = rb.content?.[(r.request_type || 'application/json').split(';')[0].trim()] ?? rb.content?.['application/json'];
+    const type = (r.request_type || 'application/json').split(';')[0].trim();
+    const media = rb.content?.[type] ?? rb.content?.['application/json'];
+    if (!media) fail(`${r.method} ${tpl.t} request`, `accepted by the server as ${type}, which the contract does not list`);
     let sent;
     if ((r.request_type || '').startsWith('application/x-www-form-urlencoded')) {
       sent = Object.fromEntries(new URLSearchParams(r.request));
@@ -112,7 +114,12 @@ for (const r of lines) {
     if (resp.content && r.status !== 204) fail(where, 'empty body where the contract declares one');
     continue;
   }
-  const media = resp.content?.[r.content_type.split(';')[0].trim()] ?? resp.content?.['application/json'] ?? resp.content?.['application/problem+json'];
+  const type = r.content_type.split(';')[0].trim();
+  if (resp.content?.[type] && !type.endsWith('json')) {
+    checked++; // a document: the contract promises its type
+    continue;
+  }
+  const media = resp.content?.[type] ?? resp.content?.['application/json'] ?? resp.content?.['application/problem+json'];
   if (!media?.schema) {
     fail(where, `no schema declared for ${r.content_type}`);
     continue;

@@ -197,3 +197,33 @@ func FilterForDE55(objs []TLV) (kept []TLV, missing []string) {
 	}
 	return kept, missing
 }
+
+// evidenceTags are what an issuer needs to check a cryptogram again, and what says how the card
+// was read: a dispute's evidence (docs/01 §7.2).
+var evidenceTags = []string{
+	"4F", "5F2A", "5F34", "82", "84", "95", "9A", "9C", "9F02", "9F03", "9F10", "9F1A", "9F26", "9F27", "9F33", "9F34", "9F36", "9F37",
+}
+
+// Evidence picks those tags from a transaction's chip data: tag to hex value, nil without any. The
+// card's number, track, name and expiry are not among them. aid is the application the reader
+// selected (4F), which readers often report apart from the rest.
+func Evidence(chipHex, aid string) map[string]string {
+	objs, err := ParseHex(chipHex)
+	if err != nil {
+		return nil
+	}
+	var out map[string]string
+	m := Map(objs)
+	if b, err := hex.DecodeString(aid); err == nil && len(b) >= 5 && len(b) <= 16 {
+		m["4F"] = strings.ToUpper(aid)
+	}
+	for _, tag := range evidenceTags {
+		if v := m[tag]; v != "" {
+			if out == nil {
+				out = map[string]string{}
+			}
+			out[tag] = v
+		}
+	}
+	return out
+}

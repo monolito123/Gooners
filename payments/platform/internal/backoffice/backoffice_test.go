@@ -113,7 +113,7 @@ func TestRequestsWithoutASession(t *testing.T) {
 		!strings.Contains(r.Header().Get("Strict-Transport-Security"), "max-age=") {
 		t.Fatalf("the app: %d %v", r.Code, r.Header())
 	}
-	for name, ct := range map[string]string{"tokens.css": "text/css", "style.css": "text/css", "icons.js": "javascript", "icon-paths.js": "javascript", "app.js": "javascript", "ops.css": "text/css"} {
+	for name, ct := range map[string]string{"tokens.css": "text/css", "style.css": "text/css", "icons.js": "javascript", "icon-paths.js": "javascript", "evidence.js": "javascript", "app.js": "javascript", "ops.css": "text/css"} {
 		if r := get("GET", "/ops/"+name); r.Code != 200 || !strings.Contains(r.Header().Get("Content-Type"), ct) {
 			t.Errorf("%s: %d %q", name, r.Code, r.Header().Get("Content-Type"))
 		}

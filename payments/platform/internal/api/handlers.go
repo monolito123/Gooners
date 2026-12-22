@@ -327,6 +327,59 @@ func (s *Server) disputeEvidence(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, d)
 }
 
+// addDisputeFile takes a document's bytes as the body.
+func (s *Server) addDisputeFile(w http.ResponseWriter, r *http.Request) {
+	content, err := io.ReadAll(r.Body)
+	if err != nil {
+		problem(w, r, http.StatusBadRequest, "bad-body", "Unreadable body", "")
+		return
+	}
+	f, err := s.svc.AddDisputeFile(r.Context(), from(r.Context()).tenantID, r.PathValue("id"), content)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, f)
+}
+
+func (s *Server) readDisputeFile(w http.ResponseWriter, r *http.Request) {
+	f, content, err := s.svc.ReadDisputeFile(r.Context(), from(r.Context()).tenantID, r.PathValue("id"), r.PathValue("file"))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.Header().Set("Content-Type", f.ContentType)
+	w.Header().Set("Content-Disposition", `attachment; filename="`+f.Name()+`"`)
+	_, _ = w.Write(content) // #nosec G705 -- a PDF, JPEG or PNG, served as a download with nosniff
+}
+
+func (s *Server) deleteDisputeFile(w http.ResponseWriter, r *http.Request) {
+	if err := s.svc.DeleteDisputeFile(r.Context(), from(r.Context()).tenantID, r.PathValue("id"), r.PathValue("file")); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// receiptOpened serves POST /c/opened: the receipt page says that it opened a receipt.
+func (s *Server) receiptOpened(w http.ResponseWriter, r *http.Request) {
+	if ok, wait := s.opened.take(clientIP(r, s.cfg.TrustProxy)); !ok {
+		w.Header().Set("Retry-After", retryAfter(wait))
+		problem(w, r, http.StatusTooManyRequests, "rate-limited", "Too many requests", "")
+		return
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<10))
+	if err != nil {
+		problem(w, r, http.StatusBadRequest, "bad-body", "Unreadable body", "")
+		return
+	}
+	if err := s.svc.ReceiptOpened(r.Context(), r.Header.Get("Authorization"), body); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s *Server) acceptDispute(w http.ResponseWriter, r *http.Request) {
 	d, err := s.svc.AcceptDispute(r.Context(), from(r.Context()).tenantID, r.PathValue("id"))
 	if err != nil {

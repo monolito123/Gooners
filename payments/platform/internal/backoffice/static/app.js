@@ -4,6 +4,7 @@
 // reason, kept in the audit trail with the operator's verified e-mail, as the commands do.
 // Calm errors say what happened and what to do next (docs/06).
 import { icon } from './icons.js';
+import * as dispute from './evidence.js';
 
 // ---------------------------------------------------------------- state and API
 
@@ -260,11 +261,13 @@ function tenantName(id) {
 const views = {};
 const nav = [
   ['Trabalho', [['queue', 'Fila de trabalho', 'overview'], ['merchants', 'Lojistas e KYB', 'merchants'], ['compliance', 'Compliance', 'compliance'],
-    ['risk', 'Revisões de fraude', 'risk'], ['recon', 'Conciliação', 'payments']]],
+    ['disputes', 'Contestações', 'disputes'], ['risk', 'Revisões de fraude', 'risk'], ['recon', 'Conciliação', 'payments']]],
   ['Acesso', [['access', 'Chaves e terminais', 'devices'], ['versions', 'Versões do app', 'settings']]],
   ['Controle', [['audit', 'Trilha de auditoria', 'statements']]],
 ];
-const perTenant = new Set(['merchants', 'merchant', 'compliance', 'risk', 'recon', 'access']);
+const perTenant = new Set(['merchants', 'merchant', 'compliance', 'disputes', 'dispute', 'risk', 'recon', 'access']);
+// A screen of one thing, under the list it belongs to: its place in the menu, and its title.
+const detailOf = { merchant: ['merchants', 'Lojista'], dispute: ['disputes', 'Contestação'] };
 
 views.queue = async () => {
   const total = (k) => S.tenants.reduce((n, t) => n + t[k], 0);
@@ -273,12 +276,12 @@ views.queue = async () => {
   return [
     card('Esperando uma decisão',
       h('div', { class: 'kpis' }, kpi('KYB em análise', total('kyb_in_review'), true), kpi('Casos de compliance', total('open_cases')),
-        kpi('Revisões de fraude', total('open_risk_reviews')), kpi('Níveis de risco reduzidos', total('open_downgrades')), kpi('Exceções de conciliação', total('open_recon_exceptions')), kpi('Trocas de chave raiz', total('open_root_rebinds')))),
+        kpi('Defesas a enviar', total('disputes_to_file')), kpi('Contestações sem defesa', total('disputes_unanswered')), kpi('Revisões de fraude', total('open_risk_reviews')), kpi('Níveis de risco reduzidos', total('open_downgrades')), kpi('Exceções de conciliação', total('open_recon_exceptions')), kpi('Trocas de chave raiz', total('open_root_rebinds')))),
     card('Por parceiro', muted('Cada número leva à tela que resolve. A plataforma guarda os depósitos que nenhuma cobrança reconhece e a conciliação de custódia.'),
       h('div', { class: 'table-wrap' }, h('table', {},
-        h('thead', {}, h('tr', {}, h('th', {}, 'Parceiro'), h('th', { class: 'num' }, 'KYB'), h('th', { class: 'num' }, 'Compliance'), h('th', { class: 'num' }, 'Fraude'), h('th', { class: 'num' }, 'Nível reduzido'), h('th', { class: 'num' }, 'Conciliação'), h('th', { class: 'num' }, 'Chave raiz'))),
+        h('thead', {}, h('tr', {}, h('th', {}, 'Parceiro'), h('th', { class: 'num' }, 'KYB'), h('th', { class: 'num' }, 'Compliance'), h('th', { class: 'num' }, 'Defesas a enviar'), h('th', { class: 'num' }, 'Sem defesa'), h('th', { class: 'num' }, 'Fraude'), h('th', { class: 'num' }, 'Nível reduzido'), h('th', { class: 'num' }, 'Conciliação'), h('th', { class: 'num' }, 'Chave raiz'))),
         h('tbody', {}, S.tenants.map((t) => h('tr', {}, h('td', {}, h('a', { href: `#/merchants?t=${t.tenant_id}` }, tenantName(t.tenant_id)), h('br'), mono(t.tenant_id)),
-          cell(t, 'kyb_in_review', 'merchants'), cell(t, 'open_cases', 'compliance'), cell(t, 'open_risk_reviews', 'risk'), cell(t, 'open_downgrades', 'risk'), cell(t, 'open_recon_exceptions', 'recon'), cell(t, 'open_root_rebinds', 'access'))))))),
+          cell(t, 'kyb_in_review', 'merchants'), cell(t, 'open_cases', 'compliance'), cell(t, 'disputes_to_file', 'disputes/to_file'), cell(t, 'disputes_unanswered', 'disputes/unanswered'), cell(t, 'open_risk_reviews', 'risk'), cell(t, 'open_downgrades', 'risk'), cell(t, 'open_recon_exceptions', 'recon'), cell(t, 'open_root_rebinds', 'access'))))))),
   ];
 };
 
@@ -493,6 +496,93 @@ const caseCard = (reload) => (c) => {
         h('button', { class: 'danger', type: 'button', onclick: decide('block', 'Bloqueado: o valor fica indisponível. Comunique o MJSP e o COAF hoje (runbook §4.12).') }, 'Bloquear'),
       ] : h('button', { class: 'primary', type: 'button', onclick: decide('close', 'Revisão encerrada.') }, 'Encerrar revisão')))
       : kv([['Decisão', label], ['Por', c.decided_by], ['Nota', c.decision_note], ['Em', when(c.decided_at)]]));
+};
+
+// Chargebacks (runbook §4.6): the answers to file with the sponsor first.
+const disputeViews = {
+  to_file: ['A enviar ao patrocinador', 'Nenhuma defesa a enviar.'], unanswered: ['Esperando a loja', 'Nenhuma contestação espera a loja.'],
+  filed: ['Enviadas, esperando a bandeira', 'Nenhuma defesa espera a bandeira.'], closed: ['Encerradas', 'Nenhuma contestação encerrada.'],
+};
+/** Where a dispute stands for whoever files the answers: one not filed yet is not with the scheme. */
+const standing = (d) => (d.status === 'represented' && !d.filed_at ? ['A enviar', 'warn'] : dispute.STATUS[d.status] || [d.status, '']);
+const late = (d) => d.status === 'evidence_required' && new Date(d.evidence_due_at) - Date.now() < 2 * 864e5;
+
+views.disputes = async (which) => {
+  const show = select(Object.entries(disputeViews).map(([k, [label]]) => [k, label]));
+  show.value = disputeViews[which] ? which : load('gp.ops.disputes', 'to_file');
+  const list = h('div');
+  const more = h('div');
+  let after = '';
+  const fetchPage = async (btn) => {
+    const l = await act(btn, () => api('GET', tenantPath(`disputes?view=${show.value}${after ? '&starting_after=' + after : ''}`)));
+    if (!l) return;
+    if (!after && !l.data.length) list.replaceChildren(muted(disputeViews[show.value][1]));
+    list.append(...l.data.map((d) => {
+      const [s, tone] = standing(d);
+      const part = d.represented_amount !== null && d.represented_amount < d.amount ? `, contestados ${brl(d.represented_amount)}` : '';
+      return h('div', { class: 'list-item' }, h('div', { class: 'what' }, h('a', { href: `#/dispute/${encodeURIComponent(d.id)}` }, `${brl(d.amount)} · ${d.merchant}`),
+        h('div', { class: 'small' }, `${dispute.CATEGORY[d.category] || d.category}${part}`), h('div', { class: 'muted small' }, `${d.scheme} ${d.network_case_id} · motivo ${d.reason_code}`)),
+      h('div', {}, badge(s, tone), late(d) ? [' ', badge('Prazo curto', 'bad')] : null),
+      h('div', { class: 'muted small' }, d.filed_at ? `Enviada em ${when(d.filed_at)}` : d.submitted_at ? `Respondida em ${when(d.submitted_at)}` : `Prazo da loja: ${when(d.evidence_due_at)}`));
+    }));
+    after = l.data.length ? l.data[l.data.length - 1].id : after;
+    more.replaceChildren(pager(fetchPage, l.has_more) || '');
+  };
+  show.addEventListener('change', () => {
+    save('gp.ops.disputes', show.value);
+    after = '';
+    list.replaceChildren();
+    fetchPage();
+  });
+  await fetchPage();
+  return card('Contestações (chargebacks)', muted('A loja responde até o prazo, e cada resposta precisa ser enviada ao patrocinador no mesmo dia: abra a contestação, imprima ou baixe a defesa e anote o protocolo (runbook §4.6).'), field('Mostrar', show), list, more);
+};
+
+views.dispute = async (id) => {
+  const path = tenantPath(`disputes/${encodeURIComponent(id)}`);
+  const d = await api('GET', path);
+  const [s, tone] = standing(d);
+  const m = d.merchant;
+  const answer = d.evidence;
+  const sent = d.represented_amount !== undefined;
+  const out = [h('a', { class: 'back', href: '#/disputes' }, '← Contestações'),
+    card(`${brl(d.amount)} · ${m.trade_name}`, h('p', { class: 'no-print' }, badge(s, tone), late(d) ? [' ', badge('Prazo curto', 'bad')] : null),
+      kv([['Caso na bandeira', `${d.scheme} ${d.network_case_id}`], ['O cliente', dispute.CATEGORY[d.category] || d.category], ['Motivo', d.reason_code], ['Contestação', mono(d.id)], ['Pagamento', mono(d.payment_intent_id)],
+        ['Venda', `${brl(d.sale.amount)}${d.sale.installments > 1 ? ` em ${d.sale.installments} vezes` : ''}, ${when(d.sale.captured_at)}`], ['Cartão', [d.sale.brand, d.sale.last4 && `final ${d.sale.last4}`].filter(Boolean).join(', ')],
+        ['Prazo da loja', when(d.evidence_due_at)], ['Contestado por nós', sent ? brl(d.represented_amount) : ''], ['Voltou à loja', d.recovered_amount ? brl(d.recovered_amount) : ''],
+        ['Enviada em', d.filed_at && `${when(d.filed_at)}, por ${d.filed_by}`], ['Protocolo do patrocinador', d.filed_reference]])),
+    card('Loja', kv([['Lojista', merchantLink(d.merchant_id)], ['Razão social', m.legal_name], ['CNPJ', mono(m.cnpj)], ['Cidade', m.city], ['MCC', m.mcc], ['Código na bandeira', mono(m.scheme_mid)]]))];
+  if (answer) {
+    const files = d.files.filter((x) => (answer.files || []).includes(x.id));
+    out.push(card(sent ? 'Defesa' : 'Defesa salva, ainda não enviada pela loja', answer.explanation ? h('p', { class: 'quote' }, answer.explanation) : muted('A loja não escreveu nada.'),
+      files.length ? h('ul', { class: 'files' }, files.map((x, i) => h('li', {}, x.deleted ? h('span', { class: 'muted' }, `Documento ${i + 1}: apagado depois do prazo de guarda`)
+        : h('a', { href: `/ops/api/${path}/files/${encodeURIComponent(x.id)}`, download: '' }, `Documento ${i + 1} (${x.content_type.split('/')[1].toUpperCase()}, ${Math.ceil(x.size / 1024)} KB)`), h('div', { class: 'mono small muted' }, `SHA-256 ${x.sha256}`)))) : muted('Sem documentos da loja.')));
+  } else {
+    const [what, why] = dispute.RECOMMENDATION[d.recommendation] || [d.recommendation, ''];
+    out.push(card('Sem defesa ainda', h('p', {}, h('strong', {}, what), '. ', why), muted('A loja recebe um aviso na metade do prazo e outro quando faltam 20%. No fim, sem defesa, o valor fica com o cliente; o que já tinha sido devolvido nós contestamos mesmo assim.')));
+  }
+  const proof = sent ? answer.auto_evidence : d.auto_evidence;
+  const blocks = dispute.evidence(proof, { brl, when });
+  out.push(card(sent ? 'Provas da plataforma, como na defesa' : 'Provas da plataforma', blocks.length ? blocks.map(([title, rows]) => [h('h3', {}, title), kv(rows)]) : muted(sent ? 'A loja preferiu não usar as provas da plataforma.' : 'Nada além da venda.')));
+  if (d.status === 'represented' || d.status === 'pre_arbitration') {
+    const ref = input({ placeholder: 'protocolo ou número do caso no portal', maxlength: '200', autocomplete: 'off', value: d.filed_reference || '' });
+    out.push(h('section', { class: 'card no-print' }, h('h2', {}, d.filed_at ? 'Corrigir o protocolo' : 'Enviar ao patrocinador'),
+      d.status === 'pre_arbitration' ? muted('O banco insistiu depois da defesa. Se vale ir à arbitragem, decida com o patrocinador; o resultado chega no arquivo de contestações.') : null,
+      d.filed_at ? null : muted('Envie a defesa e os documentos pelo portal do patrocinador e anote aqui o protocolo. Fica na trilha de auditoria com o seu e-mail.'),
+      field('Protocolo do patrocinador', ref), h('div', { class: 'actions' }, h('button', { type: 'button', class: 'primary', onclick: async (e) => {
+        if (!ref.value.trim()) {
+          flash('error', 'Falta o protocolo.', 'É por ele que se acha o caso no patrocinador.');
+          return ref.focus();
+        }
+        if (await act(e.target, () => api('POST', `${path}/filed`, { reference: ref.value.trim() }))) rerender(d.filed_at ? 'Protocolo corrigido.' : 'Marcada como enviada.', 'O resultado chega no arquivo de contestações do patrocinador.');
+      } }, d.filed_at ? 'Corrigir' : 'Marcar como enviada'), h('button', { type: 'button', onclick: () => print() }, 'Imprimir ou salvar em PDF'))));
+  }
+  out.push(h('section', { class: 'card no-print' }, h('h2', {}, 'Histórico'), h('ul', { class: 'files' }, d.history.map((x) => h('li', {}, `${when(x.at)} · ${disputeEvent[x.event] || x.event}`, h('span', { class: 'muted small' }, ` (${x.source})`))))));
+  return out;
+};
+const disputeEvent = {
+  opened: 'O banco do cliente contestou a venda', represented: 'Defesa pronta para enviar', accepted: 'A loja aceitou', expired: 'O prazo terminou sem defesa', pre_arbitration: 'O banco insistiu depois da defesa',
+  won: 'Terminou a favor da loja', lost: 'Terminou a favor do cliente',
 };
 
 views.risk = async () => {
@@ -753,7 +843,7 @@ async function render() {
     throw e;
   }
   if (!S.tenants.some((t) => t.tenant_id === S.tenant)) S.tenant = (S.tenants.find((t) => t.tenant_id !== S.me.platform_tenant) || S.tenants[0] || {}).tenant_id || '';
-  const navId = view === 'merchant' ? 'merchants' : view;
+  const navId = detailOf[view]?.[0] ?? view;
   const side = h('nav', { class: 'side', 'aria-label': 'Seções' }, brand(),
     nav.map(([group, items]) => [h('div', { class: 'group' }, group),
       items.map(([id, label, ic]) => h('a', { href: '#/' + id, 'aria-current': id === navId ? 'page' : null }, icon(ic), label))]),
@@ -769,14 +859,14 @@ async function render() {
       S.me = null;
       render();
     } }, icon('logout'), 'Sair'));
-  const title = view === 'merchant' ? 'Lojista' : nav.flatMap(([, items]) => items).find(([id]) => id === view)?.[1] || 'Fila de trabalho';
+  const title = detailOf[view]?.[1] ?? nav.flatMap(([, items]) => items).find(([id]) => id === view)?.[1] ?? 'Fila de trabalho';
   const picker = perTenant.has(view) ? (() => {
     const sel = select(S.tenants.map((t) => [t.tenant_id, tenantName(t.tenant_id)]), { 'aria-label': 'Parceiro' });
     sel.value = S.tenant;
     sel.addEventListener('change', () => {
       S.tenant = sel.value;
       save('gp.ops.tenant', S.tenant);
-      if (view === 'merchant') location.hash = '#/merchants';
+      if (detailOf[view]) location.hash = '#/' + detailOf[view][0];
       else render();
     });
     return h('div', { class: 'tenant-pick' }, sel);

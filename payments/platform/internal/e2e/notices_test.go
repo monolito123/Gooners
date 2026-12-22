@@ -87,7 +87,7 @@ func TestMessagesToTheMerchant(t *testing.T) {
 
 	_, set := st.call("PUT", path, map[string]any{"npub": owner.npub}, 200)
 	sender, _ := nostr.EncodeNpub(st.inboxKey.PubHex)
-	if events := set["events"].([]any); set["npub"] != owner.npub || set["from"] != sender || len(set["relays"].([]any)) != 0 || len(events) != 22 || slices.Contains(events, any("payment_intent.captured")) {
+	if events := set["events"].([]any); set["npub"] != owner.npub || set["from"] != sender || len(set["relays"].([]any)) != 0 || len(events) != 23 || slices.Contains(events, any("payment_intent.captured")) {
 		t.Fatalf("the settings: %v", set)
 	}
 	owner.gets([2]string{"", everything})
@@ -131,7 +131,7 @@ func TestMessagesToTheMerchant(t *testing.T) {
 		[2]string{"payout.paid " + paid, "Loja: o saque de R$ 123,45 caiu na conta."},
 		[2]string{"payout.failed " + failed, "Loja: o saque de R$ 10,00 não deu certo, e o valor voltou para o seu saldo."},
 		[2]string{"dispute.opened " + d.ID, "Loja: um cliente contestou uma venda de R$ 50,00 no cartão. O valor saiu do seu saldo até a decisão: mande a sua defesa até 04/01/2030 às 23:59."},
-		[2]string{"dispute.evidence_due_soon " + d.ID, "Loja: o prazo para defender a venda contestada de R$ 50,00 termina em 04/01/2030 às 23:59. Sem defesa, o valor fica com o cliente."},
+		[2]string{"dispute.evidence_due_soon " + d.ID, "Loja: último aviso: o prazo para defender a venda contestada de R$ 50,00 termina em 04/01/2030 às 23:59. Sem defesa, o valor fica com o cliente."},
 		[2]string{"dispute.won " + d.ID, "Loja: a contestação de R$ 50,00 terminou a seu favor, e o valor voltou para o seu saldo."})
 
 	// An operator's command holds no key and knows no relay: what it does is told all the same.

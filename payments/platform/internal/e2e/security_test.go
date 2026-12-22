@@ -66,9 +66,13 @@ func TestTenantIsolation(t *testing.T) {
 	hookA := epA["id"].(string)
 	_, pixA := st.call("POST", "/v1/payment-intents", map[string]any{"merchant_id": merchantA, "amount": 700, "channel": "pix"}, 201)
 	st.call("POST", "/v1/payment-intents/"+pixA["id"].(string)+"/confirm", map[string]any{"payment_method_type": "pix"}, 200)
+	fileA := st.document(dA.ID, pdf, 201)
 	balanceBefore := st.ledgerBalance(ledger.MerchantWallet(merchantA))
 
 	// Tenant B sees none of it and can change none of it.
+	if code, _, _ := st.send(keyB, "POST", "/v1/disputes/"+dA.ID+"/files", pdf); code != http.StatusNotFound {
+		t.Errorf("tenant B adding a document to tenant A's dispute: HTTP %d", code)
+	}
 	for _, c := range []struct {
 		method, path string
 		body         any
@@ -87,6 +91,8 @@ func TestTenantIsolation(t *testing.T) {
 		{"GET", "/v1/disputes/" + dA.ID, nil},
 		{"POST", "/v1/disputes/" + dA.ID + "/evidence", map[string]any{"explanation": "x", "submit": true}},
 		{"POST", "/v1/disputes/" + dA.ID + "/accept", nil},
+		{"GET", "/v1/disputes/" + dA.ID + "/files/" + str(fileA["id"]), nil},
+		{"DELETE", "/v1/disputes/" + dA.ID + "/files/" + str(fileA["id"]), nil},
 		{"POST", "/v1/terminal/authorizations", map[string]any{"payment_intent_id": piA, "terminal_id": terminalA, "stan": "000777", "emv_application": "credit",
 			"sred": map[string]any{"format": "x", "ksn": "x", "ciphertext": ""}}},
 		{"GET", "/v1/merchants/" + merchantA + "/summary", nil},

@@ -32,7 +32,9 @@
 //	platform apikey-list -tenant UUID
 //	platform apikey-revoke -tenant UUID -id ak_… -reason R -actor A
 //	platform disputes-import -tenant UUID -file chargebacks.csv
-//	platform disputes-list -tenant UUID [-status S]
+//	platform disputes-list -tenant UUID [-view to_file|unanswered|filed|closed]
+//	platform dispute-show -tenant UUID -id dp_…                  (a dispute with its evidence, as the sponsor needs it)
+//	platform dispute-filed -tenant UUID -id dp_… -reference PROTOCOL -actor A
 //	platform write-off -tenant UUID -merchant ID -reason R -actor A
 //	platform recon-card -tenant UUID -report ID -date YYYY-MM-DD -file report.csv
 //	platform recon-pix -tenant UUID [-date YYYY-MM-DD]
@@ -111,7 +113,7 @@ var log = slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: sl
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: platform serve|migrate|apikey|integrations|login|whoami|verify-ledger|release-due|settle|close-day|merchant-status|merchant-risk|merchant-tier|downgrades|downgrade-clear|root-rebinds|root-rebind|root-rebind-decide|root-rebind-code|app-versions|app-block|app-unblock|terminal-revoke|apikey-list|apikey-revoke|oauth-client|kyb|kyb-recheck|disputes-import|disputes-list|write-off|recon-card|recon-pix|recon-exceptions|recon-resolve|recon-allocate|recon-custody|nostr-republish|outcomes|outcome-decide|deposit-decide|credit-decide|decripto|decripto-filed|compliance-cases|compliance-decide|audit-verify")
+		fmt.Fprintln(os.Stderr, "usage: platform serve|migrate|apikey|integrations|login|whoami|verify-ledger|release-due|settle|close-day|merchant-status|merchant-risk|merchant-tier|downgrades|downgrade-clear|root-rebinds|root-rebind|root-rebind-decide|root-rebind-code|app-versions|app-block|app-unblock|terminal-revoke|apikey-list|apikey-revoke|oauth-client|kyb|kyb-recheck|disputes-import|disputes-list|dispute-show|dispute-filed|write-off|recon-card|recon-pix|recon-exceptions|recon-resolve|recon-allocate|recon-custody|nostr-republish|outcomes|outcome-decide|deposit-decide|credit-decide|decripto|decripto-filed|compliance-cases|compliance-decide|audit-verify")
 		os.Exit(2)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

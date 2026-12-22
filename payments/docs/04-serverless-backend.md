@@ -196,7 +196,7 @@ Step Functions state machines, each with explicit compensation steps:
 
 - **KYB**: CNPJ registry → representatives → liveness → sanctions and PEP screening → MCC risk → pricing → device binding → active. Human review states for medium-risk results, with SLA timers. Built in the platform: the CNPJ registry (BrasilAPI or a self-hosted minhareceita), representatives against the registered partners, sanctions screening of every name (OFAC and the UN list), MCC risk and company age, with `review` for people and automatic activation of clean results ([runbook §4.1](../integration/operations-runbook.md#41-kyb-approval)). Liveness, individuals' identity (CPF) and PEP lists wait for providers.
 - **Payout**: quote → risk check → ledger hold → Pix send → confirm or return → release or post.
-- **Dispute**: intake → evidence assembly → merchant window → submission → outcome → ledger.
+- **Dispute**: intake → evidence assembly → merchant window → filing → outcome → ledger. Built in the platform ([01 §7.1](01-acquiring-engine.md#71-lifecycle)).
 - **Daily clearing**: cut-off → build files → submit → acknowledgements → register receivables → reconcile.
 
 ---

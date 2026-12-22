@@ -102,7 +102,7 @@ The customer does not need an app, an account, a phone number or an e-mail addre
 1. For each receipt the enclave derives a **one-time claim key** `k` (32 random bytes) and wraps the receipt to `P_k = k·G`.
 2. The terminal shows `https://r.goonerspay.example/c#k=<hex>`. The secret is in the **URL fragment**, which browsers never send to the server.
 3. The page is static. It runs the relay query and decryption in the browser, verifies both signatures, and renders the receipt. It offers "save to my Nostr inbox", "download PDF" and "share".
-4. When the customer's client authenticates to the relay as `P_k` (NIP-42), the relay records that the receipt was **claimed**. This is useful evidence in "not recognized" disputes ([01 §7.2](01-acquiring-engine.md#72-automated-evidence)). The claim page discloses this.
+4. Once the page has opened the receipt, it tells the platform so, in a request signed with `k`. The platform notes the first time: evidence in "not recognized" disputes ([01 §7.2](01-acquiring-engine.md#72-automated-evidence)). The page says that it does this.
 5. Unclaimed claim wraps expire from relays after 90 days (NIP-40 `expiration` on the wrap). The merchant's copy and the archive keep the receipt.
 
 **As built.** The platform serves the claim page at `/c`, so `RECEIPT_CLAIM_BASE` is `https://<host>/c` for a host routed to it.
@@ -110,6 +110,7 @@ The customer does not need an app, an account, a phone number or an e-mail addre
 - **Discovery.** The page reads `/.well-known/nostr.json` (NIP-05) on the same host. It names the receipts key (`receipts@<host>`) and the relays (`RELAYS_PUBLIC`, by default `RELAYS`).
 - **Opening the receipt.** It answers the relay's NIP-42 challenge with the claim key, then opens the wrap and the seal with NIP-44 v2. It checks the wrap's, the seal's and the receipt's signatures, and that the receipts key signed them.
 - **Showing it.** It shows the receipt in Portuguese, with "imprimir ou salvar em PDF" and the signed receipt as a download. Whatever changed the sale since ([§3.5](#35-what-changes-a-sale-kind-7712)) is listed under the amount, with what the customer paid in the end. The page goes on listening while it is open, so a refund given at the counter appears on it within seconds.
+- **Noting that it was opened.** The page sends `POST /c/opened` with `{"receipt": "<event ID>"}` and a NIP-98 event signed by the claim key, whose public half the platform knows. Only the link's holder can sign it, and only somebody who opened the receipt knows its ID. The platform keeps the time and that signed event, once; it answers `204` whether or not they match, so nobody can ask which receipts exist. A proxy in front of the page must forward this path too.
 - **Security.** Its policy allows scripts and connections only to its own origin and the named relays. The key never leaves the fragment.
 - **Tests.**
   - Its crypto (`static/claim/nostr.js`) is held to the example below and to nostr-tools by `npm run check`.
@@ -438,7 +439,7 @@ A stamp dates a root's content, not its signature, so stamps alone would not sho
 
 ### 7.1 Hash-chained journal
 
-Every terminal keeps an append-only journal of security-relevant events (session start, tap started, authorization result, receipt shown, static Pix QR shown, cash sale recorded, configuration change, attestation refresh). Each entry is a kind 7714 event signed by the device key, with `seq` (monotonic) and `prev` (the previous entry's event ID) inside the encrypted content. Entries are gift-wrapped to the platform inbox key and to the merchant root key.
+Every terminal keeps an append-only journal of security-relevant events (session start, tap started, authorization result, receipt shown, static Pix QR shown, cash sale recorded, configuration change, attestation refresh). Each entry is a kind 7714 event signed by the device key, with `seq` (monotonic) and `prev` (the previous entry's event ID) inside the encrypted content. Entries travel gift-wrapped to the platform inbox key and to the merchant root key, or, as the apps built so far do it, straight to the platform inside the phone's session (`POST /v1/terminal/journal`, [05 §2.5](05-mobile.md#25-offline-first-queue-and-nostr-sync)).
 
 The example in [`nostr/examples/7714-terminal-journal.json`](../nostr/examples/7714-terminal-journal.json) is entry 412, the `auth_result` for the receipt in §3.3. The receipt's `e` tag points to it.
 
@@ -447,8 +448,8 @@ An `auth_result` says `approved`, `declined`, `timeout`, `canceled` (nobody was 
 What this gives:
 
 - **Tamper evidence**: removing or changing an entry breaks the chain at the next one. Two different entries with the same `seq` are a signed proof of a fork (a cloned app, or a manipulated device).
-- **Offline ordering**: entries signed while offline are published later in order. The platform detects gaps (`seq` jumps) and asks for them via reconciliation (§9).
-- **Dispute evidence**: the device's own signed view of a tap, independent of the platform's logs.
+- **Offline ordering**: entries written while offline are signed and sent later, in order. The platform detects gaps (`seq` jumps) and asks for them via reconciliation (§9).
+- **Dispute evidence**: the device's own signed view of a tap, independent of the platform's logs ([01 §7.2](01-acquiring-engine.md#72-automated-evidence)).
 
 ### 7.2 What works offline
 
@@ -458,7 +459,7 @@ What this gives:
 | Static Pix QR (merchant key, amount typed in by the payer, or a fixed amount) | Yes | The QR is generated on the device. Payment confirmation arrives when connectivity returns, and is matched to the journal entry |
 | Cash sale recording | Yes | Journal entry. Not a ledger movement until synced, and never touches the e-money balance |
 | Showing past receipts and statements | Yes | Local encrypted store |
-| Publishing journals and queued receipts | Deferred | Room / SwiftData outbox, published in `seq` order on reconnect ([05 §2.5](05-mobile.md#25-offline-first-queue-and-nostr-sync)) |
+| Sending the journal | Deferred | Kept in an app-private file, sent in `seq` order at the next login ([05 §2.5](05-mobile.md#25-offline-first-queue-and-nostr-sync)) |
 
 ---
 
@@ -537,7 +538,7 @@ sequenceDiagram
     P-->>D: 27712 {status: consistent}
   else Device has entries the platform lacks
     P-->>D: 27712 {status: platform_behind}
-    D->>P: Republish 7714 wraps from the outbox
+    D->>P: Send the missing 7714 entries again
   else Same seq, different id
     P-->>D: 27712 {status: fork_detected}
     P->>P: Freeze terminal, open a risk case

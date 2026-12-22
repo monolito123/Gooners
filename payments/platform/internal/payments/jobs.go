@@ -90,7 +90,7 @@ func (s *Service) RunPeriodic(ctx context.Context, holder string) {
 	if n, err := s.SweepDisputes(ctx, now); err != nil {
 		s.log.Error("sweep disputes", "err", err)
 	} else if n > 0 {
-		s.log.Info("disputes accepted at their deadline", "count", n)
+		s.log.Info("disputes answered or accepted without the merchant", "count", n)
 	}
 	if n, err := s.SyncReceivableUnits(ctx, now); err != nil {
 		s.log.Error("register receivable units", "err", err)
@@ -175,6 +175,11 @@ func (s *Service) RunPeriodic(ctx context.Context, holder string) {
 			s.log.Error("purge nostr deliveries", "err", err)
 		} else if n > 0 {
 			s.log.Info("old nostr deliveries deleted", "count", n)
+		}
+		if n, err := s.PurgeDisputeFiles(ctx, now); err != nil {
+			s.log.Error("purge dispute files", "err", err)
+		} else if n > 0 {
+			s.log.Info("documents of ended disputes deleted", "count", n)
 		}
 		if c, err := s.VerifyAuditChain(ctx); err != nil {
 			s.log.Error("verify the audit trail", "err", err)
@@ -366,6 +371,9 @@ func (s *Service) RegisterMetrics(r *metrics.Registry) {
 		`SELECT CASE WHEN relays = '{}' THEN 'platform' ELSE 'named' END, count(*) FROM nostr_deliveries WHERE abandoned_at > now() - interval '7 days' GROUP BY 1`)
 	grouped("goonerspay_disputes_open", "Open disputes by status.", "status",
 		`SELECT status, count(*) FROM disputes WHERE status IN ('evidence_required', 'represented', 'pre_arbitration') GROUP BY status`)
+	count("goonerspay_disputes_unanswered", "Disputes the merchant has not answered with four fifths of the time gone.", `SELECT count(*) FROM disputes WHERE `+unansweredDisputes)
+	count("goonerspay_disputes_unfiled", "Answers to disputes that operations have not filed with the sponsor for over 24 hours.",
+		`SELECT count(*) FROM disputes WHERE status = 'represented' AND filed_at IS NULL AND submitted_at < now() - interval '24 hours'`)
 	grouped("goonerspay_recon_exceptions_open", "Unresolved reconciliation exceptions by kind.", "kind",
 		`SELECT kind, count(*) FROM recon_exceptions WHERE resolved_at IS NULL GROUP BY kind`)
 	grouped("goonerspay_merchants", "Merchants by status.", "status", `SELECT status, count(*) FROM merchants GROUP BY status`)

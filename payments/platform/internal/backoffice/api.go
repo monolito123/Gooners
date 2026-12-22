@@ -66,6 +66,10 @@ func (s *Server) routes(mux *http.ServeMux) {
 	api("POST /ops/api/tenants/{tenant}/root-rebinds/{id}/code", s.rootRebindCode)
 	api("GET /ops/api/tenants/{tenant}/cases", s.cases)
 	api("POST /ops/api/tenants/{tenant}/cases/{id}/decision", s.decideCase)
+	api("GET /ops/api/tenants/{tenant}/disputes", s.disputes)
+	api("GET /ops/api/tenants/{tenant}/disputes/{id}", s.dispute)
+	api("GET /ops/api/tenants/{tenant}/disputes/{id}/files/{file}", s.disputeFile)
+	api("POST /ops/api/tenants/{tenant}/disputes/{id}/filed", s.disputeFiled)
 	api("GET /ops/api/tenants/{tenant}/risk-reviews", s.riskReviews)
 	api("POST /ops/api/tenants/{tenant}/risk-reviews/{id}/resolve", s.resolveRiskReview)
 	api("GET /ops/api/tenants/{tenant}/recon-exceptions", s.reconExceptions)
@@ -412,6 +416,54 @@ func (s *Server) decideCase(w http.ResponseWriter, r *http.Request, op *operator
 		return
 	}
 	writeJSON(w, http.StatusOK, c)
+}
+
+// disputes are the chargebacks in one of payments.DisputeViews (runbook §4.6).
+func (s *Server) disputes(w http.ResponseWriter, r *http.Request, _ *operator) {
+	q := r.URL.Query()
+	l, more, err := s.svc.DisputeQueue(r.Context(), r.PathValue("tenant"), q.Get("view"), q.Get("starting_after"))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, page[payments.DisputeRow]{l, more})
+}
+
+func (s *Server) dispute(w http.ResponseWriter, r *http.Request, _ *operator) {
+	c, err := s.svc.GetDisputeCase(r.Context(), r.PathValue("tenant"), r.PathValue("id"))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, c)
+}
+
+// disputeFile downloads a document the shop sent.
+func (s *Server) disputeFile(w http.ResponseWriter, r *http.Request, _ *operator) {
+	f, content, err := s.svc.ReadDisputeFile(r.Context(), r.PathValue("tenant"), r.PathValue("id"), r.PathValue("file"))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.Header().Set("Content-Type", f.ContentType)
+	w.Header().Set("Content-Disposition", `attachment; filename="`+f.Name()+`"`)
+	_, _ = w.Write(content) // #nosec G705 -- a PDF, JPEG or PNG, served as a download with nosniff
+}
+
+func (s *Server) disputeFiled(w http.ResponseWriter, r *http.Request, op *operator) {
+	var in struct{ Reference string }
+	if !decode(w, r, &in) {
+		return
+	}
+	reference, ok := reason(w, r, "reference", in.Reference)
+	if !ok {
+		return
+	}
+	if _, err := s.svc.FileDispute(r.Context(), r.PathValue("tenant"), r.PathValue("id"), reference, op.Email); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	s.dispute(w, r, op)
 }
 
 func (s *Server) riskReviews(w http.ResponseWriter, r *http.Request, _ *operator) {

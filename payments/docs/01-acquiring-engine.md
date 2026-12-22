@@ -533,39 +533,52 @@ A card-present cryptogram is never re-sent once it may have reached an issuer: a
 
 ```mermaid
 stateDiagram-v2
-  [*] --> ALERT: pre-dispute alert (Visa RDR/Order Insight, Ethoca)
-  ALERT --> RESOLVED_REFUND: auto-refund rule matches
-  ALERT --> DISPUTE_OPENED: no action / rule says fight
-  [*] --> DISPUTE_OPENED: chargeback (Visa VROL, Mastercard Mastercom)
-  DISPUTE_OPENED --> EVIDENCE_REQUIRED: merchant notified
-  EVIDENCE_REQUIRED --> ACCEPTED: merchant accepts / deadline passes
-  EVIDENCE_REQUIRED --> REPRESENTED: evidence submitted (second presentment)
-  REPRESENTED --> WON: issuer accepts
-  REPRESENTED --> PRE_ARBITRATION: issuer pre-arbitrates
-  PRE_ARBITRATION --> ACCEPTED
-  PRE_ARBITRATION --> ARBITRATION: platform escalates (fee risk)
-  ARBITRATION --> WON
-  ARBITRATION --> LOST
-  ACCEPTED --> [*]
-  WON --> [*]
-  LOST --> [*]
-  RESOLVED_REFUND --> [*]
+  [*] --> evidence_required: chargeback
+  [*] --> represented: chargeback of money that had all gone back already
+  evidence_required --> represented: the merchant answers, or its draft is sent at the deadline
+  evidence_required --> accepted: the merchant gives up, or the time runs out
+  evidence_required --> won: the issuer takes it back
+  represented --> won
+  represented --> lost
+  represented --> pre_arbitration: the issuer insists
+  pre_arbitration --> won
+  pre_arbitration --> lost
+  accepted --> [*]
+  won --> [*]
+  lost --> [*]
 ```
 
-Response deadlines and evidence requirements are loaded from per-scheme, per-reason-code rule tables, never hard-coded. The dispute service keeps the clock and escalates to operations at 50% and 80% of the window.
+A chargeback arrives in the sponsor's file. The scheme has already taken the money from the acquirer, so the platform takes it from the merchant at once. Then:
+
+- **The deadline.** Each notice carries its own. The sponsor's converter sets it from the scheme's rules for that reason, a few days early so that operations can still file. The platform reminds the merchant when half and when four fifths of the time have passed, by webhook and by private message ([03 §5](03-nostr-layer.md#5-merchant-notifications)). After the second reminder the dispute is in the operators' queue as well, so somebody can call.
+- **When the time runs out**, a saved draft is sent as it is. Without a draft, the merchant has given the amount up.
+- **Money that went back already.** A customer who was refunded and disputes the sale all the same would be paid twice. The platform contests what had gone back (refunds, a cancellation, an earlier chargeback) whatever the merchant does: at once when that is the whole amount, and otherwise when the merchant gives up the rest or lets the time run out.
+- **Filing.** An answer reaches the scheme when operations files it through the sponsor, on the same day, and notes the sponsor's reference ([runbook §4.6](../integration/operations-runbook.md#46-chargebacks)). `goonerspay_disputes_unfiled` counts the answers that wait for longer.
+- **The end.** The sponsor's file says `won`, `lost` or `pre_arbitration`. A win can bring back only a part. What follows a pre-arbitration is decided with the sponsor: the platform has no step for arbitration until the sponsor's interface for it is known.
+
+The alerts some issuers send before a chargeback (Ethoca, Verifi) are refunded on arrival and never become a dispute ([02 §5.0a](02-api-reference.md#50a-pre-dispute-alerts)).
 
 ### 7.2 Automated evidence
 
-The platform holds evidence most acquirers lack, so it pre-assembles a case for every dispute:
+The platform holds evidence most acquirers lack. Every dispute carries what it knows of the sale (`auto_evidence`, [02 §5](02-api-reference.md#5-disputes)):
 
 | Evidence | Source | Strongest against |
 |----------|--------|-------------------|
-| EMV chip/contactless read with ARQC, ATC and CVM results | Authorization log (DE 55) | Counterfeit and card-present fraud reasons, where the EMV liability shift protects a chip-read acquirer |
-| Device attestation verdict and on-device risk score at the tap | MPoC attestation ([05 §2.4](05-mobile.md#24-attestation-and-device-integrity)) | "Not me" claims on card-present |
-| Signed receipt delivered to the customer, and whether it was claimed | Nostr receipt event and claim log ([03 §3](03-nostr-layer.md#3-receipts)) | "Not recognized", processing errors |
-| 3DS authentication result (ECI, CAVV) | 3DS server | Card-not-present fraud (liability shift) |
-| Prior undisputed transactions with matching device or IP (Visa Compelling Evidence 3.0) | Risk store, keyed by PAR | Card-not-present fraud on returning customers |
-| Delivery proof, order details | Merchant upload via API | Merchandise not received |
+| How the card was read, what its chip signed (cryptogram, counter, the data they cover), whether the issuer checked a PIN, and the approval's codes | The authorization (DE 22, 37, 38, 52 and 55). The issuer checks the cryptogram before it approves, and only the real chip can make one | Counterfeit fraud, "no authorization" |
+| The phone the card was held to: the verdict on it and its keys, what it found of itself at that sale, and the entries it signed about it | Attestation ([05 §2.4](05-mobile.md#24-attestation-and-device-integrity)), the fraud shield ([07 §3](07-enhancements.md#39-what-the-reference-implementation-builds)), the terminal's journal ([03 §7.1](03-nostr-layer.md#71-hash-chained-journal)) | "Not me" on card-present sales |
+| The signed receipt: when it was sent, and when its link was first opened | The receipt and its page ([03 §3.2](03-nostr-layer.md#32-claim-by-qr)) | "Not recognized", processing errors |
+| What the customer had got back before, with the codes the issuer finds each refund by, and other disputes of the same sale | The ledger's refunds, cancellations and disputes | "Refund not received", a sale disputed twice |
+| The same card's earlier sales at the merchant that nobody disputed | Payments, by the card's token in the vault | "Not recognized" by a returning customer |
+| Proof of delivery, the order, what was agreed | The merchant's own documents: up to five, each a PDF, JPEG or PNG of up to 4 MiB | Merchandise not received, or not as described |
+
+`recommendation` says what an answer would rest on: `represent` when the platform's own evidence meets the customer's reason, `add_evidence` when only the merchant's documents can, `accept` when nothing the platform holds does. An answer that is sent keeps the evidence as it was that day.
+
+What it does not do:
+
+- **It cannot say who opened a receipt.** The terminal shows the link to the customer, but the merchant could open it too. The time is a sign, not a proof.
+- **It has no 3-D Secure result and no Compelling Evidence 3.0.** Both answer disputes of card-not-present sales, which are not built ([§4](#4-emv-3-d-secure-card-not-present)).
+- **It never shows the card's number, name or expiry.** Documents can show customers' names and addresses: they are encrypted, and deleted 180 days after the dispute has ended.
+- Sales approved before the platform began to keep the chip's data (migration 0041) show the approval's codes only.
 
 ### 7.3 Monitoring programmes
 

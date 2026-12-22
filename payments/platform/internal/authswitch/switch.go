@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/monolito123/Gooners/payments/platform/internal/scheme"
+	"github.com/monolito123/Gooners/payments/platform/pkg/emv"
 	"github.com/monolito123/Gooners/payments/platform/pkg/iso8583"
 )
 
@@ -94,6 +95,12 @@ func (s *Switch) Authorize(ctx context.Context, r Request) (Result, error) {
 		EntryMode: r.Card.EntryMode, PANRef: r.Card.PANRef, Expiry: r.Card.Expiry,
 		MerchantMID: r.Merchant.SchemeMID, MCC: r.Merchant.MCC, MerchantName: r.Merchant.Name, MerchantCity: r.Merchant.City,
 		AcquirerID: r.AcquirerID, Status: StatusReceived,
+	}
+	if r.Kind == Purchase && r.Channel == "card_present" {
+		rec.Chip, rec.CVM = emv.Evidence(r.Card.EMVHex, r.Card.AID), "no_cvm"
+		if r.Card.PINBlockHex != "" {
+			rec.CVM = "online_pin"
+		}
 	}
 	existing, err := s.store.Begin(ctx, rec)
 	if err != nil {

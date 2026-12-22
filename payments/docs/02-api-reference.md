@@ -628,39 +628,88 @@ The CVC is used for one verification and never stored (PCI DSS v4.0.1 requiremen
 {
   "id": "dp_01JBP7D8E9F0G1H2J3K4M5M6N7",
   "object": "dispute",
-  "payment_intent_id": "pi_01JBK3T2W8C9M4N5P6Q7R8S9TA",
+  "payment_intent_id": "pi_01JBK3Z9Y8X7W6V5T4S3R2Q1P0",
+  "merchant_id": "mer_01JB8Z2K5D6F7G8H9J0K1M2N3P",
   "scheme": "visa",
   "network_case_id": "VCR-2026-11-0458812",
-  "reason_code": "10.4",
+  "reason_code": "10.3",
   "category": "fraud",
   "amount": 12990,
   "currency": "BRL",
   "status": "evidence_required",
   "evidence_due_at": "2026-11-18T23:59:59Z",
-  "ledger": { "held_from_account": "acc_01JB9SE77ER000000000000001", "amount": 12990 },
+  "ledger": { "held_from_account": "acc_01JB9SE77ER000000000000001", "amount": 12990, "from_balance": 12990, "owed_by_merchant": 0 },
   "auto_evidence": {
-    "three_ds": { "trans_status": "Y", "eci": "05", "liability_shift": true },
-    "nostr_receipt": { "delivered": true, "claimed_by_customer": true },
-    "compelling_evidence_3": { "eligible": true, "prior_transactions": 2 }
+    "card_present": {
+      "authorized_at": "2026-10-29T17:42:10Z",
+      "entry_mode": "071",
+      "cvm": "no_cvm",
+      "aid": "A0000000031010",
+      "atc": 57,
+      "cryptogram": "A1B2C3D4E5F60708",
+      "chip_data": { "4F": "A0000000031010", "9F26": "A1B2C3D4E5F60708", "9F27": "80", "9F36": "0039", "9F37": "C0FFEE11", "9A": "261029" },
+      "terminal_id": "TP000418",
+      "rrn": "630217004211",
+      "authorization_code": "B7K2Q9",
+      "network_transaction_id": "386302175513210",
+      "statement_name": "Café Aurora"
+    },
+    "device": { "platform": "android", "model": "Pixel 9", "integrity": { "verdict": "verified", "method": "android_key_attestation", "security_level": "strongbox" }, "risk_level": "low" },
+    "journal": [{ "type": "auth_result", "at": "2026-10-29T17:42:11Z", "event_id": "a14d60ce8cf49c2c466a55a184869f29ef6954e6383144abe702bbec4c74e02b" }],
+    "nostr_receipt": { "event_id": "ff03851857ec49e831e63ce49a5b0ccb445983b0353c74e2a9a0f1df7ec68ee2", "sent_at": "2026-10-29T17:42:11Z", "opened_at": "2026-10-29T17:42:35Z" },
+    "earlier_sales": { "count": 3, "first_at": "2026-09-02T12:10:44Z", "last_at": "2026-10-21T18:03:09Z" }
   },
-  "recommendation": "represent"
+  "recommendation": "represent",
+  "files": [],
+  "created_at": "2026-11-08T12:00:03Z"
 }
 ```
 
-`POST /v1/disputes/{id}/evidence`:
+Each part of `auto_evidence` is there when there is something to say: `refunds` (with `already_returned`, how much of the disputed amount the customer had got back before) and `other_disputes` of the same sale too. The parts, and what they are good for, are in [01 §7.2](01-acquiring-engine.md#72-automated-evidence).
+
+`POST /v1/disputes/{id}/files` adds a document. Its bytes are the body (not a form): a PDF, a JPEG or a PNG of up to 4 MiB. A dispute takes five:
+
+```bash
+curl https://api.sandbox.goonerspay.example/v1/disputes/dp_01JBP7D8E9F0G1H2J3K4M5M6N7/files \
+  -H "Authorization: Bearer $GOONERSPAY_KEY" -H "Idempotency-Key: 01JBP89Z8Y7X6W5V4T3S2R1Q0P" \
+  -H "Content-Type: application/pdf" --data-binary @entrega.pdf
+```
 
 ```json
 {
-  "files": ["file_01JBP8A1B2C300000000000000", "file_01JBP8A1B2C400000000000000"],
-  "explanation": "Compra autenticada com 3DS (ECI 05). Cliente reclamou o recibo assinado.",
+  "id": "file_01JBP8A1B2C3D4E5F6G7H8J9K0",
+  "object": "dispute_file",
+  "content_type": "application/pdf",
+  "size": 48213,
+  "sha256": "5d41c2a0c7f1f1b0a1f2e9b5f9f0b6b0e1a94a8fe5ccb19ba61c4c0873d391e9",
+  "created_at": "2026-11-09T14:21:40Z"
+}
+```
+
+`GET /v1/disputes/{id}/files/{file}` downloads it, and `DELETE` takes it back while the dispute has no answer. Documents are encrypted, and deleted 180 days after the dispute has ended.
+
+`POST /v1/disputes/{id}/evidence` answers:
+
+```json
+{
+  "files": ["file_01JBP8A1B2C3D4E5F6G7H8J9K0"],
+  "explanation": "O cliente retirou o pedido no balcão e assinou a nota de entrega.",
   "use_auto_evidence": true,
   "submit": true
 }
 ```
 
-`POST /v1/disputes/{id}/accept` accepts liability. The held amount is debited for good ([04 §3.4](04-serverless-backend.md#34-posting-catalogue)).
+- Without `files`, all the dispute's documents go with the answer.
+- Without `submit`, the answer is a draft: the next one replaces it, and at the deadline the last one is sent as it is.
+- An answer that is sent is final. `represented_amount` says how much of the dispute it contests, and `filed_at` when operations filed it with the card scheme.
 
-The amount is taken from the merchant when the chargeback arrives, because the scheme debits the acquirer at once. If the available balance is short, the difference is booked as owed by the merchant (`ledger.owed_by_merchant`) and recovered from its next credits. While a dispute is open, refunds on the payment are refused with `409`: the cardholder already has the money back. `GET /v1/disputes` filters by `status` and `merchant_id`. A dispute still in `evidence_required` at `evidence_due_at` is accepted automatically, after a `dispute.evidence_due_soon` warning 48 hours before. Operations files representments with the sponsor and imports the outcomes ([operations runbook §4.6](../integration/operations-runbook.md#46-chargebacks)).
+`POST /v1/disputes/{id}/accept` gives the amount up: the customer keeps it ([04 §3.4](04-serverless-backend.md#34-posting-catalogue)).
+
+**Money.** The amount is taken from the merchant when the chargeback arrives, because the scheme debits the acquirer at once. If the available balance is short, the difference is booked as owed by the merchant (`ledger.owed_by_merchant`) and recovered from its next credits. While a dispute is open, refunds on the payment are refused with `409`: the cardholder already has the money back. `recovered_amount` is what a win brought back, which can be less than the amount.
+
+**What the platform does by itself.** It sends `dispute.evidence_due_soon` when half and when four fifths of the time to answer have passed. At `evidence_due_at` it sends the draft, or accepts the dispute when there is none. It contests what the customer had got back before the dispute, whatever the merchant answers: at once when that is everything (`dispute.opened` then carries `status: represented`), or, when it is a part, once the merchant has given up the rest (`dispute.represented`, with that part as `represented_amount`).
+
+`GET /v1/disputes` filters by `status` and `merchant_id`. Operations files the answers with the sponsor and imports how they ended ([operations runbook §4.6](../integration/operations-runbook.md#46-chargebacks)).
 
 ### 5.0a Pre-dispute alerts
 
@@ -1264,7 +1313,9 @@ Receivers must reject timestamps more than 5 minutes old, compare signatures in 
 | `payment_intent.authorized` / `.captured` / `.failed` / `.canceled` | State transitions (§4.1). `.canceled` carries the `reason`, when there is one: the caller's, `expired` or `compliance` |
 | `payment_intent.late_payment` | A Pix arrived after its payment had ended, and goes back to the payer: `amount`, `end_to_end_id` and `cause` (`canceled`, `paid_twice`) (§4.4) |
 | `refund.succeeded` / `.failed` | Refund outcome |
-| `dispute.opened` / `.evidence_due_soon` / `.won` / `.lost` | Dispute lifecycle ([01 §7](01-acquiring-engine.md#7-disputes-and-chargebacks)) |
+| `dispute.opened` / `.won` / `.lost` | A chargeback arrived; how it ended ([01 §7](01-acquiring-engine.md#7-disputes-and-chargebacks)). `.opened` carries the `status`: `represented` when the platform has already answered it, because the money had gone back |
+| `dispute.evidence_due_soon` | Half, and later four fifths, of the time to answer a dispute have passed (§5) |
+| `dispute.represented` | The merchant gave a dispute up, or its time ran out, and the platform contests what the customer had already got back (§5) |
 | `payout.paid` / `.failed` | What became of a payout (§7.2): `end_to_end_id`; or `reason`, with the amount in the balance again |
 | `settlement.published` | Daily statement signed and published to Nostr |
 | `payment_method.updated` | Network token lifecycle update (new expiry, reissued card) |
@@ -1709,6 +1760,8 @@ An invalid payload or an address that is not the platform's answers `{"status": 
 | POST | `/v1/payment-methods` | vault | publishable key / mTLS | Key | Planned (CDE) |
 | DELETE | `/v1/payment-methods/{id}` | vault | `payments:write` | Yes | Planned; deletes network tokens too |
 | GET | `/v1/disputes` · `/v1/disputes/{id}` | api | `disputes:write` | Yes | |
+| POST | `/v1/disputes/{id}/files` | api | `disputes:write` | Key | A document as the body, up to 4 MiB |
+| GET · DELETE | `/v1/disputes/{id}/files/{file}` | api | `disputes:write` | Yes | Deleting ends with the answer |
 | POST | `/v1/disputes/{id}/evidence` · `/accept` | api | `disputes:write` | Key | |
 | GET | `/v1/risk/reviews` · `/{id}` | api | `risk:read` | Yes | Held sales and frozen terminals |
 | POST | `/v1/risk/reviews/{id}/resolve` | api | `risk:write` | Key | Audited |

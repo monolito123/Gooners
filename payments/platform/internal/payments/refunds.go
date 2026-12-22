@@ -213,9 +213,9 @@ func refundable(ctx context.Context, q querier, tenantID, paymentIntentID, lock 
 	}
 	var open bool
 	var lost int64
-	if err := q.QueryRow(ctx, `SELECT COALESCE(bool_or(status = ANY($3)), false), COALESCE(sum(amount) FILTER (WHERE status = ANY($4)), 0)::bigint
+	if err := q.QueryRow(ctx, `SELECT COALESCE(bool_or(status = ANY($3)), false), COALESCE(sum(amount - recovered) FILTER (WHERE status = ANY($4)), 0)::bigint
 		FROM disputes WHERE tenant_id = $1 AND payment_intent_id = $2`, tenantID, paymentIntentID,
-		[]string{DisputeEvidenceRequired, DisputeRepresented, DisputePreArbitration}, []string{DisputeAccepted, DisputeLost}).Scan(&open, &lost); err != nil {
+		[]string{DisputeEvidenceRequired, DisputeRepresented, DisputePreArbitration}, []string{DisputeAccepted, DisputeLost, DisputeWon}).Scan(&open, &lost); err != nil {
 		return 0, err
 	}
 	if open {

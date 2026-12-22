@@ -432,7 +432,7 @@ func (s *Service) AuthorizeTerminal(ctx context.Context, tenantID string, ta Ter
 		CurrencyNumeric: s.cfg.CurrencyNumeric, Channel: "card_present", TerminalID: ta.TerminalID, TerminalSTAN: ta.TerminalSTAN,
 		TerminalLocal: ta.LocalTime, AcquirerID: s.cfg.AcquirerID, MDRCents: mdr, InterchangeCents: ic,
 		Card: authswitch.Card{PAN: card.PAN, PANRef: stored.Token, Expiry: card.Expiry, Track2: card.Track2, PANSequence: card.PANSequence,
-			EntryMode: "071", EMVHex: card.EMVHex, PINBlockHex: card.PINBlockHex, Funding: funding, Brand: brand},
+			EntryMode: "071", EMVHex: card.EMVHex, AID: card.AID, PINBlockHex: card.PINBlockHex, Funding: funding, Brand: brand},
 		Merchant: authswitch.Merchant{SchemeMID: m.SchemeMID, MCC: m.MCC, Name: firstNonEmpty(pi.descriptor, m.TradeName), City: m.City, Country: "BR"},
 	})
 	card = carddata.Card{} // drop clear card data as soon as the switch has it

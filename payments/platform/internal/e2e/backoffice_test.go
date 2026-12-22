@@ -126,7 +126,7 @@ func TestBackOffice(t *testing.T) {
 		resp.Header.Get("Referrer-Policy") != "no-referrer" || resp.Header.Get("Strict-Transport-Security") == "" {
 		t.Fatalf("the app: %s %v %s", resp.Request.URL, resp.Header, page)
 	}
-	for _, f := range []string{"tokens.css", "style.css", "icons.js", "icon-paths.js", "ops.css", "app.js"} {
+	for _, f := range []string{"tokens.css", "style.css", "icons.js", "icon-paths.js", "evidence.js", "ops.css", "app.js"} {
 		resp, err := anon.Get(public + "/ops/" + f)
 		if err != nil || resp.StatusCode != 200 {
 			t.Fatalf("%s: %v %v", f, resp, err)
@@ -335,13 +335,51 @@ func TestBackOffice(t *testing.T) {
 		t.Fatalf("after raising the tier: %v", rk)
 	}
 
+	// An answer to a chargeback: downloaded, filed with the sponsor, and noted with its reference.
+	_, till := st.call("POST", "/v1/terminals", map[string]any{"merchant_id": clean, "type": "mpoc_cots"}, 201)
+	sold, _ := st.settled(clean, str(till["terminal_id"]), 4000)
+	dp := st.chargeback("CASE-BO", sold, "fraud", 4000)
+	doc := str(st.document(dp.ID, pdf, 201)["id"])
+	if l := do(ops, "GET", base+"/disputes?view=unanswered", nil, 200)["data"].([]any); len(l) != 1 || l[0].(map[string]any)["id"] != dp.ID {
+		t.Fatalf("unanswered disputes: %v", l)
+	}
+	do(ops, "GET", base+"/disputes?view=all", nil, 422)
+	do(ops, "POST", base+"/disputes/"+dp.ID+"/filed", map[string]any{"reference": "SP-1"}, 409)
+	st.call("POST", "/v1/disputes/"+dp.ID+"/evidence", map[string]any{"explanation": "o cliente estava na loja", "submit": true}, 200)
+	for _, r := range do(ops, "GET", "/ops/api/queue", nil, 200)["data"].([]any) {
+		if r := r.(map[string]any); r["tenant_id"] == tenant && (r["disputes_to_file"] != 1.0 || r["disputes_unanswered"] != 0.0) {
+			t.Fatalf("the queue: %v", r)
+		}
+	}
+	if c := do(ops, "GET", base+"/disputes/"+dp.ID, nil, 200); c["merchant"].(map[string]any)["cnpj"] != "12345678000195" || c["evidence"].(map[string]any)["explanation"] != "o cliente estava na loja" || len(c["files"].([]any)) != 1 {
+		t.Fatalf("the case: %v", c)
+	}
+	download, err := ops.Get(public + base + "/disputes/" + dp.ID + "/files/" + doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content, _ := io.ReadAll(download.Body)
+	download.Body.Close()
+	if h := download.Header; !bytes.Equal(content, pdf) || h.Get("Content-Type") != "application/pdf" || h.Get("Content-Disposition") != `attachment; filename="`+doc+`.pdf"` || h.Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("the document: HTTP %d %v %s", download.StatusCode, h, content)
+	}
+	do(anon, "GET", base+"/disputes/"+dp.ID+"/files/"+doc, nil, 401)
+	do(ops, "GET", strings.Replace(base, tenant, tenantB, 1)+"/disputes/"+dp.ID+"/files/"+doc, nil, 404)
+	do(ops, "POST", base+"/disputes/"+dp.ID+"/filed", map[string]any{"reference": " "}, 422)
+	if c := do(ops, "POST", base+"/disputes/"+dp.ID+"/filed", map[string]any{"reference": "SP-1"}, 200); c["filed_by"] != "ana@goonerspay.example" || c["filed_reference"] != "SP-1" || str(c["filed_at"]) == "" {
+		t.Fatalf("filed: %v", c)
+	}
+	if l := do(ops, "GET", base+"/disputes?view=to_file", nil, 200)["data"].([]any); len(l) != 0 || !audited("ana@goonerspay.example", "dispute.filed", dp.ID) {
+		t.Fatalf("still to file: %v, or the audit trail lacks it", l)
+	}
+
 	// The audit trail, filtered, and its chain intact.
 	rows := do(ops, "GET", "/ops/api/audit?tenant="+tenant+"&actor=ana@goonerspay.example", nil, 200)["data"].([]any)
 	actions := []string{}
 	for _, r := range rows {
 		actions = append(actions, r.(map[string]any)["action"].(string))
 	}
-	for _, want := range []string{"merchant.status", "merchant.kyb_recheck", "api_key.revoke", "terminal.revoke", "recon.resolve", "merchant.risk_reason_cleared", "merchant.tier"} {
+	for _, want := range []string{"merchant.status", "merchant.kyb_recheck", "api_key.revoke", "terminal.revoke", "recon.resolve", "merchant.risk_reason_cleared", "merchant.tier", "dispute.filed"} {
 		if !strings.Contains(strings.Join(actions, ","), want) {
 			t.Errorf("the trail lacks %s: %v", want, actions)
 		}

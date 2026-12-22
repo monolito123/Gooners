@@ -94,6 +94,9 @@ for (const [path, ops] of Object.entries(oas.paths)) {
       header.push({ key: 'Content-Type', value: 'application/json' });
       const schema = body['application/json'].schema;
       request.body = { mode: 'raw', raw: JSON.stringify(fromDocs(schema) ?? sample(schema), null, 2), options: { raw: { language: 'json' } } };
+    } else if (body?.['application/pdf']) {
+      header.push({ key: 'Content-Type', value: 'application/pdf' });
+      request.body = { mode: 'file', file: {} }; // the person picks a document
     }
     // Open routes authenticate their own way: an enrollment code, a NIP-98 event, a signature.
     if (Array.isArray(op.security) && op.security.length === 0) request.auth = { type: 'noauth' };

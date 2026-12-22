@@ -78,6 +78,7 @@ type Server struct {
 	log      *slog.Logger
 	perKey   *limiter
 	failures *limiter
+	opened   *limiter // receipts opened, per address
 }
 
 // New returns a server.
@@ -95,7 +96,7 @@ func New(cfg Config, svc *payments.Service, pool *pgxpool.Pool, log *slog.Logger
 		cfg.AuthFailuresPerMinute = 30
 	}
 	return &Server{cfg: cfg, svc: svc, pool: pool, log: log,
-		perKey: newLimiter(cfg.RatePerSecond, cfg.RateBurst), failures: newLimiter(cfg.AuthFailuresPerMinute/60, cfg.AuthFailuresPerMinute)}
+		perKey: newLimiter(cfg.RatePerSecond, cfg.RateBurst), failures: newLimiter(cfg.AuthFailuresPerMinute/60, cfg.AuthFailuresPerMinute), opened: newLimiter(5, 60)}
 }
 
 type principal struct {
@@ -146,6 +147,7 @@ func (s *Server) Handler() http.Handler {
 	claim := console.ClaimHandler(s.cfg.Nostr.Relays)
 	mux.Handle("GET /c", claim)
 	mux.Handle("GET /c/", claim)
+	mux.HandleFunc("POST /c/opened", s.receiptOpened)
 
 	handle := func(pattern string, h http.Handler) {
 		if !strings.HasPrefix(pattern, "GET ") {
@@ -201,6 +203,9 @@ func (s *Server) Handler() http.Handler {
 	route("GET /v1/disputes", "disputes:write", false, s.listDisputes)
 	route("GET /v1/dispute-alerts", "disputes:write", false, s.listDisputeAlerts)
 	route("GET /v1/disputes/{id}", "disputes:write", false, s.getDispute)
+	route(uploadRoute, "disputes:write", true, s.addDisputeFile)
+	route("GET /v1/disputes/{id}/files/{file}", "disputes:write", false, s.readDisputeFile)
+	route("DELETE /v1/disputes/{id}/files/{file}", "disputes:write", false, s.deleteDisputeFile)
 	route("POST /v1/disputes/{id}/evidence", "disputes:write", true, s.disputeEvidence)
 	route("POST /v1/disputes/{id}/accept", "disputes:write", true, s.acceptDispute)
 	route("GET /v1/crypto/markets", "assets:read", false, s.cryptoMarkets)
@@ -456,10 +461,19 @@ func secureHeaders(next http.Handler) http.Handler {
 	})
 }
 
+// uploadRoute takes a document as it is, and so more than MaxBody.
+const uploadRoute = "POST /v1/disputes/{id}/files"
+
 // limitBody caps request bodies; handlers answer 413 when the cap is hit.
 func limitBody(next http.Handler) http.Handler {
+	uploads := http.NewServeMux()
+	uploads.HandleFunc(uploadRoute, func(http.ResponseWriter, *http.Request) {})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r.Body = http.MaxBytesReader(w, r.Body, MaxBody)
+		limit := int64(MaxBody)
+		if _, pattern := uploads.Handler(r); pattern == uploadRoute {
+			limit = payments.MaxDisputeFile
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		next.ServeHTTP(w, r)
 	})
 }
@@ -725,8 +739,8 @@ func (s *Server) idempotent(next http.HandlerFunc, secret bool) http.HandlerFunc
 			return
 		}
 		body, err := io.ReadAll(r.Body)
-		if tooLarge(err) {
-			problem(w, r, http.StatusRequestEntityTooLarge, "body-too-large", "Request body too large", "the limit is 1 MiB")
+		if mbe := (*http.MaxBytesError)(nil); errors.As(err, &mbe) {
+			problem(w, r, http.StatusRequestEntityTooLarge, "body-too-large", "Request body too large", fmt.Sprintf("the limit is %d MiB", mbe.Limit>>20))
 			return
 		}
 		if err != nil {

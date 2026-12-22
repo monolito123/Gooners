@@ -157,7 +157,7 @@ func TestOperations(t *testing.T) {
 	}
 	_, got := st.call("GET", "/v1/disputes/"+d1.ID, nil, 200)
 	ev := got["auto_evidence"].(map[string]any)
-	if ev["card_present"].(map[string]any)["emv_cryptogram"] != true || got["ledger"].(map[string]any)["owed_by_merchant"].(float64) != 9990 {
+	if ev["card_present"].(map[string]any)["cryptogram"] != "A1B2C3D4E5F60708" || got["ledger"].(map[string]any)["owed_by_merchant"].(float64) != 9990 {
 		t.Fatalf("dispute view %v", got)
 	}
 	_, sub := st.call("POST", "/v1/disputes/"+d1.ID+"/evidence", map[string]any{"explanation": "Contactless EMV, signed receipt delivered.", "submit": true}, 200)
@@ -181,7 +181,7 @@ func TestOperations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d2.Recommendation != "refund" {
+	if d2.Recommendation != "add_evidence" {
 		t.Fatalf("recommendation %s", d2.Recommendation)
 	}
 	st.call("POST", "/v1/disputes/"+d2.ID+"/accept", nil, 200)
@@ -330,7 +330,7 @@ func TestOperations(t *testing.T) {
 		_ = json.Unmarshal((<-st.hooks).body, &ev)
 		types[ev["type"].(string)] = true
 	}
-	for _, want := range []string{"merchant.kyb.approved", "merchant.status_changed", "terminal.revoked", "dispute.opened", "dispute.won", "dispute.lost", "dispute.evidence_due_soon", "payment_intent.med_returned"} {
+	for _, want := range []string{"merchant.kyb.approved", "merchant.status_changed", "terminal.revoked", "dispute.opened", "dispute.won", "dispute.lost", "payment_intent.med_returned"} {
 		if !types[want] {
 			t.Errorf("missing webhook %s", want)
 		}

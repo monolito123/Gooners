@@ -44,6 +44,7 @@ type Card struct {
 	PANSequence string
 	EntryMode   string // DE 22, e.g. 071 contactless chip
 	EMVHex      string // DE 55 TLV, hex
+	AID         string // the application the reader selected, hex
 	PINBlockHex string // translated PIN block, hex
 	Funding     string // credit, debit, prepaid
 	Brand       string // visa, mastercard, elo, …
@@ -125,8 +126,12 @@ type Record struct {
 	AuthCode        string
 	NetworkTxnID    string
 	ReversedAmount  int64
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	// CVM is how the cardholder was verified (online_pin, or no_cvm); Chip what the chip signed. They are
+	// the evidence of a disputed sale: the switch only writes them.
+	CVM       string
+	Chip      map[string]string
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 // Reversal is a store-and-forward item: a 0400 (or, after MaxReversalAge, a 0420 advice)

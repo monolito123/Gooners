@@ -1,6 +1,6 @@
 // The receipt claim page's cryptography (docs/03 §3.2): the one-time claim key from the URL
 // fragment signs the relay's NIP-42 challenge and opens the gift wrap (NIP-59) and the seal
-// inside it with NIP-44 version 2. Nothing leaves the browser. This module runs in Node too:
+// inside it with NIP-44 version 2. The key never leaves the browser. This module runs in Node too:
 // tools/check.mjs holds it to the signed examples and to nostr-tools.
 
 import { hex, unhex, sha256, verifyEvent, secp256k1 as C } from '../verify.js';
@@ -46,6 +46,13 @@ export async function signEvent(ev, secretHex, aux = random(32)) {
   out.id = hex(msg);
   out.sig = hex(concat(C.bytes32(R[0]), C.bytes32(C.mod(k + e * d, C.N))));
   return out;
+}
+
+/** The Authorization header that signs a request (NIP-98) with secretHex. */
+export async function httpAuth(url, method, body, secretHex) {
+  const tags = [['u', url], ['method', method], ['payload', hex(await sha256(enc.encode(body)))]];
+  const ev = await signEvent({ kind: 27235, created_at: Math.floor(Date.now() / 1000), tags }, secretHex);
+  return 'Nostr ' + btoa(JSON.stringify(ev));
 }
 
 async function hmac(key, ...data) {

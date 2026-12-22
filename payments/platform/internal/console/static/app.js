@@ -6,6 +6,7 @@
 import * as verify from './verify.js';
 import { icon } from './icons.js';
 import { salesChart, methodMix } from './chart.js';
+import * as dispute from './evidence.js';
 import { chartFamily, dayView, methodName, parseQuantity, parseReais, periodView, statusOf } from './format.js';
 
 // ---------------------------------------------------------------- state and API
@@ -41,9 +42,10 @@ const unanswered = new Map();
 
 async function api(method, path, body) {
   const headers = { Authorization: 'Bearer ' + S.key };
-  const sent = body === undefined ? undefined : JSON.stringify(body);
-  const request = `${method} ${path} ${sent}`;
-  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const file = body instanceof File;
+  const sent = body === undefined || file ? body : JSON.stringify(body);
+  const request = `${method} ${path} ${file ? [body.name, body.size, body.lastModified].join() : sent}`;
+  if (body !== undefined) headers['Content-Type'] = file ? body.type : 'application/json';
   if (method === 'POST') {
     headers['Idempotency-Key'] = unanswered.get(request) ?? crypto.randomUUID();
     unanswered.set(request, headers['Idempotency-Key']);
@@ -52,6 +54,7 @@ async function api(method, path, body) {
   let text;
   try {
     r = await fetch(path, { method, headers, body: sent });
+    if (r.ok && r.headers.has('Content-Disposition')) return await r.blob(); // a document
     text = await r.text();
   } catch {
     throw new ApiError(0, { title: 'Sem resposta' });
@@ -85,13 +88,17 @@ function explain(e) {
       if (e.body && e.body.code === 'payouts_frozen') return ['As saídas de dinheiro deste lojista estão paradas.', 'Nada saiu. ' + frozenUntil((/until (\S+Z)/.exec(d) || [])[1])];
       if (e.body && e.body.code === 'cancel_window_closed') return ['Esta venda não pode mais ser cancelada.', 'O cancelamento só vale no dia da venda. Faça um estorno: o cliente recebe o dinheiro de volta do mesmo jeito.'];
       if (e.body && e.body.code === 'already_paid') return ['O cliente já tinha pago.', 'A venda está concluída. Se for o caso, faça um estorno.'];
+      if (/a dispute takes \d+ files/.test(d)) return ['Já são cinco documentos.', 'Apague um para juntar outro.'];
       if (e.body && e.body.code === 'idempotency_in_progress') return ['O pedido anterior ainda está sendo feito.', 'Espere um instante e tente de novo: ele não é feito duas vezes.'];
       return ['Não foi possível agora.', d];
+    case 413: return ['O documento é grande demais.', 'Nada foi guardado. Cada documento pode ter até 4 MB.'];
     case 410: return ['Expirou.', 'Peça uma nova cotação; o preço anterior não vale mais.'];
     case 422:
       if (e.body && e.body.code === 'travel_rule_rejected') return ['A instituição de destino recusou a transferência.', 'Nada foi enviado. Confira com o destinatário o nome e a conta informados. ' + d];
       if (e.body && e.body.code === 'refund_failed') return ['O estorno foi recusado.', 'O cliente não recebeu nada, e o valor voltou para o saldo do lojista. Combine com o cliente outra forma de devolver.'];
       if ((e.body && e.body.code === 'insufficient_funds') || /insufficient funds|holds less than/.test(d)) return ['Saldo insuficiente.', 'Nada foi cobrado. Use um valor menor ou receba antes.'];
+      if (/a file is a PDF/.test(d)) return ['Este tipo de documento não serve.', 'Nada foi guardado. Mande um PDF, um JPEG ou um PNG.'];
+      if (/the answer is empty/.test(d)) return ['A defesa está vazia.', 'Nada foi enviado. Explique a venda ou junte um documento.'];
       if (/suitability|profile/.test(d)) return ['Falta o perfil de investidor.', 'Responda o questionário de perfil antes de investir.'];
       if (/ trades at least /.test(d)) return ['Quantia pequena demais.', `Nada foi cobrado. O mínimo na corretora é ${d.split(' trades at least ')[1].replace(' and ', ' e ').replace(/(\d)\.(\d)/g, '$1,$2')}.`];
       return ['Algo no pedido não confere.', d];
@@ -700,26 +707,90 @@ function statementView({ s, statement, check, signers }) {
 }
 
 views.disputes = async () => {
-  const status = select([['', 'Todas'], ['evidence_required', 'Aguardando defesa'], ['represented', 'Defesa enviada'], ['won', 'Ganhas'], ['lost', 'Perdidas']]);
-  const out = h('div');
-  const load_ = async () => {
-    const l = await api('GET', '/v1/disputes' + (status.value ? `?status=${status.value}` : ''));
-    out.replaceChildren(l.data.length ? h('div', { class: 'table-wrap' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Contestação'), h('th', {}, 'Motivo'), h('th', { class: 'num' }, 'Valor'), h('th', {}, 'Prazo'), h('th', {}))),
-      h('tbody', {}, l.data.map((d) => h('tr', {}, h('td', {}, d.id, h('br'), badge(d.status, d.status === 'won' ? 'ok' : d.status === 'lost' ? 'bad' : 'warn')), h('td', {}, `${d.scheme} ${d.reason_code} (${d.category})`),
-        h('td', { class: 'num' }, brl(d.amount)), h('td', {}, d.evidence_due_at ? new Date(d.evidence_due_at).toLocaleDateString('pt-BR') : '—'), h('td', {}, disputeActions(d)))))))
-      : h('p', { class: 'muted' }, 'Nenhuma contestação.'));
+  const status = select([['', 'Todas'], ...Object.entries(dispute.STATUS).map(([k, [label]]) => [k, label])]);
+  const list = h('div', { class: 'stack' });
+  const more = h('button', { type: 'button', hidden: true, onclick: (ev) => act(ev.target, () => page(true)) }, 'Carregar mais');
+  let after = '';
+  const page = async (next) => {
+    const q = new URLSearchParams(status.value ? { status: status.value } : {});
+    if (next) q.set('starting_after', after);
+    const l = await api('GET', `/v1/disputes?${q}`);
+    const cards = l.data.map((d) => disputeCard(d, () => page()));
+    if (next) list.append(...cards);
+    else list.replaceChildren(...(cards.length ? cards : [h('p', { class: 'muted' }, 'Nenhuma contestação.')]));
+    after = l.next_cursor || '';
+    more.hidden = !l.has_more;
   };
-  status.addEventListener('change', load_);
-  await load_();
-  return card('Contestações (chargebacks)', field('Situação', status), out);
+  status.addEventListener('change', () => act(null, () => page()));
+  await page();
+  return [card('Contestações (chargebacks)', h('p', { class: 'muted' }, 'O cliente contestou a compra no banco dele. O valor sai do saldo até a decisão: responda dentro do prazo. O que já tinha sido devolvido a ele a plataforma contesta sozinha.'),
+    field('Situação', status)), list, h('div', { class: 'actions' }, more)];
 };
 
-function disputeActions(d) {
-  if (d.status !== 'evidence_required') return '';
-  const text = h('textarea', { id: 'f' + ++uid, placeholder: 'Explique a venda: o cliente estava presente, recebeu o produto…' });
-  return h('details', {}, h('summary', {}, 'Responder'), field('Defesa', text), h('div', { class: 'actions' },
-    h('button', { class: 'primary', type: 'button', onclick: (ev) => act(ev.target, () => api('POST', `/v1/disputes/${d.id}/evidence`, { explanation: text.value, use_auto_evidence: true, submit: true }), 'Defesa enviada.') }, 'Enviar defesa'),
-    h('button', { class: 'danger', type: 'button', onclick: (ev) => act(ev.target, () => api('POST', `/v1/disputes/${d.id}/accept`), 'Contestação aceita.') }, 'Aceitar')));
+/** One dispute: what the customer says, what the platform holds, and the shop's answer. */
+function disputeCard(d, reload) {
+  const [s, tone] = dispute.STATUS[d.status] || [d.status, ''];
+  const open = d.status === 'evidence_required';
+  const [what, why] = dispute.RECOMMENDATION[d.recommendation] || ['', ''];
+  const proof = (d.evidence && !open ? d.evidence : d).auto_evidence;
+  const blocks = dispute.evidence(proof, { brl, when });
+  return card(`${brl(d.amount)} · ${dispute.CATEGORY[d.category] || d.category}`, h('p', {}, badge(s, tone)),
+    kv([['Prazo', open ? when(d.evidence_due_at) : ''], ['Contestação', d.id], ['Caso na bandeira', `${d.scheme} ${d.network_case_id}, motivo ${d.reason_code}`], ['Lojista', d.merchant_id], ['Pagamento', d.payment_intent_id],
+      ['Defendido', d.represented_amount === undefined ? '' : brl(d.represented_amount)], ['Defesa enviada à bandeira', d.filed_at && when(d.filed_at)], ['Voltou ao saldo', d.recovered_amount ? brl(d.recovered_amount) : '']]),
+    open ? h('p', {}, h('strong', {}, what, '.'), ' ', why) : null,
+    blocks.length ? h('details', {}, h('summary', {}, open ? 'Provas que a plataforma já tem' : 'Provas da plataforma'), blocks.map(([title, rows]) => [h('h3', {}, title), kv(rows)])) : null,
+    open ? disputeAnswer(d, reload) : [d.evidence?.explanation ? [h('h3', {}, 'Defesa'), h('p', {}, d.evidence.explanation)] : null, disputeFiles(d, false)]);
+}
+
+/** A dispute's documents, to read and, while it has no answer, to take back. */
+function disputeFiles(d, open) {
+  const box = h('div');
+  const draw = () => box.replaceChildren(d.files.length ? h('div', { class: 'table-wrap' }, h('table', {}, h('tbody', {}, d.files.map((f, i) => {
+    const path = `/v1/disputes/${d.id}/files/${f.id}`;
+    return h('tr', {}, h('td', {}, `Documento ${i + 1} (${f.content_type.split('/')[1].toUpperCase()}, ${Math.ceil(f.size / 1024)} KB)`), h('td', {}, f.deleted ? h('span', { class: 'muted' }, 'apagado depois do prazo de guarda') : [
+      h('button', { type: 'button', onclick: async (ev) => {
+        const doc = await act(ev.target, () => api('GET', path));
+        if (!doc) return;
+        const url = URL.createObjectURL(doc);
+        h('a', { href: url, download: `documento-${i + 1}.${f.content_type.split('/')[1]}` }).click();
+        setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      } }, 'Baixar'), ' ',
+      open ? h('button', { type: 'button', onclick: async (ev) => {
+        if (await act(ev.target, async () => (await api('DELETE', path)) ?? true, 'Documento apagado.')) {
+          d.files.splice(d.files.indexOf(f), 1);
+          draw();
+        }
+      } }, 'Apagar') : null]));
+  })))) : open ? h('p', { class: 'muted' }, 'Nenhum documento ainda.') : '');
+  draw();
+  return Object.assign(box, { draw });
+}
+
+function disputeAnswer(d, reload) {
+  const text = h('textarea', { id: 'f' + ++uid, maxlength: '4000', placeholder: 'Explique a venda: o que o cliente comprou, quando recebeu, o que foi combinado…', value: d.evidence?.explanation || '' });
+  const files = disputeFiles(d, true);
+  const add = input({ type: 'file', accept: 'application/pdf,image/jpeg,image/png' });
+  add.addEventListener('change', async () => {
+    const f = add.files[0];
+    if (!f) return;
+    add.disabled = true;
+    const kept = await act(null, () => api('POST', `/v1/disputes/${d.id}/files`, f), 'Documento guardado. Ele vai com a defesa.');
+    add.disabled = false;
+    add.value = '';
+    if (kept) d.files.push(kept);
+    files.draw();
+  });
+  const send = (submit, ok) => async (ev) => {
+    if (await act(ev.target, () => api('POST', `/v1/disputes/${d.id}/evidence`, { explanation: text.value, submit }), ok) && submit) await reload();
+  };
+  return h('div', { class: 'stack' }, h('h3', {}, 'Defesa'), field('Explicação', text), files, field('Juntar documento (PDF, JPEG ou PNG, até 4 MB; cinco no máximo)', add),
+    h('p', { class: 'muted' }, 'As provas da plataforma vão junto. Uma defesa salva e não enviada vai sozinha, como estiver, no fim do prazo.'),
+    h('div', { class: 'actions' }, h('button', { class: 'primary', type: 'button', onclick: send(true, 'Defesa enviada.') }, 'Enviar defesa'),
+      h('button', { type: 'button', onclick: send(false, 'Defesa salva, ainda não enviada.') }, 'Salvar sem enviar'),
+      h('button', { class: 'danger', type: 'button', onclick: async (ev) => {
+        if (!confirm('Aceitar encerra o caso: o valor fica com o cliente. O que ele já tinha recebido de volta continua contestado. Aceitar?')) return;
+        if (await act(ev.target, () => api('POST', `/v1/disputes/${d.id}/accept`), 'Contestação aceita.')) await reload();
+      } }, 'Aceitar')));
 }
 
 views.risk = async () => {

@@ -2,6 +2,7 @@ package emv
 
 import (
 	"bytes"
+	"maps"
 	"testing"
 )
 
@@ -67,6 +68,20 @@ func TestFilterForDE55(t *testing.T) {
 	}
 	if len(missing) == 0 {
 		t.Fatal("expected missing mandatory tags for this partial example")
+	}
+}
+
+func TestEvidence(t *testing.T) {
+	got := Evidence("5A084111111111111111"+"57124111111111111111D301210112345678901F"+"5F201041424320202020202020202020202020"+"5F2403301231"+
+		"9F2608A1B2C3D4E5F60718"+"9F36020007"+"8407A0000000031010"+"9F1E0831323334353637389F7C020102", "a0000000031010")
+	want := map[string]string{"9F26": "A1B2C3D4E5F60718", "9F36": "0007", "84": "A0000000031010", "4F": "A0000000031010"}
+	if !maps.Equal(got, want) {
+		t.Fatalf("evidence %v, want %v", got, want)
+	}
+	for _, h := range []string{"", "9F26", "5A084111111111111111"} {
+		if got := Evidence(h, "not an AID"); got != nil {
+			t.Errorf("Evidence(%q) = %v", h, got)
+		}
 	}
 }
 

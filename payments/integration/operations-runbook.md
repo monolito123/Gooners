@@ -10,13 +10,13 @@ Every command that changes access or money needs `-reason` and records who ran i
 
 Who ran it comes from the company's identity provider. Run `platform login` once per session (the provider's device login; the token lasts about an hour), and check it with `platform whoami`. The commands then record your verified e-mail. `-actor`, shown below, is optional, and if given must be that e-mail. Production refuses commands without the login. Outside production, without `OPERATOR_OIDC_ISSUER`, `-actor` is taken as typed.
 
-**The back-office.** The daily decisions also have a web screen at `OPS_PUBLIC_URL`, behind the same identity provider ([integration points #24](integration-points.md#8-operations)). It shows a queue per partner and decides KYB, compliance cases, fraud reviews and reconciliation exceptions. It also revokes API keys and terminals, and searches and verifies the audit trail. It runs the same code as the commands and records your verified e-mail the same way, so each procedure below applies whichever you use, and this work needs no database credentials. Issuing API keys, imports and manual postings (`recon-allocate`, `write-off`) stay in the commands. A session lasts at most eight hours and ends after 30 minutes without use; *Sair* ends it at once.
+**The back-office.** The daily decisions also have a web screen at `OPS_PUBLIC_URL`, behind the same identity provider ([integration points #24](integration-points.md#8-operations)). It shows a queue per partner and decides KYB, compliance cases, fraud reviews and reconciliation exceptions. It also shows each chargeback's case, to print and file with the sponsor (§4.6). It also revokes API keys and terminals, and searches and verifies the audit trail. It runs the same code as the commands and records your verified e-mail the same way, so each procedure below applies whichever you use, and this work needs no database credentials. Issuing API keys, imports and manual postings (`recon-allocate`, `write-off`) stay in the commands. A session lasts at most eight hours and ends after 30 minutes without use; *Sair* ends it at once.
 
 ## 1. Daily schedule (Brasília time)
 
 | When | What | How |
 |------|------|-----|
-| Every minute | Payments, cancellations and refunds a stopped server left halfway (§4.17), Pix whose notification never came (§4.8), Pix charges nobody paid in time and Pix that arrived too late (§4.18), crypto deposits and the sale of crypto payments, payouts, trades and transfers whose outcome nobody told (§4.19), scheduled receivable releases, receipts the signer owes, dispute deadlines and 48-hour warnings, recovery of what merchants owe (from their wallets, then their reserves), reserves past their 90 days | `platform serve`. One replica runs them at a time (lease in `job_leases`) |
+| Every minute | Payments, cancellations and refunds a stopped server left halfway (§4.17), Pix whose notification never came (§4.8), Pix charges nobody paid in time and Pix that arrived too late (§4.18), crypto deposits and the sale of crypto payments, payouts, trades and transfers whose outcome nobody told (§4.19), scheduled receivable releases, receipts the signer owes, dispute deadlines and their two reminders (§4.6), recovery of what merchants owe (from their wallets, then their reserves), reserves past their 90 days | `platform serve`. One replica runs them at a time (lease in `job_leases`) |
 | 06:00 | Pix reconciliation of the previous day against `GET /pix`, and a look at every Pix of the last 100 days with a return, for returns nobody told the platform about | Automatic. Re-run the first with `platform recon-pix -tenant … -date YYYY-MM-DD` |
 | When the sponsor's settlement report arrives | Card settlement reconciliation | `platform recon-card -tenant … -report <report id> -date … -file report.csv` |
 | When the sponsor's chargeback file arrives | Chargeback intake and outcomes | `platform disputes-import -tenant … -file chargebacks.csv` |
@@ -26,7 +26,7 @@ Who ran it comes from the company's identity provider. Run `platform login` once
 | By the last business day of the month | File last month's DeCripto at the Coleta Nacional (§4.10) | e-CAC with the company's e-CNPJ; then `platform decripto-filed` |
 | 09:00 | Work the exception queue (§5), the platform tenant's included | Back-office › Conciliação, or `platform recon-exceptions -tenant …` |
 | Every minute; decided the same day | Deposits held by the screening of their senders, travel-rule reviews (§4.12) | Back-office › Compliance, or `platform compliance-cases -tenant …`; held deposits whose screening failed are re-screened every ten minutes by the job |
-| 10:00 | File the day's representments with the sponsor (§4.6) | `platform disputes-list -tenant … -status represented` |
+| 10:00 | File the answers to disputes with the sponsor, and call the merchants who have not answered (§4.6) | Back-office › Contestações, or `platform disputes-list -tenant …` (then `-view unanswered`) |
 | Daily | Safeguarding: reserve vs the CCME statement and Selic custody ([04 §3.6](../docs/04-serverless-backend.md#36-safeguarding-reconciliation)) | Treasury |
 | Daily, and after any manual posting | Ledger invariants L1–L6 | `platform verify-ledger` (exit 1 on a violation) |
 
@@ -62,11 +62,11 @@ The report ID passed to `recon-card` must be unique per report: it is the idempo
 event,scheme,network_case_id,reason_code,category,amount,rrn,auth_code,evidence_due_at
 opened,visa,VCR-2026-11-0458812,10.4,fraud,12990,000000000123,A1B2C3,2026-11-18T23:59:59Z
 pre_arbitration,visa,VCR-2026-11-0458812,,,,,,
-won,visa,VCR-2026-11-0458812,,,,,,
+won,visa,VCR-2026-11-0458812,,,12990,,,
 lost,mastercard,MC-2026-0002211,,,,,,
 ```
 
-`category` is `fraud`, `authorization`, `processing_error` or `consumer_dispute`. `evidence_due_at` is the merchant's deadline (RFC 3339), set a few days before the sponsor's so operations has time to file. Each notice applies once: importing the same file again only applies the lines that failed the first time.
+`category` is `fraud`, `authorization`, `processing_error` or `consumer_dispute`. `evidence_due_at` is the merchant's deadline (RFC 3339), set a few days before the sponsor's so operations has time to file. A `won` line may name the `amount` that came back. Without one it is what the answer contested, or the whole amount when the issuer withdrew the chargeback before there was an answer. Each notice applies once: importing the same file again only applies the lines that failed the first time.
 
 ## 3. Alerts
 
@@ -94,7 +94,8 @@ The platform serves Prometheus metrics on `METRICS_ADDR` (internal network only)
 | `goonerspay_recon_exceptions_open` | Any, at 09:00 | Work the queue (§5) |
 | `goonerspay_recon_suspense_centavos` | Not zero at the end of the day | Allocate it (§5) |
 | `goonerspay_merchant_shortfall_centavos` | Growing day over day | Risk review of the merchants that owe money (§4.6, §4.7) |
-| `goonerspay_disputes_open{status="represented"}` | Any representment older than one business day | File it with the sponsor (§4.6) |
+| `goonerspay_disputes_unfiled` | Above 0 on a business day | §4.6: answers to disputes that have not gone to the sponsor for over 24 hours. After the sponsor's deadline the money is lost |
+| `goonerspay_disputes_unanswered` | Any, at 10:00 | §4.6: call the merchant. Four fifths of the time to answer have passed |
 | `goonerspay_pix_med_returns_total` | Any | Risk review of the merchant (§4.7) |
 | `goonerspay_risk_reviews_open`, `goonerspay_terminals_frozen` | A review older than one business day; any frozen terminal | Work the review (§4.9): the merchant's money or till waits on it |
 | `goonerspay_address_screenings_total{result="error"}`, `goonerspay_address_screening_hits_24h` | Any error for 5 minutes (withdrawals are refused and deposits held meanwhile); any hit | A stale list or a provider down: check the lists' refresh in the logs (§4.11). A hit on a withdrawal: §4.11; on a deposit sender (`purpose="deposit_sender"`): §4.12 |
@@ -193,9 +194,12 @@ The back-office (*Chaves e terminais*) lists the keys and revokes them; issuing 
 ### 4.6 Chargebacks
 
 1. **Intake.** `disputes-import` opens the dispute and posts the `chargeback` journal at once: the scheme takes the money from the acquirer, so the platform takes it from the merchant's balance. Whatever the balance cannot cover is booked as owed and recovered automatically from the merchant's next credits. The partner receives `dispute.opened`. Refunds on the payment are refused while the dispute is open, because the cardholder already has the money back.
-2. **Merchant response.** The partner answers through the API (`POST /v1/disputes/{id}/evidence` with `submit: true`, or `/accept`). `GET /v1/disputes/{id}` shows the evidence the platform already holds (EMV card-present data, the Nostr receipt, refunds) and a recommendation. A warning webhook goes out 48 hours before the deadline. At the deadline an unanswered dispute is accepted.
-3. **Filing.** Every morning, file the `represented` disputes with the sponsor (its portal or API, which reaches Visa Resolve Online or Mastercom), attaching the stored evidence.
-4. **Outcome.** The sponsor's file reports `won`, `lost` or `pre_arbitration`. A win credits the merchant (`chargeback_won`) and books the amount as owed back by the scheme, which the `chargeback_reversal` line of a later settlement report clears. A loss needs no posting: the money was already taken.
+2. **Merchant response.** The partner answers through the API, adding documents if the merchant has any (`POST /v1/disputes/{id}/files`, then `/evidence` with `submit: true`), or gives the amount up (`/accept`). The dispute shows the evidence the platform already holds and what an answer would rest on ([01 §7.2](../docs/01-acquiring-engine.md#72-automated-evidence)). Reminders go out when half and when four fifths of the time have passed; after the second one the dispute shows under *Esperando a loja* in the work queue: call the merchant. At the deadline a saved draft is sent as it is, and a dispute without one is accepted.
+3. **Answers of the platform's own.** When the customer had got the money back before the chargeback (a refund, a cancellation, an earlier dispute), the platform contests that part whatever the merchant does. These cases wait to be filed like any other: look at the refund's RRN and authorization code in the evidence, which is what the issuer needs to find it.
+4. **Filing.** Every morning, open *Contestações* › *A enviar ao patrocinador*. Print the case or save it as a PDF, download the documents, and file them through the sponsor's portal or API, which reaches Visa Resolve Online or Mastercom. Then note the sponsor's reference with *Marcar como enviada* (audited; the reference can be corrected later). By command: `disputes-list`, `dispute-show -id …` (everything but the documents, which only the back-office and the API download) and `dispute-filed -id … -reference …`.
+5. **Outcome.** The sponsor's file reports `won`, `lost` or `pre_arbitration`. A win credits the merchant (`chargeback_won`) and books the amount as owed back by the scheme, which the `chargeback_reversal` line of a later settlement report clears. A loss needs no posting: the money was already taken. After a `pre_arbitration`, decide with the sponsor whether the case is worth arbitration, whose fees the loser pays; the platform waits for the line that says how it ended.
+
+A chargeback on an approval that never became a sale (the platform had already reversed it) cannot be imported: nothing was taken for it. Answer it with the sponsor, with the reversal's RRN, and note it in the ticket.
 
 ### 4.7 Pix returned under the MED
 

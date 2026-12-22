@@ -1,6 +1,7 @@
 package payments
 
 import (
+	"cmp"
 	"context"
 	"encoding/csv"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -67,25 +69,33 @@ type Dispute struct {
 	Status          string         `json:"status"`
 	EvidenceDueAt   string         `json:"evidence_due_at"`
 	Ledger          map[string]any `json:"ledger"`
-	AutoEvidence    map[string]any `json:"auto_evidence"`
-	Recommendation  string         `json:"recommendation"`
-	Evidence        map[string]any `json:"evidence,omitempty"`
+	AutoEvidence    *AutoEvidence  `json:"auto_evidence"`
+	Recommendation  string         `json:"recommendation"` // represent, add_evidence, accept
+	Files           []DisputeFile  `json:"files"`
+	Evidence        map[string]any `json:"evidence,omitempty"`           // the answer: a draft until it is sent
+	Represented     *int64         `json:"represented_amount,omitempty"` // how much the answer contests
+	Recovered       int64          `json:"recovered_amount,omitempty"`   // how much came back when it was won
+	SubmittedAt     string         `json:"submitted_at,omitempty"`
+	FiledAt         string         `json:"filed_at,omitempty"` // when the answer went to the card scheme
 	CreatedAt       string         `json:"created_at"`
 
 	tenantID                string
 	heldWallet, heldRecover int64
+	returned                int64 // of Amount, what the customer had got back already
+	reminders               int
 	dueAt                   time.Time
 }
 
 const disputeCols = `id, tenant_id::text, payment_intent_id, merchant_id, scheme, network_case_id, reason_code, category, amount, currency, status,
-	evidence_due_at, COALESCE(evidence, 'null'::jsonb), held_wallet, held_recoverable, created_at`
+	evidence_due_at, COALESCE(evidence, 'null'::jsonb), held_wallet, held_recoverable, represented, recovered, submitted_at, filed_at, reminders, created_at, ` + returnedSQL
 
 func scanDispute(row pgx.Row) (*Dispute, error) {
 	d := &Dispute{Object: "dispute"}
 	var created time.Time
+	var submitted, filed *time.Time
 	var ev []byte
 	err := row.Scan(&d.ID, &d.tenantID, &d.PaymentIntentID, &d.MerchantID, &d.Scheme, &d.NetworkCaseID, &d.ReasonCode, &d.Category, &d.Amount, &d.Currency, &d.Status,
-		&d.dueAt, &ev, &d.heldWallet, &d.heldRecover, &created)
+		&d.dueAt, &ev, &d.heldWallet, &d.heldRecover, &d.Represented, &d.Recovered, &submitted, &filed, &d.reminders, &created, &d.returned)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -93,7 +103,7 @@ func scanDispute(row pgx.Row) (*Dispute, error) {
 		return nil, err
 	}
 	_ = json.Unmarshal(ev, &d.Evidence)
-	d.EvidenceDueAt, d.CreatedAt = d.dueAt.UTC().Format(time.RFC3339), created.UTC().Format(time.RFC3339)
+	d.EvidenceDueAt, d.CreatedAt, d.SubmittedAt, d.FiledAt = stamp(&d.dueAt), stamp(&created), stamp(submitted), stamp(filed)
 	return d, nil
 }
 
@@ -112,7 +122,7 @@ func (s *Service) ListDisputes(ctx context.Context, tenantID, status, merchantID
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
-	rows, err := s.pool.Query(ctx, `SELECT `+disputeCols+` FROM disputes d WHERE tenant_id = $1 AND ($2 = '' OR status = $2) AND ($3 = '' OR merchant_id = $3)
+	rows, err := s.pool.Query(ctx, `SELECT `+disputeCols+` FROM disputes WHERE tenant_id = $1 AND ($2 = '' OR status = $2) AND ($3 = '' OR merchant_id = $3)
 		AND ($4 = '' OR (created_at, id) < (SELECT created_at, id FROM disputes WHERE tenant_id = $1 AND id = $4))
 		ORDER BY created_at DESC, id DESC LIMIT $5`, tenantID, status, merchantID, startingAfter, limit+1)
 	if err != nil {
@@ -141,45 +151,6 @@ func (s *Service) ListDisputes(ctx context.Context, tenantID, status, merchantID
 	return out, hasMore, nil
 }
 
-// enrich assembles the evidence the platform already holds (docs/01 §7.2) and a recommendation.
-func (s *Service) enrich(ctx context.Context, d *Dispute) error {
-	pi, err := s.GetIntent(ctx, d.tenantID, d.PaymentIntentID)
-	if err != nil {
-		return err
-	}
-	m, err := s.GetMerchant(ctx, d.tenantID, d.MerchantID)
-	if err != nil {
-		return err
-	}
-	d.Ledger = map[string]any{"held_from_account": m.AccountID, "amount": d.heldWallet + d.heldRecover, "from_balance": d.heldWallet, "owed_by_merchant": d.heldRecover}
-	ev := map[string]any{"nostr_receipt": map[string]any{"delivered": pi.Receipt != nil, "claimed_by_customer": false}}
-	var entry, terminal, rrn, authCode string
-	err = s.pool.QueryRow(ctx, `SELECT COALESCE(entry_mode, ''), terminal_id, COALESCE(rrn, ''), COALESCE(auth_code, '') FROM authorizations WHERE auth_id = $1`, pi.authID).
-		Scan(&entry, &terminal, &rrn, &authCode)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return err
-	}
-	chip := strings.HasPrefix(entry, "07") || strings.HasPrefix(entry, "05")
-	if pi.authID != "" {
-		ev["card_present"] = map[string]any{"entry_mode": entry, "emv_cryptogram": chip, "terminal_id": terminal, "rrn": rrn, "authorization_code": authCode}
-	}
-	if pi.AmountRefunded > 0 {
-		ev["refunds"] = map[string]any{"amount_refunded": pi.AmountRefunded}
-	}
-	d.AutoEvidence = ev
-	switch {
-	case pi.AmountRefunded >= d.Amount:
-		d.Recommendation = "represent" // credit already issued
-	case d.Category == "fraud" && chip:
-		d.Recommendation = "represent" // EMV chip or contactless: counterfeit-fraud liability sits with the issuer
-	case d.Category == "processing_error" || d.Category == "consumer_dispute":
-		d.Recommendation = "refund"
-	default:
-		d.Recommendation = "accept"
-	}
-	return nil
-}
-
 // ApplyDisputeNotice applies one notice. Each (dispute, event) applies once, so a file
 // can be imported again safely.
 func (s *Service) ApplyDisputeNotice(ctx context.Context, tenantID string, n DisputeNotice) (*Dispute, error) {
@@ -198,8 +169,8 @@ func (s *Service) ApplyDisputeNotice(ctx context.Context, tenantID string, n Dis
 	switch n.Event {
 	case NoticePreArbitration:
 		to, from = DisputePreArbitration, []string{DisputeRepresented}
-	case NoticeWon:
-		to, from = DisputeWon, []string{DisputeRepresented, DisputePreArbitration}
+	case NoticeWon: // the issuer can also give in before it has an answer
+		to, from = DisputeWon, []string{DisputeEvidenceRequired, DisputeRepresented, DisputePreArbitration}
 	case NoticeLost:
 		to, from = DisputeLost, []string{DisputeEvidenceRequired, DisputeRepresented, DisputePreArbitration}
 	default:
@@ -223,16 +194,29 @@ func (s *Service) ApplyDisputeNotice(ctx context.Context, tenantID string, n Dis
 		}
 		return s.GetDispute(ctx, tenantID, d.ID)
 	}
-	// The issuer withdrew the chargeback: the scheme owes the amount back (cleared by the
-	// chargeback_reversal line of a later settlement report) and the merchant is credited.
-	// Any shortfall still booked as owed is recovered from this credit by RecoverShortfalls.
-	ps := []ledger.Posting{{Account: ledger.SchemeReceivable(d.Scheme), Direction: ledger.Debit, Amount: d.Amount}, {Account: ledger.MerchantWallet(d.MerchantID), Direction: ledger.Credit, Amount: d.Amount}}
-	if err := s.postThen(ctx, tenantID, "chargeback-won:"+d.ID, "chargeback_won", d.ID, append(ps, ledger.SafeguardTopup(d.Amount)...), func(ctx context.Context, tx pgx.Tx) error {
+	// The issuer withdrew the chargeback: the scheme owes what was contested back, or what the notice
+	// names (cleared by the chargeback_reversal line of a later settlement report), and the merchant
+	// is credited. Any shortfall still booked as owed is recovered from this credit by
+	// RecoverShortfalls.
+	won := d.Amount
+	if d.Represented != nil {
+		won = *d.Represented
+	}
+	won = cmp.Or(n.Amount, won)
+	if won < 0 || won > d.Amount {
+		return nil, invalid("case %s: %d came back, but the chargeback took %d", n.NetworkCaseID, won, d.Amount)
+	}
+	d.Recovered = won
+	ps := []ledger.Posting{{Account: ledger.SchemeReceivable(d.Scheme), Direction: ledger.Debit, Amount: won}, {Account: ledger.MerchantWallet(d.MerchantID), Direction: ledger.Credit, Amount: won}}
+	if err := s.postThen(ctx, tenantID, "chargeback-won:"+d.ID, "chargeback_won", d.ID, append(ps, ledger.SafeguardTopup(won)...), func(ctx context.Context, tx pgx.Tx) error {
 		if err := move(ctx, tx); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(ctx, `UPDATE disputes SET recovered = $2 WHERE id = $1`, d.ID, won); err != nil {
+			return err
+		}
 		return adjust(ctx, tx, adjustment{tenant: tenantID, merchant: d.MerchantID, paymentIntent: d.PaymentIntentID, kind: adjChargebackReversed,
-			subject: "chargeback_reversed:" + d.ID, amount: d.Amount, reason: d.ReasonCode, at: s.cfg.Now()})
+			subject: "chargeback_reversed:" + d.ID, amount: won, reason: d.ReasonCode, at: s.cfg.Now()})
 	}); err != nil {
 		return nil, err
 	}
@@ -261,6 +245,9 @@ func (s *Service) moveDispute(ctx context.Context, tx pgx.Tx, d *Dispute, to, ev
 	switch to {
 	case DisputeWon:
 		typ, text = "dispute.won", "a contestação de "+reais(d.Amount)+" terminou a seu favor, e o valor voltou para o seu saldo."
+		if d.Recovered < d.Amount {
+			text = "a contestação de " + reais(d.Amount) + " terminou, e " + reais(d.Recovered) + " voltaram para o seu saldo."
+		}
 	case DisputeLost, DisputeAccepted:
 	default:
 		return nil
@@ -293,7 +280,7 @@ func (s *Service) openDispute(ctx context.Context, tenantID string, n DisputeNot
 		return nil, err
 	}
 	if pi.authID == "" || pi.AmountCaptured == 0 {
-		return nil, invalid("payment intent %s is not a captured card payment", pi.ID)
+		return nil, invalid("payment intent %s took no money from a card (it is %s): answer the case with the sponsor (operations runbook, 4.6)", pi.ID, pi.Status)
 	}
 	if n.Amount > pi.AmountCaptured {
 		return nil, invalid("chargeback %d exceeds the captured amount %d", n.Amount, pi.AmountCaptured)
@@ -313,6 +300,9 @@ func (s *Service) openDispute(ctx context.Context, tenantID string, n DisputeNot
 			return nil, err
 		}
 		return s.GetDispute(ctx, tenantID, d.ID)
+	}
+	if err := s.enrich(ctx, d); err != nil {
+		return nil, err
 	}
 	// The scheme debits the acquirer at once. The merchant's balance covers it; what the
 	// balance cannot cover is booked as owed by the merchant (docs/04 §3.4, chargeback).
@@ -341,9 +331,19 @@ func (s *Service) openDispute(ctx context.Context, tenantID string, n DisputeNot
 			if err := releaseHold(ctx, tx, tenantID, d.PaymentIntentID); err != nil {
 				return err
 			}
+			status, text := DisputeEvidenceRequired, "um cliente contestou uma venda de "+reais(d.Amount)+" no cartão. O valor saiu do seu saldo até a decisão: mande a sua defesa até "+deadline(d.dueAt)+"."
+			switch d.returned {
+			case 0:
+			case d.Amount:
+				if err := s.representReturned(ctx, tx, d, n.Source); err != nil {
+					return err
+				}
+				status, text = DisputeRepresented, "um cliente contestou uma venda de "+reais(d.Amount)+" no cartão que já tinha sido devolvida a ele. O valor saiu do seu saldo até a decisão, e nós respondemos com a prova da devolução: você não precisa fazer nada."
+			default:
+				text += " " + reais(d.returned) + " ele já tinha recebido de volta: essa parte nós contestamos mesmo sem a sua defesa."
+			}
 			// Thin payload (docs/02 §10.2): the partner fetches the dispute with GET /v1/disputes/{id}.
-			return s.tell(ctx, tx, tenantID, d.MerchantID, "dispute.opened", map[string]any{"id": d.ID, "object": "dispute", "status": DisputeEvidenceRequired},
-				"um cliente contestou uma venda de "+reais(d.Amount)+" no cartão. O valor saiu do seu saldo até a decisão: mande a sua defesa até "+deadline(d.dueAt)+".")
+			return s.tell(ctx, tx, tenantID, d.MerchantID, "dispute.opened", map[string]any{"id": d.ID, "object": "dispute", "status": status}, text)
 		})
 		if err == nil {
 			break
@@ -371,14 +371,14 @@ func chargebackPostings(d *Dispute) []ledger.Posting {
 
 // EvidenceInput is the body of POST /v1/disputes/{id}/evidence.
 type EvidenceInput struct {
-	Files           []string `json:"files"`
+	Files           []string `json:"files"` // of the dispute's files; left out, all of them
 	Explanation     string   `json:"explanation"`
 	UseAutoEvidence *bool    `json:"use_auto_evidence"`
 	Submit          bool     `json:"submit"`
 }
 
-// SubmitEvidence stores the merchant's evidence and, with submit, queues the representment
-// for operations to file with the sponsor or the scheme before the deadline.
+// SubmitEvidence keeps the merchant's answer. With submit, it goes to operations, who file it with
+// the sponsor or the scheme; without, it is a draft until then, or until the deadline sends it.
 func (s *Service) SubmitEvidence(ctx context.Context, tenantID, id string, in EvidenceInput) (*Dispute, error) {
 	d, err := s.GetDispute(ctx, tenantID, id)
 	if err != nil {
@@ -387,53 +387,140 @@ func (s *Service) SubmitEvidence(ctx context.Context, tenantID, id string, in Ev
 	if d.Status != DisputeEvidenceRequired {
 		return nil, fmt.Errorf("%w: dispute is %s", ErrConflict, d.Status)
 	}
-	if len(in.Explanation) > 4000 {
+	if utf8.RuneCountInString(in.Explanation) > 4000 {
 		return nil, invalid("explanation is limited to 4000 characters")
 	}
 	auto := in.UseAutoEvidence == nil || *in.UseAutoEvidence
-	ev := map[string]any{"files": in.Files, "explanation": in.Explanation, "use_auto_evidence": auto}
-	if auto {
-		ev["auto_evidence"] = d.AutoEvidence
-	}
-	b, _ := json.Marshal(ev)
-	if _, err := s.pool.Exec(ctx, `UPDATE disputes SET evidence = $2, updated_at = now() WHERE id = $1`, d.ID, b); err != nil {
-		return nil, err
-	}
-	if in.Submit {
-		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-			if err := s.moveDispute(ctx, tx, d, DisputeRepresented, "represented", "api", DisputeEvidenceRequired); err != nil {
-				return err
-			}
-			_, err := tx.Exec(ctx, `UPDATE disputes SET submitted_at = now() WHERE id = $1`, d.ID)
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := lockUnanswered(ctx, tx, tenantID, id); err != nil {
 			return err
-		})
-		if err != nil {
-			return nil, err
 		}
+		if d.Files, err = disputeFiles(ctx, tx, id); err != nil {
+			return err
+		}
+		files := in.Files
+		if files == nil {
+			files = []string{}
+			for _, f := range d.Files {
+				files = append(files, f.ID)
+			}
+		}
+		for i, f := range files {
+			if slices.Contains(files[:i], f) || !slices.ContainsFunc(d.Files, func(x DisputeFile) bool { return x.ID == f }) {
+				return invalid("files: %q is not a file of this dispute, or is named twice", f)
+			}
+		}
+		d.Evidence = map[string]any{"files": files, "explanation": in.Explanation, "use_auto_evidence": auto}
+		if auto {
+			d.Evidence["auto_evidence"] = d.AutoEvidence
+		} else if len(files) == 0 && strings.TrimSpace(in.Explanation) == "" {
+			return invalid("the answer is empty: explain, attach files or use the platform's evidence")
+		}
+		if in.Submit {
+			return s.represent(ctx, tx, d, d.Amount, "api")
+		}
+		_, err = tx.Exec(ctx, `UPDATE disputes SET evidence = $2, updated_at = now() WHERE id = $1`, d.ID, d.Evidence)
+		return err
+	})
+	if err != nil {
+		return nil, err
 	}
 	return s.GetDispute(ctx, tenantID, d.ID)
 }
 
-// AcceptDispute accepts liability: the held amount stays debited.
+// represent hands a dispute's answer, d.Evidence, to operations in tx. It contests amount.
+func (s *Service) represent(ctx context.Context, tx pgx.Tx, d *Dispute, amount int64, source string) error {
+	if err := s.moveDispute(ctx, tx, d, DisputeRepresented, "represented", source, DisputeEvidenceRequired); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `UPDATE disputes SET represented = $2, evidence = $3, submitted_at = now() WHERE id = $1`, d.ID, amount, d.Evidence)
+	return err
+}
+
+// representReturned answers a dispute with the proof that the customer had got d.returned of it back
+// already, so that the merchant does not pay it twice.
+func (s *Service) representReturned(ctx context.Context, tx pgx.Tx, d *Dispute, source string) error {
+	d.Evidence = map[string]any{"files": []string{}, "use_auto_evidence": true, "auto_evidence": d.AutoEvidence,
+		"explanation": "O cliente já tinha recebido " + reais(d.returned) + " desta venda de volta antes da contestação."}
+	return s.represent(ctx, tx, d, d.returned, source)
+}
+
+// AcceptDispute accepts liability: the held amount stays debited, but for what the customer had got
+// back already.
 func (s *Service) AcceptDispute(ctx context.Context, tenantID, id string) (*Dispute, error) {
 	d, err := s.GetDispute(ctx, tenantID, id)
 	if err != nil {
 		return nil, err
 	}
-	if err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		return s.moveDispute(ctx, tx, d, DisputeAccepted, "accepted", "api", DisputeEvidenceRequired)
-	}); err != nil {
+	if err := s.giveIn(ctx, d, "accepted", "api"); err != nil {
 		return nil, err
 	}
 	return s.GetDispute(ctx, tenantID, d.ID)
 }
 
-// SweepDisputes warns 48 hours before a deadline and accepts disputes whose deadline passed
-// without evidence (docs/01 §7.1: "deadline passes").
-func (s *Service) SweepDisputes(ctx context.Context, now time.Time) (expired int, err error) {
+// giveIn ends a dispute the merchant does not contest. What the customer had got back already is
+// contested all the same.
+func (s *Service) giveIn(ctx context.Context, d *Dispute, event, source string) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if d.returned == 0 {
+			return s.moveDispute(ctx, tx, d, DisputeAccepted, event, source, DisputeEvidenceRequired)
+		}
+		if err := s.representReturned(ctx, tx, d, source); err != nil {
+			return err
+		}
+		text := "a venda de " + reais(d.Amount) + " que um cliente contestou já tinha sido devolvida a ele. Nós respondemos com a prova da devolução: você não precisa fazer nada."
+		if rest := d.Amount - d.returned; rest > 0 {
+			text = "da venda contestada de " + reais(d.Amount) + ", " + reais(rest) + " ficam com o cliente. Os outros " + reais(d.returned) + " ele já tinha recebido de volta, e essa parte nós contestamos com a prova."
+		}
+		return s.tellRepresented(ctx, tx, d, text)
+	})
+}
+
+func (s *Service) tellRepresented(ctx context.Context, tx pgx.Tx, d *Dispute, text string) error {
+	return s.tell(ctx, tx, d.tenantID, d.MerchantID, "dispute.represented", map[string]any{"id": d.ID, "object": "dispute", "status": DisputeRepresented}, text)
+}
+
+// FileDispute notes that operations sent a dispute's answer to the sponsor, and under which of the
+// sponsor's references. Noting it again corrects the reference.
+func (s *Service) FileDispute(ctx context.Context, tenantID, id, reference, actor string) (*Dispute, error) {
+	if reference = strings.TrimSpace(reference); reference == "" || len(reference) > 200 {
+		return nil, invalid("the sponsor's reference is required, in up to 200 characters")
+	}
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var status string
+		err := tx.QueryRow(ctx, `SELECT status FROM disputes WHERE tenant_id = $1 AND id = $2 FOR UPDATE`, tenantID, id).Scan(&status)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if status != DisputeRepresented && status != DisputePreArbitration {
+			return fmt.Errorf("%w: the dispute is %s: there is no answer to file", ErrConflict, status)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE disputes SET filed_at = COALESCE(filed_at, now()), filed_by = $2, filed_reference = $3 WHERE id = $1`, id, actor, reference); err != nil {
+			return err
+		}
+		return audit(ctx, tx, tenantID, actor, "dispute.filed", id, map[string]any{"reference": reference})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.GetDispute(ctx, tenantID, id)
+}
+
+// unansweredDisputes are the disputes whose merchant has not answered and has had its last reminder.
+const unansweredDisputes = `status = 'evidence_required' AND reminders >= 2`
+
+// SweepDisputes keeps the clock (docs/01 §7.1). It reminds the merchant when half and when four fifths
+// of the time to answer have passed. Then it ends what the time has run out for: a draft is sent as it
+// is, and without one the merchant has accepted. A dispute whose money turns out to have gone back
+// meanwhile, because a refund was under way, is answered at once. It returns how many it ended.
+func (s *Service) SweepDisputes(ctx context.Context, now time.Time) (ended int, err error) {
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `UPDATE disputes SET due_soon_notified = true WHERE status = $1 AND NOT due_soon_notified AND evidence_due_at < $2 RETURNING `+disputeCols,
-			DisputeEvidenceRequired, now.Add(48*time.Hour))
+		rows, err := tx.Query(ctx, `UPDATE disputes SET reminders = CASE WHEN $2 >= created_at + (evidence_due_at - created_at) * 0.8 THEN 2 ELSE 1 END
+			WHERE status = $1 AND reminders < 2 AND evidence_due_at > $2
+				AND $2 >= created_at + (evidence_due_at - created_at) * (CASE reminders WHEN 0 THEN 0.5 ELSE 0.8 END) RETURNING `+disputeCols, DisputeEvidenceRequired, now)
 		if err != nil {
 			return err
 		}
@@ -442,8 +529,7 @@ func (s *Service) SweepDisputes(ctx context.Context, now time.Time) (expired int
 			return err
 		}
 		for _, d := range soon {
-			if err := s.tell(ctx, tx, d.tenantID, d.MerchantID, "dispute.evidence_due_soon", map[string]any{"id": d.ID, "object": "dispute", "status": d.Status},
-				"o prazo para defender a venda contestada de "+reais(d.Amount)+" termina em "+deadline(d.dueAt)+". Sem defesa, o valor fica com o cliente."); err != nil {
+			if err := s.tell(ctx, tx, d.tenantID, d.MerchantID, "dispute.evidence_due_soon", map[string]any{"id": d.ID, "object": "dispute", "status": d.Status}, reminder(d)); err != nil {
 				return err
 			}
 		}
@@ -452,33 +538,60 @@ func (s *Service) SweepDisputes(ctx context.Context, now time.Time) (expired int
 	if err != nil {
 		return 0, err
 	}
-	rows, err := s.pool.Query(ctx, `SELECT `+disputeCols+` FROM disputes WHERE status = $1 AND evidence_due_at < $2`, DisputeEvidenceRequired, now)
+	rows, err := s.pool.Query(ctx, `SELECT `+disputeCols+` FROM disputes WHERE status = $1 AND (evidence_due_at <= $2 OR `+returnedSQL+` = amount)`, DisputeEvidenceRequired, now)
 	if err != nil {
 		return 0, err
 	}
-	var due []*Dispute
-	for rows.Next() {
-		d, err := scanDispute(rows)
-		if err != nil {
-			rows.Close()
-			return 0, err
-		}
-		due = append(due, d)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+	due, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (*Dispute, error) { return scanDispute(r) })
+	if err != nil {
 		return 0, err
 	}
+	var failed error
 	for _, d := range due {
-		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-			return s.moveDispute(ctx, tx, d, DisputeAccepted, "expired", "deadline", DisputeEvidenceRequired)
-		})
-		if err != nil && !errors.Is(err, ErrConflict) {
-			return expired, err
+		err := s.enrich(ctx, d)
+		switch {
+		case err != nil:
+		case d.Evidence != nil && d.returned < d.Amount:
+			err = s.sendDraft(ctx, d)
+		default:
+			err = s.giveIn(ctx, d, "expired", "deadline")
 		}
-		expired++
+		switch {
+		case err == nil:
+			ended++
+		case !errors.Is(err, ErrConflict): // answered just now
+			failed = errors.Join(failed, fmt.Errorf("dispute %s: %w", d.ID, err))
+		}
 	}
-	return expired, nil
+	return ended, failed
+}
+
+// reminder is what a merchant reads when half, and when four fifths, of the time have passed.
+func reminder(d *Dispute) string {
+	rest := "o valor fica com o cliente"
+	if d.returned > 0 {
+		rest = reais(d.Amount-d.returned) + " ficam com o cliente"
+	}
+	switch {
+	case d.Evidence != nil:
+		return "a defesa da venda contestada de " + reais(d.Amount) + " está salva, mas ainda não foi enviada. Se você não mudar nada, ela vai como está em " + deadline(d.dueAt) + "."
+	case d.reminders < 2:
+		return "a venda contestada de " + reais(d.Amount) + " ainda está sem defesa, e o prazo termina em " + deadline(d.dueAt) + ". Sem defesa, " + rest + "."
+	}
+	return "último aviso: o prazo para defender a venda contestada de " + reais(d.Amount) + " termina em " + deadline(d.dueAt) + ". Sem defesa, " + rest + "."
+}
+
+// sendDraft sends the answer a merchant wrote and did not send.
+func (s *Service) sendDraft(ctx context.Context, d *Dispute) error {
+	if auto, _ := d.Evidence["use_auto_evidence"].(bool); auto {
+		d.Evidence["auto_evidence"] = d.AutoEvidence // as of today
+	}
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := s.represent(ctx, tx, d, d.Amount, "deadline"); err != nil {
+			return err
+		}
+		return s.tellRepresented(ctx, tx, d, "o prazo da contestação de "+reais(d.Amount)+" terminou, e a defesa que você tinha salvo foi enviada.")
+	})
 }
 
 // RecoverShortfalls collects amounts merchants owe (chargebacks larger than their balance,
@@ -552,7 +665,7 @@ func (s *Service) WriteOffShortfall(ctx context.Context, tenantID, merchantID, r
 // ParseDisputeCSV reads a chargeback notice file with the header
 // event,scheme,network_case_id,reason_code,category,amount,rrn,auth_code,evidence_due_at
 // (integration/operations-runbook.md §2). Lifecycle rows after "opened" need only the first
-// three columns.
+// three columns; "won" can also name the amount that came back, when it is not all that was contested.
 func ParseDisputeCSV(r io.Reader, source string) ([]DisputeNotice, error) {
 	cr := csv.NewReader(r)
 	cr.FieldsPerRecord = 9

@@ -24,6 +24,8 @@ a.count:hover { text-decoration: underline; }
 .code { font: 700 28px/36px ui-monospace, "JetBrains Mono", monospace; letter-spacing: 2px; margin: 0 0 var(--space-xs); overflow-wrap: anywhere; user-select: all; }
 .problems { margin: var(--space-sm) 0 0; padding-left: var(--space-lg); }
 .back { display: inline-flex; align-items: center; gap: var(--space-xs); font-size: 14px; font-weight: 600; text-decoration: none; margin-bottom: var(--space-md); }
+.quote { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 var(--space-md); padding-left: var(--space-md); border-left: 3px solid var(--border); }
+.files { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-sm); }
 .nowrap { white-space: nowrap; overflow-wrap: normal; }
 td.detail { overflow-wrap: anywhere; min-width: 220px; }
 /* Phones: a table turns into one block per row, each cell under its column's name (stacked() in app.js). */
@@ -40,4 +42,13 @@ td.detail { overflow-wrap: anywhere; min-width: 220px; }
   td.detail { min-width: 0; }
   .findings li { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   .findings li > .badge { justify-self: start; }
+}
+/* A dispute goes to the sponsor on paper or as a PDF: only what the sponsor needs to read. */
+@page { margin: 16mm; }
+@media print {
+  nav.side, header.top, .back, #flash, .no-print { display: none; }
+  .shell, main { display: block; padding: 0; }
+  .card { border: 0; padding: 0 0 var(--space-md); break-inside: avoid; box-shadow: none; }
+  body, .card { background: none; }
+  body, .card, dt, .muted, a { color: #000; }
 }

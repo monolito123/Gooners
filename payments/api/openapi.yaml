@@ -872,11 +872,81 @@ paths:
         default:
           $ref: "#/components/responses/Problem"
 
+  /v1/disputes/{id}/files:
+    post:
+      tags: [disputes]
+      operationId: addDisputeFile
+      summary: Add a document to a dispute
+      description: |
+        The document itself is the body: a PDF, a JPEG or a PNG, whatever its Content-Type says,
+        up to 4 MiB. A dispute takes five, until it is answered. They are kept encrypted, and
+        deleted 180 days after the dispute has ended.
+      parameters:
+        - $ref: "#/components/parameters/ApiVersion"
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/PathId"
+      requestBody:
+        required: true
+        content:
+          application/pdf: {}
+          image/jpeg: {}
+          image/png: {}
+      responses:
+        "201":
+          description: The document, as it is kept
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DisputeFile"
+        "4XX":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /v1/disputes/{id}/files/{file}:
+    get:
+      tags: [disputes]
+      operationId: getDisputeFile
+      summary: Download a document of a dispute
+      parameters:
+        - $ref: "#/components/parameters/ApiVersion"
+        - $ref: "#/components/parameters/PathId"
+        - $ref: "#/components/parameters/PathFile"
+      responses:
+        "200":
+          description: The document, as an attachment
+          content:
+            application/pdf: {}
+            image/jpeg: {}
+            image/png: {}
+        "404":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+    delete:
+      tags: [disputes]
+      operationId: deleteDisputeFile
+      summary: Take a document back, while the dispute has no answer
+      parameters:
+        - $ref: "#/components/parameters/ApiVersion"
+        - $ref: "#/components/parameters/PathId"
+        - $ref: "#/components/parameters/PathFile"
+      responses:
+        "204":
+          description: Deleted
+        "4XX":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+
   /v1/disputes/{id}/evidence:
     post:
       tags: [disputes]
       operationId: submitDisputeEvidence
-      summary: Attach and optionally submit evidence
+      summary: Answer a dispute, or save the answer
+      description: |
+        With submit, the answer is final: it goes to the card scheme as it is. Without, it is a
+        draft, which replaces the one before and is sent by itself at evidence_due_at.
       parameters:
         - $ref: "#/components/parameters/ApiVersion"
         - $ref: "#/components/parameters/IdempotencyKey"
@@ -890,14 +960,18 @@ paths:
               properties:
                 files:
                   type: array
+                  maxItems: 5
+                  uniqueItems: true
+                  description: Which of the dispute's documents go with the answer; all of them when left out.
                   items:
-                    type: string
+                    $ref: "#/components/schemas/Id"
                 explanation:
                   type: string
                   maxLength: 4000
                 use_auto_evidence:
                   type: boolean
                   default: true
+                  description: Whether auto_evidence goes with the answer.
                 submit:
                   type: boolean
                   default: false
@@ -917,7 +991,10 @@ paths:
     post:
       tags: [disputes]
       operationId: acceptDispute
-      summary: Accept liability
+      summary: Give the disputed amount up
+      description: |
+        The customer keeps the money. What the customer had got back before the dispute is
+        contested all the same: the dispute is then represented, for that part.
       parameters:
         - $ref: "#/components/parameters/ApiVersion"
         - $ref: "#/components/parameters/IdempotencyKey"
@@ -2972,6 +3049,12 @@ components:
       required: true
       schema:
         $ref: "#/components/schemas/Id"
+    PathFile:
+      name: file
+      in: path
+      required: true
+      schema:
+        $ref: "#/components/schemas/Id"
     Limit:
       name: limit
       in: query
@@ -3931,12 +4014,14 @@ components:
 
     DisputeStatus:
       type: string
+      description: |
+        evidence_required waits for the merchant's answer, represented for the issuer's.
+        pre_arbitration: the issuer insisted; what follows is decided with the card scheme, and
+        the dispute ends won or lost.
       enum:
-        - alert
         - evidence_required
         - represented
         - pre_arbitration
-        - arbitration
         - accepted
         - won
         - lost
@@ -3972,9 +4057,182 @@ components:
           type: string
         created_at:
           $ref: "#/components/schemas/Timestamp"
+    DisputeFile:
+      type: object
+      description: A document about a disputed sale. GET /v1/disputes/{id}/files/{file} downloads it.
+      required: [id, object, content_type, size, sha256, created_at]
+      properties:
+        id:
+          $ref: "#/components/schemas/Id"
+        object:
+          const: dispute_file
+        content_type:
+          type: string
+          enum: [application/pdf, image/jpeg, image/png]
+        size:
+          type: integer
+          minimum: 1
+          maximum: 4194304
+        sha256:
+          $ref: "#/components/schemas/Hex32"
+        created_at:
+          $ref: "#/components/schemas/Timestamp"
+        deleted:
+          type: boolean
+          description: The document is no longer kept.
+    DisputeEvidence:
+      type: object
+      description: |
+        What the platform knows of the sale itself (docs/01 §7.2). Each part is there when there
+        is something to say. The card's number, name and expiry are never in it.
+      properties:
+        card_present:
+          type: object
+          description: |
+            The authorization the issuer approved, having checked the chip's cryptogram.
+          required: [authorized_at, entry_mode, terminal_id, rrn, authorization_code]
+          properties:
+            authorized_at:
+              $ref: "#/components/schemas/Timestamp"
+            entry_mode:
+              type: string
+              description: ISO 8583 DE 22. It begins with 07 for a contactless chip, 05 for an inserted one.
+            cvm:
+              type: string
+              enum: [online_pin, no_cvm]
+              description: Whether the customer typed a PIN, which the issuer checked.
+            aid:
+              type: string
+              description: The card's application.
+            atc:
+              type: integer
+              description: The chip's own count of its transactions.
+            cryptogram:
+              type: string
+            chip_data:
+              type: object
+              description: What the chip signed, and what it signed it over. EMV tags and their values, in hex.
+              additionalProperties:
+                type: string
+            terminal_id:
+              type: string
+            rrn:
+              type: string
+            authorization_code:
+              type: string
+            network_transaction_id:
+              type: string
+            statement_name:
+              type: string
+              description: The name on the customer's statement.
+        device:
+          type: object
+          description: The phone the card was held to.
+          required: [platform]
+          properties:
+            platform:
+              type: string
+              enum: [android, ios, web]
+            model:
+              type: string
+            integrity:
+              type: object
+              description: The verdict on the phone and its keys, as in the device's integrity.
+              additionalProperties: true
+            risk_level:
+              type: string
+              enum: [low, medium, high]
+              description: What the phone found of itself at that sale.
+        journal:
+          type: array
+          description: What the phone signed about the sale. GET /v1/payment-intents/{id}/journal has the signed entries.
+          items:
+            type: object
+            required: [type, at, event_id]
+            properties:
+              type:
+                type: string
+              at:
+                $ref: "#/components/schemas/Timestamp"
+              event_id:
+                $ref: "#/components/schemas/Hex32"
+        nostr_receipt:
+          type: object
+          required: [event_id]
+          properties:
+            event_id:
+              $ref: "#/components/schemas/Hex32"
+            sent_at:
+              $ref: "#/components/schemas/Timestamp"
+            opened_at:
+              $ref: "#/components/schemas/Timestamp"
+              description: |
+                When somebody first opened the receipt's link. The terminal showed it to the
+                customer; that nobody else opened it is not known.
+            sent_to_customer_at:
+              $ref: "#/components/schemas/Timestamp"
+              description: When it reached the Nostr account the customer gave.
+        refunds:
+          type: object
+          description: What the customer had already got back.
+          required: [amount_refunded, already_returned]
+          properties:
+            amount_refunded:
+              $ref: "#/components/schemas/MinorUnits"
+            already_returned:
+              $ref: "#/components/schemas/MinorUnits"
+              description: How much of the disputed amount the customer had already.
+            canceled_at:
+              $ref: "#/components/schemas/Timestamp"
+            items:
+              type: array
+              items:
+                type: object
+                required: [id, amount, status, created_at]
+                properties:
+                  id:
+                    $ref: "#/components/schemas/Id"
+                  amount:
+                    $ref: "#/components/schemas/MinorUnits"
+                  status:
+                    type: string
+                    enum: [pending, succeeded]
+                  created_at:
+                    $ref: "#/components/schemas/Timestamp"
+                  rrn:
+                    type: string
+                  authorization_code:
+                    type: string
+        other_disputes:
+          type: array
+          description: Other disputes of the same sale.
+          items:
+            type: object
+            required: [id, network_case_id, amount, status]
+            properties:
+              id:
+                $ref: "#/components/schemas/Id"
+              network_case_id:
+                type: string
+              amount:
+                $ref: "#/components/schemas/MinorUnits"
+              status:
+                $ref: "#/components/schemas/DisputeStatus"
+        earlier_sales:
+          type: object
+          description: The card's sales at the same merchant before this one that nobody disputed.
+          required: [count, first_at, last_at]
+          properties:
+            count:
+              type: integer
+              minimum: 1
+            first_at:
+              $ref: "#/components/schemas/Timestamp"
+            last_at:
+              $ref: "#/components/schemas/Timestamp"
     Dispute:
       type: object
-      required: [id, object, payment_intent_id, scheme, reason_code, amount, currency, status]
+      required: [id, object, payment_intent_id, merchant_id, scheme, network_case_id, reason_code, category, amount, currency, status, evidence_due_at, ledger, auto_evidence, recommendation, files, created_at]
       properties:
         id:
           $ref: "#/components/schemas/Id"
@@ -4002,6 +4260,7 @@ components:
           $ref: "#/components/schemas/DisputeStatus"
         evidence_due_at:
           $ref: "#/components/schemas/Timestamp"
+          description: Until when the merchant can answer. Then a draft is sent as it is, and without one the amount is given up.
         ledger:
           type: object
           description: |
@@ -4017,15 +4276,49 @@ components:
             owed_by_merchant:
               $ref: "#/components/schemas/MinorUnits"
         auto_evidence:
-          type: object
-          additionalProperties: true
+          $ref: "#/components/schemas/DisputeEvidence"
         recommendation:
           type: string
-          enum: [represent, accept, refund]
+          enum: [represent, add_evidence, accept]
+          description: |
+            represent: what the platform knows answers this reason. add_evidence: only the
+            merchant's documents can (a delivery note, what was agreed). accept: nothing the
+            platform knows answers it.
+        files:
+          type: array
+          maxItems: 5
+          items:
+            $ref: "#/components/schemas/DisputeFile"
         evidence:
           type: object
-          description: The evidence attached with POST /v1/disputes/{id}/evidence.
-          additionalProperties: true
+          description: The answer, or its draft while the status is evidence_required.
+          required: [files, use_auto_evidence]
+          properties:
+            files:
+              type: array
+              description: The documents that go with it.
+              items:
+                $ref: "#/components/schemas/Id"
+            explanation:
+              type: string
+            use_auto_evidence:
+              type: boolean
+            auto_evidence:
+              $ref: "#/components/schemas/DisputeEvidence"
+              description: What the platform knew when the answer was sent.
+        represented_amount:
+          $ref: "#/components/schemas/MinorUnits"
+          description: |
+            How much of the amount the answer contests: all of it, or, after the merchant gave the
+            dispute up, what the customer had got back already.
+        recovered_amount:
+          $ref: "#/components/schemas/MinorUnits"
+          description: How much came back to the merchant's balance.
+        submitted_at:
+          $ref: "#/components/schemas/Timestamp"
+        filed_at:
+          $ref: "#/components/schemas/Timestamp"
+          description: When operations filed the answer with the card scheme.
         created_at:
           $ref: "#/components/schemas/Timestamp"
 
@@ -4645,6 +4938,7 @@ components:
         - payout.failed
         - dispute.opened
         - dispute.evidence_due_soon
+        - dispute.represented
         - dispute.won
         - dispute.lost
         - settlement.published

@@ -25,7 +25,7 @@ These are the scenarios card hosts and PSPs ask an acquirer or receiving user to
 | C17 | No card data in logs | PAN, track 2, PIN block and EMV data masked in every dump | `TestDumpMasksCardData` | grep the logs | log sample |
 | C18 | EMV data | Only allowed tags forwarded in DE 55; the PAN tag never | `internal/emv` `TestFilterForDE55` | n/a | DE 55 dump |
 | C19 | Settlement report | Sales, refunds, chargebacks and reversals matched; interchange and scheme fees trued up; unmatched cash in suspense; a report posts once; a sale settles once | `internal/e2e` `TestOperations` (settlement report) | `platform recon-card` | recon run, journal |
-| C20 | Chargeback lifecycle | Merchant debited at intake (shortfall booked as owed and recovered); refunds refused while open; evidence and representment; won credits back; deadline accepts | `TestOperations` (disputes) | `platform disputes-import` | dispute record, journals, webhooks |
+| C20 | Chargeback lifecycle | Merchant debited at intake (shortfall booked as owed and recovered); refunds refused while open; evidence, documents and representment; money already refunded contested by itself; two reminders; at the deadline a draft is sent, or the dispute accepted; a win, whole or in part, credits back; the filing noted with the sponsor's reference | `TestOperations`, `TestDisputeEvidence`, `TestDisputeOfMoneyAlreadyReturned`, `TestDisputeDeadlines`, `TestHowDisputesEnd`, `TestDisputeFiles`, `TestFilingDisputes` | `platform disputes-import`, `disputes-list`, `dispute-show`, `dispute-filed` | dispute record, journals, webhooks |
 
 ## Pix (PSP homologation)
 

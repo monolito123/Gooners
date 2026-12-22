@@ -36,11 +36,11 @@ func scanRecord(row pgx.Row) (*Record, error) {
 
 func (s *PgStore) Begin(ctx context.Context, r *Record) (*Record, error) {
 	tag, err := s.pool.Exec(ctx, `INSERT INTO authorizations (auth_id, tenant_id, payment_intent_id, kind, terminal_id, terminal_stan, local_date,
-			amount, currency_numeric, processing_code, entry_mode, pan_ref, merchant_mid, mcc, merchant_name, merchant_city, acquirer_id, status)
-		VALUES ($1, $2, NULLIF($3, ''), $4, $5, $6, $7, $8, $9, $10, NULLIF($11, ''), NULLIF($12, ''), $13, $14, $15, $16, NULLIF($17, ''), $18)
+			amount, currency_numeric, processing_code, entry_mode, pan_ref, merchant_mid, mcc, merchant_name, merchant_city, acquirer_id, status, cvm, chip)
+		VALUES ($1, $2, NULLIF($3, ''), $4, $5, $6, $7, $8, $9, $10, NULLIF($11, ''), NULLIF($12, ''), $13, $14, $15, $16, NULLIF($17, ''), $18, NULLIF($19, ''), $20)
 		ON CONFLICT (tenant_id, terminal_id, terminal_stan, local_date) DO NOTHING`,
 		r.AuthID, r.TenantID, r.PaymentIntentID, string(r.Kind), r.TerminalID, r.TerminalSTAN, r.LocalDate, r.Amount, r.CurrencyNumeric,
-		r.ProcessingCode, r.EntryMode, r.PANRef, r.MerchantMID, r.MCC, r.MerchantName, r.MerchantCity, r.AcquirerID, string(r.Status))
+		r.ProcessingCode, r.EntryMode, r.PANRef, r.MerchantMID, r.MCC, r.MerchantName, r.MerchantCity, r.AcquirerID, string(r.Status), r.CVM, r.Chip)
 	if err != nil {
 		return nil, err
 	}

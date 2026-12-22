@@ -87,7 +87,7 @@ func (s *Service) cancelSale(ctx context.Context, tenantID string, pi *Intent, r
 			return fmt.Errorf("%w: the payment changed meanwhile", ErrConflict)
 		}
 		var disputed bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM disputes WHERE tenant_id = $1 AND payment_intent_id = $2 AND status <> $3)`, tenantID, pi.ID, DisputeWon).Scan(&disputed); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM disputes WHERE tenant_id = $1 AND payment_intent_id = $2 AND (status <> $3 OR recovered < amount))`, tenantID, pi.ID, DisputeWon).Scan(&disputed); err != nil {
 			return err
 		}
 		if disputed {

@@ -501,12 +501,41 @@ func main() {
 		"opened,visa,SMOKE-CASE-1,10.4,fraud,12990,"+rrn+","+code+","+time.Now().Add(20*24*time.Hour).UTC().Format(time.RFC3339)+"\n"), 0o644)
 	cli("disputes-import", "-tenant", tenant, "-file", cb)
 	cli("disputes-import", "-tenant", tenant, "-file", cb) // applied once
-	var disputes []map[string]any
-	_ = json.Unmarshal(cli("disputes-list", "-tenant", tenant), &disputes)
-	if len(disputes) != 1 || disputes[0]["status"] != "evidence_required" || disputes[0]["ledger"].(map[string]any)["owed_by_merchant"].(float64) != 12990 {
-		fail("disputes after import: %v", disputes)
+	disputes := func(view string) (out []map[string]any) {
+		_ = json.Unmarshal(cli("disputes-list", "-tenant", tenant, "-view", view), &out)
+		return out
+	}
+	unanswered := disputes("unanswered")
+	if len(unanswered) != 1 || unanswered[0]["status"] != "evidence_required" {
+		fail("disputes after import: %v", unanswered)
+	}
+	dispute := unanswered[0]["id"].(string)
+	show := func() (out map[string]any) {
+		_ = json.Unmarshal(cli("dispute-show", "-tenant", tenant, "-id", dispute), &out)
+		return out
+	}
+	if d := show(); d["ledger"].(map[string]any)["owed_by_merchant"].(float64) != 12990 || d["recommendation"] != "represent" {
+		fail("the dispute after import: %v", d)
 	}
 	ok("chargeback imported once; the merchant was paid out, so R$ 129,90 is booked as owed")
+
+	req, _ := http.NewRequest("POST", api+"/v1/disputes/"+dispute+"/files", strings.NewReader("%PDF-1.7\n% nota de entrega assinada\n%%EOF\n"))
+	req.Header.Set("Authorization", "Bearer "+key)
+	req.Header.Set("Content-Type", "application/pdf")
+	req.Header.Set("Idempotency-Key", hexKey()[:32])
+	if resp, err = http.DefaultClient.Do(req); err != nil || resp.StatusCode != 201 {
+		fail("a document for the dispute: %v %v", err, resp)
+	}
+	resp.Body.Close()
+	call("POST", "/v1/disputes/"+dispute+"/evidence", map[string]any{"explanation": "O cliente assinou a nota de entrega.", "submit": true}, 200)
+	if toFile := disputes("to_file"); len(toFile) != 1 || toFile[0]["id"] != dispute || toFile[0]["represented_amount"].(float64) != 12990 {
+		fail("answers to file: %v", toFile)
+	}
+	cli("dispute-filed", "-tenant", tenant, "-id", dispute, "-reference", "SMOKE-VROL-1", "-actor", "smoke")
+	if d := show(); len(disputes("to_file")) != 0 || d["filed_reference"] != "SMOKE-VROL-1" || len(d["files"].([]any)) != 1 {
+		fail("the dispute after filing: %v", d)
+	}
+	ok("the merchant answered with a document and the platform's evidence; the answer is noted as filed with the sponsor")
 
 	report := filepath.Join(dir, "settlement.csv")
 	_ = os.WriteFile(report, []byte("record_type,brand,rrn,auth_code,amount,interchange,scheme_fees,net,case_id\n"+
@@ -608,7 +637,7 @@ func main() {
 	scrape, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	for _, want := range []string{`goonerspay_card_authorizations_total{outcome="approved"} 4`, `goonerspay_card_authorizations_total{outcome="pin_required"} 1`,
-		`goonerspay_disputes_open{status="evidence_required"} 1`, "goonerspay_safeguarding_headroom_centavos"} {
+		`goonerspay_disputes_open{status="represented"} 1`, "goonerspay_disputes_unfiled 0", "goonerspay_safeguarding_headroom_centavos"} {
 		if !strings.Contains(string(scrape), want) {
 			fail("metrics lack %s:\n%s", want, scrape)
 		}

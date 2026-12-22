@@ -8,8 +8,8 @@ Every feature the specification describes, one row each: whether it exists, and 
 
 | State | Features | What it means |
 |-------|---------:|---------------|
-| **Built** | 42 | The code exists and tests exercise it. In the sandbox it runs against simulators; the last column says what the real thing needs |
-| **Partly** | 3 | Part of it works. The last column names the rest |
+| **Built** | 43 | The code exists and tests exercise it. In the sandbox it runs against simulators; the last column says what the real thing needs |
+| **Partly** | 2 | Part of it works. The last column names the rest |
 | **To build** | 17 | Specified, no code yet, and nobody outside the project is needed |
 | **Waiting** | 8 | It cannot be finished here: a contract, a licence, hardware, a certificate or real data has to come first |
 | **Later** | 7 | Planned for Phases 2 and 3 of the [roadmap](08-roadmap-risks.md#1-phases) |
@@ -19,7 +19,7 @@ A row is a feature, not an amount of work: "Built" counts the ledger and a sound
 
 Two other measures:
 
-- **The API.** The contract has 85 operations. 82 are built and exercised by tests; 3 are marked planned (two for stored cards, one for sub-ledger accounts).
+- **The API.** The contract has 88 operations. 85 are built and exercised by tests; 3 are marked planned (two for stored cards, one for sub-ledger accounts).
 - **Connections to the outside world.** Of the 35 [integration points](../integration/integration-points.md#1-at-a-glance), 21 are fully built, 7 partly, 4 speak a contract that needs a translator to the chosen provider, 2 are files people move, and 1 (online card payments) is missing.
 
 **Nothing here has touched real money.** No sponsor, bank, card network or store has been connected yet. Before a first real sale come the contracts and credentials in the last column, the deployment, the certification tests and an independent penetration test ([08 §2](08-roadmap-risks.md#2-certification-and-licensing), [security assessment §4](../integration/security-assessment.md#4-residual-risks-and-next-steps)).
@@ -86,7 +86,7 @@ Two other measures:
 | Chargebacks from notice to outcome, with their deadlines and money | [01 §7.1](01-acquiring-engine.md#71-lifecycle) | Built | The sponsor's chargeback file |
 | Alerts that refund a sale before it becomes a chargeback | [02 §5.0a](02-api-reference.md#50a-pre-dispute-alerts) | Built | Enrollment in Ethoca and Verifi, through the sponsor |
 | Visa and Mastercard monitoring ratios, watched daily | [01 §7.3](01-acquiring-engine.md#73-monitoring-programmes) | Built | Visa's thresholds for Brazil, once published |
-| Evidence gathered automatically for each dispute, and reminders as its deadline nears | [01 §7.1–7.2](01-acquiring-engine.md#72-automated-evidence) | Partly | The authorization and the receipt are gathered. Missing: the phone's attestation and risk score, its signed journal entry, whether the receipt was opened, earlier undisputed sales, and reminders at half and four fifths of the time |
+| Evidence gathered automatically for each dispute, the shop's documents, and reminders as the deadline nears | [01 §7.1–7.2](01-acquiring-engine.md#72-automated-evidence) | Built | What the sponsor's portal asks for in each case |
 | Arbitration | [01 §7.1](01-acquiring-engine.md#71-lifecycle) | Waiting | The sponsor handles it until its interface is known |
 | Fraud shield: signals from the phone and the server, holds, reviews | [07 §3](07-enhancements.md#39-what-the-reference-implementation-builds) | Built | Thresholds tuned on real sales |
 | Trained fraud models | [07 §3.4](07-enhancements.md#34-model) | Waiting | Labelled fraud from real sales |

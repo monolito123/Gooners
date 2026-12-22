@@ -293,9 +293,9 @@ func (s *Service) matchSettlementLine(ctx context.Context, tenantID, reportID st
 		return refundID, nil, nil
 	default: // chargeback, chargeback_reversal
 		var dpID string
-		var amount int64
+		var amount, recovered int64
 		var status string
-		err := s.pool.QueryRow(ctx, `SELECT id, amount, status FROM disputes WHERE tenant_id = $1 AND scheme = $2 AND network_case_id = $3`, tenantID, l.Brand, l.CaseID).Scan(&dpID, &amount, &status)
+		err := s.pool.QueryRow(ctx, `SELECT id, amount, recovered, status FROM disputes WHERE tenant_id = $1 AND scheme = $2 AND network_case_id = $3`, tenantID, l.Brand, l.CaseID).Scan(&dpID, &amount, &recovered, &status)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "", exc("unmatched_"+l.RecordType, "no dispute with case "+l.CaseID+"; import the chargeback notice, then allocate the suspense", nil, i64(l.Net)), nil
 		}
@@ -315,9 +315,9 @@ func (s *Service) matchSettlementLine(ctx context.Context, tenantID, reportID st
 		if status != DisputeWon {
 			return "", exc("unexpected_reversal", "the scheme reversed dispute "+dpID+" which is "+status+"; record the outcome, then allocate the suspense", nil, i64(l.Net)), nil
 		}
-		bal.add(ledger.SchemeReceivable(l.Brand), -amount)
-		if amount != l.Net {
-			return dpID, exc("amount_mismatch", "chargeback reversal "+dpID, i64(amount), i64(l.Net)), nil
+		bal.add(ledger.SchemeReceivable(l.Brand), -recovered)
+		if recovered != l.Net {
+			return dpID, exc("amount_mismatch", "chargeback reversal "+dpID, i64(recovered), i64(l.Net)), nil
 		}
 		return dpID, nil, nil
 	}

@@ -32,7 +32,7 @@ Seven premises of the original brief would fail regulation, certification or phy
 | [docs/02-api-reference.md](docs/02-api-reference.md) | **Module 2b**: REST API with full JSON payloads, TLS 1.3 mTLS profile and handshake, webhooks (with a real signature test vector), ISO 8583 mapping |
 | [docs/03-nostr-layer.md](docs/03-nostr-layer.md) | **Module 3**: custom event kinds, gift-wrapped receipts with claim-by-QR, merchant key hierarchy, notifications, transparency log, terminal journal, relay architecture, reconciliation |
 | [docs/04-serverless-backend.md](docs/04-serverless-backend.md) | **Module 4**: runtime placement, latency budget, event backbone, exactly-once effects, ledger schema and invariants, security, PCI DSS v4.0.1, multi-provider resilience |
-| [docs/05-mobile.md](docs/05-mobile.md) | **Module 5**: Android MPoC terminal (Kotlin), attestation, offline-first outbox, iOS Tap to Pay / BLE / remote charge (SwiftUI), wireframes |
+| [docs/05-mobile.md](docs/05-mobile.md) | **Module 5**: Android MPoC terminal (Kotlin), attestation, the journal's offline queue, iOS Tap to Pay / BLE / remote charge (SwiftUI), wireframes |
 | [docs/06-design-system.md](docs/06-design-system.md) | **Module 6**: colour psychology in proportion, verified contrast, colour-vision simulation, themes (sunlight mode), two-tap checkout, dashboard |
 | [docs/07-enhancements.md](docs/07-enhancements.md) | **Module 7**: Instant Liquidity Engine, Zero-Knowledge Compliance, Autonomous Fraud Shield |
 | [docs/08-roadmap-risks.md](docs/08-roadmap-risks.md) | Phases, certification path, risk register, questions for counsel |

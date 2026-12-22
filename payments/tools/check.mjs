@@ -324,7 +324,9 @@ for (const { value } of docJson.filter((j) => j.doc.endsWith('02-api-reference.m
 // is served, unless the contract marks it planned (x-goonerspay-availability). Path parameter
 // names may differ ({id} and {terminal_id} are the same route).
 {
-  const server = readFileSync(join(root, 'platform', 'internal', 'api', 'server.go'), 'utf8');
+  const source = readFileSync(join(root, 'platform', 'internal', 'api', 'server.go'), 'utf8');
+  const named = Object.fromEntries([...source.matchAll(/const (\w+) = ("[A-Z]+ \/[^"]*")/g)].map((m) => [m[1], m[2]]));
+  const server = source.replace(/\b(route|open)\((\w+),/g, (call, fn, name) => (named[name] ? `${fn}(${named[name]},` : call));
   const norm = (m, p) => `${m} ${p.replace(/\{[^}]+\}/g, '{}')}`;
   const served = new Set([...server.matchAll(/(?:route|open)\("([A-Z]+) (\/[^"]*)"/g)].map((m) => norm(m[1], m[2])));
   const offered = new Set();
@@ -532,6 +534,22 @@ if (existsSync(vecFile)) {
   check(Object.keys(dr.weights).every((s) => signalDocs.includes('`' + s + '`')), 'every device signal code is documented in 07 §3.3');
 }
 
+// ---------------------------------------------------------------- 6f. Browser scripts and a dispute's words
+// Nothing builds the scripts the consoles serve, so a syntax error would show only in a browser.
+const webDirs = [join(root, 'platform', 'internal', 'console', 'static'), join(root, 'platform', 'internal', 'backoffice', 'static')].filter(existsSync);
+if (webDirs.length) {
+  section('6f. Browser scripts');
+  const scripts = webDirs.flatMap((dir) => readdirSync(dir, { recursive: true }).filter((f) => f.endsWith('.js')).map((f) => join(dir, f)));
+  const broken = scripts.map((f) => [f, spawnSync(process.execPath, ['--input-type=module', '--check'], { input: readFileSync(f), encoding: 'utf8' })]).filter(([, r]) => r.status !== 0);
+  check(!broken.length, `the ${scripts.length} scripts of the web consoles and the receipt page parse as modules` + broken.map(([f, r]) => `\n${relative(root, f)}: ${r.stderr.trim()}`).join(''));
+  // evidence.js puts a disputed sale in words for the partner and for the operators.
+  const ev = await import(join(webDirs[0], 'evidence.js'));
+  const dispute = YAML.parse(readFileSync(join(root, 'api', 'openapi.yaml'), 'utf8')).components.schemas;
+  const covers = (table, codes) => JSON.stringify(Object.keys(table).sort()) === JSON.stringify([...codes].sort());
+  check(covers(ev.STATUS, dispute.DisputeStatus.enum) && covers(ev.CATEGORY, dispute.Dispute.properties.category.enum) && covers(ev.RECOMMENDATION, dispute.Dispute.properties.recommendation.enum),
+    "a dispute's statuses, reasons and recommendations each have their words in the consoles, and no others");
+}
+
 // ---------------------------------------------------------------- 6d. Web console formats and charts
 // format.js holds the console's amount parsers and its sales chart model: the same rules and
 // cases as Money.parseReais and Today in the Kotlin and Swift cores (TodayTest, TodayTests).
@@ -643,6 +661,11 @@ if (existsSync(claimCrypto)) {
     interop &&= (await cn.nip44Decrypt(nt44.v2.encrypt(msg, ckTheirs), ckOurs)) === msg && nt44.v2.decrypt(await cn.nip44Encrypt(msg, ckOurs), ckTheirs) === msg;
   }
   check(interop, 'its NIP-44 v2 conversation keys and encryption interoperate with nostr-tools both ways (1 to 65,535 bytes)');
+  const nip98 = await import('nostr-tools/nip98');
+  const note = { receipt: opened.inner?.id };
+  const signed = await nip98.unpackEventFromToken(await cn.httpAuth('https://r.example/c/opened', 'POST', JSON.stringify(note), k));
+  check(await nip98.validateEvent(signed, 'https://r.example/c/opened', 'post', note).catch(() => false) && signed.pubkey === cn.publicKey(k),
+    "it signs its note that the receipt was opened as nostr-tools expects (NIP-98: address, method and body)");
 }
 
 // ---------------------------------------------------------------- 7. External tools

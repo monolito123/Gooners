@@ -1358,7 +1358,122 @@
           }
         },
         {
-          "name": "Attach and optionally submit evidence",
+          "name": "Add a document to a dispute",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Api-Version",
+                "value": "2026-10-01"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/pdf"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/disputes/:id/files",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "disputes",
+                ":id",
+                "files"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": ""
+                }
+              ]
+            },
+            "description": "Add a document to a dispute\n\nThe document itself is the body: a PDF, a JPEG or a PNG, whatever its Content-Type says,\nup to 4 MiB. A dispute takes five, until it is answered. They are kept encrypted, and\ndeleted 180 days after the dispute has ended.\n",
+            "body": {
+              "mode": "file",
+              "file": {}
+            }
+          }
+        },
+        {
+          "name": "Download a document of a dispute",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Api-Version",
+                "value": "2026-10-01"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/disputes/:id/files/:file",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "disputes",
+                ":id",
+                "files",
+                ":file"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": ""
+                },
+                {
+                  "key": "file",
+                  "value": ""
+                }
+              ]
+            },
+            "description": "Download a document of a dispute"
+          }
+        },
+        {
+          "name": "Take a document back, while the dispute has no answer",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Api-Version",
+                "value": "2026-10-01"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/disputes/:id/files/:file",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "disputes",
+                ":id",
+                "files",
+                ":file"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": ""
+                },
+                {
+                  "key": "file",
+                  "value": ""
+                }
+              ]
+            },
+            "description": "Take a document back, while the dispute has no answer"
+          }
+        },
+        {
+          "name": "Answer a dispute, or save the answer",
           "request": {
             "method": "POST",
             "header": [
@@ -1393,10 +1508,10 @@
                 }
               ]
             },
-            "description": "Attach and optionally submit evidence",
+            "description": "Answer a dispute, or save the answer\n\nWith submit, the answer is final: it goes to the card scheme as it is. Without, it is a\ndraft, which replaces the one before and is sent by itself at evidence_due_at.\n",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"files\": [\n    \"file_01JBP8A1B2C300000000000000\",\n    \"file_01JBP8A1B2C400000000000000\"\n  ],\n  \"explanation\": \"Compra autenticada com 3DS (ECI 05). Cliente reclamou o recibo assinado.\",\n  \"use_auto_evidence\": true,\n  \"submit\": true\n}",
+              "raw": "{\n  \"files\": [\n    \"file_01JBP8A1B2C3D4E5F6G7H8J9K0\"\n  ],\n  \"explanation\": \"O cliente retirou o pedido no balcão e assinou a nota de entrega.\",\n  \"use_auto_evidence\": true,\n  \"submit\": true\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -1406,7 +1521,7 @@
           }
         },
         {
-          "name": "Accept liability",
+          "name": "Give the disputed amount up",
           "request": {
             "method": "POST",
             "header": [
@@ -1437,7 +1552,7 @@
                 }
               ]
             },
-            "description": "Accept liability"
+            "description": "Give the disputed amount up\n\nThe customer keeps the money. What the customer had got back before the dispute is\ncontested all the same: the dispute is then represented, for that part.\n"
           }
         }
       ]

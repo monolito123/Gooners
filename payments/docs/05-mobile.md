@@ -19,14 +19,14 @@ flowchart TB
     AUI["Compose UI + design system"]
     AMPOC["MPoC SDK (licensed): NFC kernel, PIN on glass, A&M"]
     AKEY["Keystore / StrongBox"]
-    AWM["WorkManager + Room"]
+    AWM["App-private files: journal, open sales"]
   end
   subgraph iOS["iOS app (Swift, SwiftUI)"]
     IUI["SwiftUI + design system"]
     ITTP["ProximityReader (Tap to Pay on iPhone)"]
     IBLE["CoreBluetooth mPOS reader SDK"]
     ISE["Secure Enclave + App Attest"]
-    IBG["BGTaskScheduler + SwiftData"]
+    IBG["App-private files: journal, open sales"]
   end
   VEC --> KCORE
   VEC --> SCORE
@@ -36,7 +36,7 @@ flowchart TB
 
 **Decision: native UI, native cores, one behaviour.** Payment UI is platform-specific by nature (NFC on Android, ProximityReader on iOS), and both design systems need native feel and accessibility. The parts that must behave *identically* (Nostr event bytes, signatures, NIP-98 logins, DPoP proofs, device lists, money formatting, BR Code checks) are written once per platform and held identical by tests: the Go platform generates [`mobile/conformance/vectors.json`](../mobile/conformance/vectors.json) (`go run ./cmd/conformance`), and the Kotlin core, the Swift package and the JavaScript spec checker all reproduce it byte for byte, along with every signed event in [`nostr/examples/`](../nostr/examples). Both cores also run the whole app protocol against a live sandbox in CI.
 
-The first version of this module put that code in Kotlin Multiplatform. The apps built so far ([`mobile/`](../mobile)) use a native core per platform instead, for three reasons: the iOS core must call CryptoKit and the Secure Enclave directly, which is simpler from Swift than through a Kotlin/Native framework; the shared logic is small (about a thousand lines per platform) next to the platform code around it; and a vector file checked by three languages catches more drift than one shared implementation would. Revisit Kotlin Multiplatform when the offline outbox and journal chain (§2.5) land, since that logic is larger and stateful.
+The first version of this module put that code in Kotlin Multiplatform. The apps built so far ([`mobile/`](../mobile)) use a native core per platform instead, for three reasons: the iOS core must call CryptoKit and the Secure Enclave directly, which is simpler from Swift than through a Kotlin/Native framework; the shared logic is small (about a thousand lines per platform) next to the platform code around it; and a vector file checked by three languages catches more drift than one shared implementation would. The journal's chain (§2.5) was the case to reconsider this for, being larger and stateful. It came to about 150 lines per platform, and both cores reproduce the signed examples from the same vectors, so the decision stands.
 
 ---
 
@@ -50,8 +50,8 @@ The first version of this module put that code in Kotlin Multiplatform. The apps
 | UI | Jetpack Compose, Material 3 with custom tokens ([06](06-design-system.md)) | One-activity architecture, type-safe navigation |
 | State | Unidirectional: `ViewModel` → `StateFlow<UiState>`, intents in | Every screen state is a sealed type that can be tested |
 | DI | Hilt | |
-| Persistence | Room (outbox, receipts, journal), DataStore (preferences) | SQLCipher-free: sensitive rows are encrypted with a Keystore AES key at field level |
-| Background | WorkManager (expedited for the outbox) | Survives process death and reboots |
+| Persistence | Two app-private JSON files, the journal (§2.5) and the sales under way, written atomically; `SharedPreferences` for settings; the Keystore for what is secret (§2.6) | Neither file holds a secret or card data, and backups are off. A database (Room) is worth adding when receipts and statements are kept on the phone |
+| Background | None. What waits is sent at the next login (§2.5) | Nothing that protects money may depend on background time: the platform reverses, asks again and settles by itself |
 | Network | OkHttp 5 with an mTLS client key held in Android Keystore, certificate pinning, HTTP/2 | The terminal certificate key never leaves the TEE / StrongBox |
 | Serialization | kotlinx.serialization | Canonical JSON for Nostr is done in the shared core |
 | Card acceptance | **Licensed PCI MPoC SDK** (EMV contactless kernels, PIN on glass, attestation and monitoring backend) | ADR-03: build in-house only when volume pays for kernel certification and MPoC evaluation |
@@ -75,11 +75,12 @@ flowchart LR
   fpayout --> data
   fonb --> data
   data --> network[":core:network (mTLS, pinning)"]
-  data --> db[":core:database (Room)"]
   data --> shared[":core (protocol core, conformance-tested)"]
   acceptance --> security[":core:security (Keystore, Play Integrity)"]
   network --> security
 ```
+
+Today the app is two modules: `:app` (screens, Keystore, readers) and `:core` (the protocol, pure Kotlin, tested on the JVM). The graph is where to split them once the MPoC SDK arrives.
 
 The MPoC SDK is reachable **only** from `:core:acceptance`, behind an interface. Feature modules never see card data or SDK types, which keeps the PCI-relevant surface in one auditable module.
 
@@ -238,92 +239,30 @@ On an iPhone the terminal key is a Secure Enclave key kept in the keychain (`kSe
 
 ### 2.5 Offline-first queue and Nostr sync
 
-Signed journal entries, queued receipts and outgoing notifications go to a Room outbox first, then to relays. An event is "published" when **two relays** have acknowledged it with NIP-01 `OK true`.
+The phone has one thing to say that must survive a lost connection, a closed app and a restart: its signed journal ([03 §7.1](03-nostr-layer.md#71-hash-chained-journal)). Receipts, statements and messages go the other way, from the platform to the relays ([03 §8.3](03-nostr-layer.md#83-durability-model)).
 
 ```mermaid
 sequenceDiagram
-  participant VM as ViewModel / TerminalJournal
-  participant DB as Room outbox
-  participant WM as WorkManager
-  participant RP as Relay pool
-  participant R1 as relay.goonerspay.example
-  participant R2 as relay2.goonerspay.example
-  VM->>VM: Build 7714 (seq, prev) and sign with the device key
-  VM->>DB: INSERT (event id, seq, gift wraps)
-  VM->>WM: enqueueUniqueWork("nostr-outbox", APPEND_OR_REPLACE)
-  Note over WM: Runs when the network is available (expedited if quota allows)
-  WM->>DB: next batch ORDER BY seq
-  WM->>RP: publish wraps
-  RP->>R1: ["EVENT", wrap]
-  RP->>R2: ["EVENT", wrap]
-  R1-->>RP: ["OK", id, true, ""]
-  R2-->>RP: ["OK", id, true, ""]
-  RP-->>WM: acks = 2
-  WM->>DB: mark published
+  participant VM as Checkout
+  participant J as Journal (app-private file)
+  participant K as Keystore
+  participant P as Platform
+  VM->>J: append(tap_started), append(auth_result)
+  Note over J: Next seq, prev = the last entry's ID.<br/>The ID needs only the public key, so the chain<br/>grows while the device key stays locked
+  Note over VM,K: Next login (biometrics or screen lock)
+  J->>K: signPending: every unsigned entry
+  J->>P: POST /v1/terminal/journal, up to 500 entries in seq order
+  P-->>J: head, missing ranges, forks
+  J->>J: Mark as accepted, except what is missing
 ```
 
-```kotlin
-// :core:database
-@Entity(tableName = "outbox", indices = [Index(value = ["seq"], unique = true)])
-data class OutboxItem(
-    @PrimaryKey val eventId: String,      // inner event id: idempotency key for every retry
-    val seq: Long,                        // journal sequence: publish order
-    val kind: Int,
-    val wrapsJson: String,                // one gift wrap per recipient
-    val createdAt: Long,
-    val acks: Int = 0,
-)
+- **Signing in batches.** The device key opens for 30 seconds of the user's presence (§2.6). Asking for it at every sale would mean a fingerprint per customer, so entries are signed at the next login, which happens several times a day.
+- **Order.** Entries are sent in `seq` order and the platform answers with the ranges it still lacks. The phone keeps the last 1,000 accepted entries to send them again. An entry already stored changes nothing.
+- **HTTPS, not relays.** The platform is the journal's only reader that has to have it, and its answer (gaps, forks) is needed at once, so the entries go to it directly, inside the session. The wraps of [03 §7.1](03-nostr-layer.md#71-hash-chained-journal) stay the format for a merchant who wants to keep the journal elsewhere.
+- **A second history.** Two different entries with one `seq` prove a cloned or altered phone. The platform keeps both and stops the terminal; the app says so ("o diário do aparelho foi duplicado").
+- **Sales under way** are kept in a file of their own, so an app that was closed in the middle of a sale asks what became of it when it opens again (§2.3).
 
-@Dao
-interface OutboxDao {
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun enqueue(item: OutboxItem)
-
-    @Query("SELECT * FROM outbox WHERE acks < 2 ORDER BY seq LIMIT :limit")
-    suspend fun nextBatch(limit: Int): List<OutboxItem>
-
-    @Query("UPDATE outbox SET acks = :acks WHERE eventId = :eventId")
-    suspend fun markAcked(eventId: String, acks: Int)
-}
-
-// :core:data
-@HiltWorker
-class NostrOutboxWorker @AssistedInject constructor(
-    @Assisted context: Context,
-    @Assisted params: WorkerParameters,
-    private val outbox: OutboxDao,
-    private val relays: RelayPool,
-) : CoroutineWorker(context, params) {
-
-    override suspend fun doWork(): Result {
-        val deadline = TimeSource.Monotonic.markNow() + 8.minutes   // stay well inside the 10-minute limit
-        while (deadline.hasNotPassedNow()) {
-            val batch = outbox.nextBatch(limit = 50)
-            if (batch.isEmpty()) return Result.success()
-            for (item in batch) {                      // strictly in seq order: no skipping ahead
-                val acks = relays.publishAll(item.wrapsJson, timeout = 5.seconds)
-                if (acks < 2) return Result.retry()    // exponential backoff from the request
-                outbox.markAcked(item.eventId, acks)
-            }
-        }
-        return Result.retry()
-    }
-
-    override suspend fun getForegroundInfo(): ForegroundInfo =
-        ForegroundInfo(NOTIFICATION_ID, syncNotification(applicationContext))  // needed for expedited work below Android 12
-}
-
-fun scheduleOutbox(context: Context) {
-    val request = OneTimeWorkRequestBuilder<NostrOutboxWorker>()
-        .setConstraints(Constraints(requiredNetworkType = NetworkType.CONNECTED))
-        .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
-        .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10, TimeUnit.SECONDS)
-        .build()
-    WorkManager.getInstance(context).enqueueUniqueWork("nostr-outbox", ExistingWorkPolicy.APPEND_OR_REPLACE, request)
-}
-```
-
-Ordering matters: the journal is a hash chain, and the platform flags `seq` gaps ([03 §7.1](03-nostr-layer.md#71-hash-chained-journal)). The worker therefore never publishes entry *n + 1* before entry *n* is acknowledged.
+The Kotlin and Swift versions (`Journal.kt`, `Journal.swift`) are held to the same signed examples by the conformance vectors.
 
 ### 2.6 Device Nostr key
 
@@ -397,7 +336,7 @@ Tests: unit tests (state machines, money), Compose UI tests with screenshot diff
 | CoreNFC does not let third-party apps select EMV payment applications | Card acceptance on iPhone goes **only** through Apple's ProximityReader framework (Tap to Pay on iPhone) |
 | Tap to Pay on iPhone needs an Apple entitlement and a payment provider Apple has enabled; it runs on iPhone XS or later | The platform must become an enabled provider (or route through one) before iPhone tap is available. Until then: BLE readers |
 | The card data that ProximityReader returns is encrypted for the payment provider | The app forwards it to `terminal.goonerspay.example` without ever seeing card data. Same posture as MPoC on Android |
-| Background execution is opportunistic | The outbox syncs on foreground, on `BGAppRefreshTask`, and after silent push. Nothing safety-critical depends on background time |
+| Background execution is opportunistic | The journal goes out at the next login (§2.5). Nothing safety-critical depends on background time |
 | Secure Enclave keys are P-256 only | The secp256k1 device key is wrapped by an Enclave key with ECIES (§3.6) |
 | The NFC and SE Platform (iOS 18.1+, selected countries) is for *presenting* credentials, not accepting them | Out of scope for acceptance. It is the path for a future in-app wallet when the platform issues BaaS cards (entitlement and country availability to be confirmed) |
 
@@ -427,8 +366,8 @@ flowchart TD
 | UI | SwiftUI; design tokens from [06](06-design-system.md) generated as Swift constants |
 | State | Observation (`@Observable`) models on the main actor; unidirectional flow; every screen state is an `enum` |
 | Concurrency | Swift Concurrency. **Actors** own the key vault, the relay pool, the BLE reader and the ProximityReader session, so no shared mutable state escapes |
-| Persistence | SwiftData for the outbox and receipts, with sensitive fields encrypted under an Enclave-wrapped key |
-| Background | `.backgroundTask(.appRefresh("outbox"))` (BGTaskScheduler) and silent push |
+| Persistence | As on Android: two app-private files (journal, sales under way), excluded from backups and under file protection; secrets wrapped by the Enclave (§3.6) |
+| Background | None (§2.5) |
 | Integrity | App Attest (`DCAppAttestService`) over a one-time challenge at pairing, then an assertion with each login and card authorization |
 | Packages | Swift packages `DesignSystem`, `Checkout`, `Acceptance` (ProximityReader + BLE + remote), `Security`, plus `GoonersPayKit`, the protocol core tested against the platform's conformance vectors (§1) |
 

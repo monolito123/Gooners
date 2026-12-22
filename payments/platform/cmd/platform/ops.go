@@ -43,6 +43,8 @@ var opsCommands = map[string]func(context.Context, []string) error{
 	"oauth-client-revoke": oauthClientRevoke,
 	"disputes-import":     disputesImport,
 	"disputes-list":       disputesList,
+	"dispute-show":        disputeShow,
+	"dispute-filed":       disputeFiled,
 	"write-off":           writeOff,
 	"recon-card":          reconCard,
 	"recon-pix":           reconPix,
@@ -539,18 +541,65 @@ func disputesImport(ctx context.Context, args []string) error {
 	})
 }
 
+// disputesList shows the disputes of one of payments.DisputeViews: first the answers to file.
 func disputesList(ctx context.Context, args []string) error {
-	var status string
-	o, err := newOps("disputes-list", args, func(fs *flag.FlagSet) { fs.StringVar(&status, "status", "", "filter by status") })
+	var view string
+	o, err := newOps("disputes-list", args, func(fs *flag.FlagSet) {
+		fs.StringVar(&view, "view", payments.DisputeViews[0], strings.Join(payments.DisputeViews, ", "))
+	})
 	if err != nil {
 		return err
 	}
 	return withService(ctx, func(svc *payments.Service) error {
-		ds, _, err := svc.ListDisputes(ctx, *o.tenant, status, "", "", 100)
+		all := []payments.DisputeRow{}
+		for after, more := "", true; more; {
+			var page []payments.DisputeRow
+			if page, more, err = svc.DisputeQueue(ctx, *o.tenant, view, after); err != nil {
+				return err
+			}
+			if all = append(all, page...); more {
+				after = page[len(page)-1].ID
+			}
+		}
+		return printJSON(all)
+	})
+}
+
+// disputeShow prints one dispute with its evidence, as the sponsor needs it.
+func disputeShow(ctx context.Context, args []string) error {
+	var id string
+	o, err := newOps("dispute-show", args, func(fs *flag.FlagSet) { fs.StringVar(&id, "id", "", "dispute ID (dp_…)") })
+	if err != nil {
+		return err
+	}
+	return withService(ctx, func(svc *payments.Service) error {
+		c, err := svc.GetDisputeCase(ctx, *o.tenant, id)
 		if err != nil {
 			return err
 		}
-		return printJSON(ds)
+		return printJSON(c)
+	})
+}
+
+// disputeFiled records that an answer went to the sponsor, under the sponsor's own reference.
+func disputeFiled(ctx context.Context, args []string) error {
+	var id, reference string
+	o, err := newOps("dispute-filed", args, func(fs *flag.FlagSet) {
+		fs.StringVar(&id, "id", "", "dispute ID (dp_…)")
+		fs.StringVar(&reference, "reference", "", "the sponsor's protocol or case number")
+	})
+	if err != nil {
+		return err
+	}
+	if err := o.resolveActor(ctx); err != nil {
+		return err
+	}
+	return withService(ctx, func(svc *payments.Service) error {
+		d, err := svc.FileDispute(ctx, *o.tenant, id, reference, *o.actor)
+		if err == nil {
+			log.Info("dispute filed", "dispute", d.ID, "case", d.NetworkCaseID, "reference", reference, "actor", *o.actor)
+		}
+		return err
 	})
 }
 

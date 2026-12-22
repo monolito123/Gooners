@@ -3,9 +3,9 @@
 // platform's NIP-05 file which key signs receipts and which relays carry them, authenticates
 // to each relay as the claim key (NIP-42), opens the gift wraps and the seals, checks every
 // signature, and shows the receipt and what went back of the sale since. No account, no app,
-// no cookies.
+// no cookies. It tells the platform that the receipt was opened, and nothing else.
 
-import { publicKey, signEvent, unwrap } from './nostr.js';
+import { httpAuth, publicKey, signEvent, unwrap } from './nostr.js';
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, attrs = {}, ...children) => {
@@ -143,6 +143,15 @@ function render(receipt, adjustments) {
   document.title = `${money(c.amount || {})} · ${merchant.name || 'Comprovante'}`;
 }
 
+/** Tells the platform, signed with the link's key, that the receipt was opened: evidence if the sale is disputed. */
+async function opened(receipt, secret) {
+  const url = location.origin + location.pathname.replace(/\/$/, '') + '/opened';
+  const body = JSON.stringify({ receipt: receipt.id });
+  try {
+    await fetch(url, { method: 'POST', body, keepalive: true, headers: { Authorization: await httpAuth(url, 'POST', body, secret) } });
+  } catch {} // the customer has the receipt all the same
+}
+
 async function main() {
   const m = /(?:^#|&)k=([0-9a-fA-F]{64})(?:&|$)/.exec(location.hash);
   if (!m) {
@@ -179,7 +188,10 @@ async function main() {
       altered = true;
       return;
     }
-    if (inner.kind === 7711) receipt ??= inner;
+    if (inner.kind === 7711 && !receipt) {
+      receipt = inner;
+      opened(receipt, secret);
+    } else if (inner.kind === 7711) return;
     else if (inner.kind === 7712 && !adjustments.has(inner.id)) adjustments.set(inner.id, inner);
     else return;
     if (receipt) render(receipt, [...adjustments.values()].filter((a) => a.tags.some((t) => t[0] === 'e' && t[1] === receipt.id && t[3] === 'receipt')));
