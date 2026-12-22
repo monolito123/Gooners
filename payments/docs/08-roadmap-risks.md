@@ -66,7 +66,7 @@ gantt
 |----|------|---|---|------------|-------|
 | R1 | BCB authorization or scheme membership slips by 6+ months | M | H | Phase 1 runs fully on the sponsor; nothing in the product depends on Phase 2 dates | CEO / Legal |
 | R2 | Sponsor acquirer changes terms or fails | M | H | A second sponsor contracted before launch; the scheme-adapter abstraction makes switching a configuration change | BD |
-| R3 | MPoC SDK vendor lock-in or security incident | M | H | The SDK sits behind `:core:acceptance`; a second vendor evaluated; kill switch per SDK version | Mobile |
+| R3 | MPoC SDK vendor lock-in or security incident | M | H | The SDK sits behind `:core:acceptance`; a second vendor evaluated; kill switch per SDK version, built ([05 §2.4](05-mobile.md#24-attestation-and-device-integrity)) | Mobile |
 | R4 | Instant settlement losses exceed pricing (fraud ring, merchant default) | M | H | Exposure limits, rolling reserves, "hold settlement" control, daily loss monitoring, automatic tier downgrade | Risk |
 | R5 | Funding cost rises (Selic up) and erodes instant-settlement margins | H | M | Pricing uses the optimizer's marginal cost every day; quotes expire in 15 minutes | Treasury |
 | R6 | Safeguarding breach (reserve below liabilities) | L | Critical | L5 after every journal, treasury buffer, P1 paging, daily CCME reconciliation | CFO |

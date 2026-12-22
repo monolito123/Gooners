@@ -2,6 +2,7 @@ package br.com.gooners.pay
 
 import android.app.Application
 import android.content.Context
+import br.com.gooners.pay.core.api.AppVersion
 import br.com.gooners.pay.core.api.GoonersPayApi
 import br.com.gooners.pay.core.hexToBytes
 import br.com.gooners.pay.core.mpoc.EmulatedMpoc
@@ -42,11 +43,16 @@ class AppContainer(context: Context) {
     val terminalCertificates by lazy { TerminalCertificates(context) }
     val feedback = br.com.gooners.pay.ui.Feedback(context, settings)
 
+    /** What this phone runs, for the platform's kill switch (docs/05 §2.4). */
+    val version = AppVersion {
+        listOfNotNull("android/${BuildConfig.VERSION_CODE}", runCatching { reader() }.getOrNull()?.product).joinToString(" ")
+    }
+
     fun api(url: String = settings.apiUrl): GoonersPayApi {
         val pins = BuildConfig.API_PINS.split(',').map { it.trim() }.filter { it.startsWith("sha256/") }
         val host = runCatching { java.net.URI(url).host }.getOrNull()
-        if (pins.isNotEmpty() && host == BuildConfig.PINNED_HOST) return GoonersPayApi(url, GoonersPayApi.defaultClient(host, pins))
-        return GoonersPayApi(url)
+        if (pins.isNotEmpty() && host == BuildConfig.PINNED_HOST) return GoonersPayApi(url, GoonersPayApi.defaultClient(host, pins), version = version)
+        return GoonersPayApi(url, version = version)
     }
 
     /**
@@ -56,6 +62,7 @@ class AppContainer(context: Context) {
      * development-format reader, the sandbox's BDK (32 hex digits) an emulated MPoC SDK that
      * sends TDES DUKPT, as certified readers do.
      */
+    @Synchronized
     fun reader(): CardReader {
         mpoc?.let { return it }
         val key = settings.sandboxCardKey

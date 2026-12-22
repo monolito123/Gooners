@@ -22,6 +22,7 @@ private final class Counter: StanSource, @unchecked Sendable {
 private struct Unread: CardReader {
     static let message = "O cartão não foi aproximado a tempo. Nenhum valor foi cobrado. Tente de novo."
     let name = "Leitor de teste"
+    let product = "sandbox-reader/1"
     func read(amount: Money, application: EmvApplication, pin: Bool) async throws -> EncryptedCard { throw CardReadError(Self.message) }
 }
 
@@ -87,6 +88,102 @@ final class SandboxIntegrationTests: XCTestCase {
         } catch let e as APIError {
             XCTAssertTrue(e.deviceNotListed, "\(e)")
         }
+    }
+
+    /// The kill switch (docs/05 §2.4) with the versions the sandbox keeps stopped: a phone whose
+    /// reader was stopped goes on by Pix; one whose app was stopped finishes the sale it is in
+    /// and has to update.
+    @MainActor
+    func testAStoppedVersionLosesCardsOrHasToUpdate() async throws {
+        guard let file = ProcessInfo.processInfo.environment["GOONERSPAY_SANDBOX"] else { throw XCTSkip("GOONERSPAY_SANDBOX not set") }
+        let info = try GoonersPayAPI.decoder.decode(Info.self, from: Data(contentsOf: URL(fileURLWithPath: file)))
+        func partner(_ path: String, _ body: String) async throws -> [String: Any] {
+            var req = URLRequest(url: URL(string: info.apiUrl + path)!)
+            req.httpMethod = "POST"
+            req.httpBody = Data(body.utf8)
+            for (k, v) in ["Authorization": "Bearer \(info.apiKey)", "Idempotency-Key": UUID().uuidString, "Content-Type": "application/json"] { req.setValue(v, forHTTPHeaderField: k) }
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            XCTAssertEqual((resp as! HTTPURLResponse).statusCode, 201, String(decoding: data, as: UTF8.self))
+            return try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        }
+        let merchant = try await partner("/v1/merchants", #"{"legal":{"document":{"type":"cnpj","number":"12345678000195"},"legal_name":"Quiosque Swift Ltda","trade_name":"Quiosque Swift","mcc":"5812","city":"Maceió"}}"#)["id"] as! String
+        let code = try await partner("/v1/merchants/\(merchant)/enrollment-codes", "")["code"] as! String
+
+        final class Running { var app = "ios/7" }
+        let running = Running()
+        let version = AppVersion { running.app }
+        let api = GoonersPayAPI(baseURL: info.apiUrl, version: version)
+        func mustUpdate(_ call: () async throws -> Void) async {
+            do {
+                try await call()
+                XCTFail("a stopped version went on")
+            } catch let e as APIError {
+                XCTAssertTrue(e.updateRequired, "\(e)")
+            } catch { XCTFail("\(error)") }
+        }
+        await mustUpdate { _ = try await api.lookupEnrollment(code: code) }
+        XCTAssertTrue(version.mustUpdate)
+        running.app = "ios/100 sandbox-reader/0.7"
+        let device = NostrKeys.generate(), root = NostrKeys.generate()
+        let list = try DeviceList.event(root: root, merchantID: merchant, devices: [.init(pubkeyHex: device.publicKeyHex, platform: "ios", label: "Dono")], createdAt: Int64(Date().timeIntervalSince1970))
+        _ = try await api.enroll(code: code, DeviceCreate(deviceNpub: device.npub, platform: "ios", model: "XCTest", attestation: ["type": "none"], authorizationEvent: list))
+        let secret = device.exportSecret()
+        let dpop = SoftwareP256Signer()
+        let authed = api.authed(deviceKey: { try NostrKeys(secret: secret) }, dpop: dpop, session: try await api.login(device: device, dpop: dpop))
+        XCTAssertTrue(version.cardsOff && !version.mustUpdate)
+
+        let reader = SandboxCardReader(devKey: Data(hex: info.devCardKey)!), stans = Counter()
+        func until(_ c: CheckoutController, _ ended: (CheckoutState) -> Bool) async throws -> CheckoutState {
+            for _ in 0..<300 where !ended(c.state) { try await Task.sleep(for: .milliseconds(100)) }
+            return c.state
+        }
+        let checkout = CheckoutController(api: { authed }, reader: { reader }, stan: stans, pixPoll: .milliseconds(200), version: version)
+        for d in [1, 5, 0, 0] { checkout.digit(d) }
+        checkout.charge()
+        XCTAssertEqual(checkout.state, .choosingMethod(Money(1_500), methods: [.pix], cardsOff: true))
+        checkout.choose(.credit)
+        XCTAssertEqual(checkout.state, .choosingMethod(Money(1_500), methods: [.pix], cardsOff: true))
+        checkout.choose(.pix)
+        let shown = try await until(checkout) { if case .pixQR = $0 { true } else { $0.isFinal } }
+        guard case let .pixQR(_, waiting, _) = shown else { return XCTFail("\(shown)") }
+        XCTAssertFalse(shown.idle)
+
+        // The app itself is stopped while the customer pays: this sale ends as any other, the next does not start.
+        running.app = "ios/7 sandbox-reader/0.7"
+        let pending = try await authed.intent(waiting)
+        XCTAssertEqual(pending.status, "requires_action")
+        let cancelled = try await authed.cancel(waiting)
+        XCTAssertEqual(cancelled.status, "canceled")
+        checkout.nextSale()
+        for d in [5, 0, 0] { checkout.digit(d) }
+        checkout.charge()
+        checkout.choose(.pix)
+        let refused = try await until(checkout, \.isFinal)
+        XCTAssertEqual(refused, .declined(Money(500), message: Wording.updateSale))
+        XCTAssertTrue(version.mustUpdate && refused.idle)
+        await mustUpdate { _ = try await api.login(device: device, dpop: SoftwareP256Signer()) }
+
+        // Updated, it sells by card again; a reader stopped later is refused at the card sale.
+        running.app = "ios/101 sandbox-reader/1"
+        let fresh = SoftwareP256Signer()
+        let updated = api.authed(deviceKey: { try NostrKeys(secret: secret) }, dpop: fresh, session: try await api.login(device: device, dpop: fresh))
+        XCTAssertFalse(version.mustUpdate || version.cardsOff)
+        let cards = CheckoutController(api: { updated }, reader: { reader }, stan: stans, version: version)
+        func sell() async throws -> CheckoutState {
+            for d in [8, 0, 0] { cards.digit(d) }
+            cards.charge()
+            cards.choose(.credit)
+            let ended = try await until(cards, \.isFinal)
+            cards.nextSale()
+            return ended
+        }
+        let approved = try await sell()
+        guard case .approved = approved else { return XCTFail("\(approved)") }
+        running.app = "ios/101 sandbox-reader/0.7"
+        let off = try await sell()
+        XCTAssertEqual(off, .declined(Money(800), message: Wording.cardsOffSale))
+        XCTAssertEqual(cards.methods(), [.pix])
+        for k in [root, device] { k.wipe() }
     }
 
     @MainActor

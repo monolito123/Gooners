@@ -463,6 +463,8 @@ type Session struct {
 	// the new one in its journal from here on.
 	RootNpub string   `json:"root_npub,omitempty"`
 	Scopes   []string `json:"scopes"`
+	// Restrictions are what this version of the app may not do (versions.go): no_card.
+	Restrictions []string `json:"restrictions,omitempty"`
 }
 
 // SessionScopes are what a merchant app may do.
@@ -479,8 +481,9 @@ func (s *Service) ConsumeNonce(ctx context.Context, nonce string, ttl time.Durat
 }
 
 // Login turns a verified NIP-98 login event into a session bound to the DPoP key. The
-// signer must be an active, registered device of a merchant that is not closed.
-func (s *Service) Login(ctx context.Context, ev *nostr.Event, deviceID string, jwk mobileauth.JWK, evidence map[string]any) (*Session, error) {
+// signer must be an active, registered device of a merchant that is not closed. client is what
+// the phone runs (GoonersPay-App): it is kept with the device, and a stopped version is refused.
+func (s *Service) Login(ctx context.Context, ev *nostr.Event, deviceID string, jwk mobileauth.JWK, evidence map[string]any, client string) (*Session, error) {
 	if _, err := jwk.PublicKey(); err != nil {
 		return nil, err
 	}
@@ -499,6 +502,16 @@ func (s *Service) Login(ctx context.Context, ev *nostr.Event, deviceID string, j
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("%w: the signing key is not an active device", mobileauth.ErrUnauthorized)
 	}
+	if err != nil {
+		return nil, err
+	}
+	if len(clientComponents(client)) == 0 {
+		client = "" // unreadable: as if it had not said
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE devices SET app_versions = NULLIF($2, ''), app_seen_at = $3 WHERE id = $1`, deviceID, client, s.cfg.Now()); err != nil {
+		return nil, err
+	}
+	restrictions, err := s.restrictions(ctx, client)
 	if err != nil {
 		return nil, err
 	}
@@ -532,7 +545,7 @@ func (s *Service) Login(ctx context.Context, ev *nostr.Event, deviceID string, j
 		return nil, err
 	}
 	sess := &Session{Token: token, TokenType: "DPoP", ExpiresIn: int(SessionTTL.Seconds()), MerchantID: merchantID, DeviceID: deviceID,
-		TerminalID: terminal, AccountID: account, Scopes: SessionScopes}
+		TerminalID: terminal, AccountID: account, Scopes: SessionScopes, Restrictions: restrictions}
 	if root != "" {
 		sess.RootNpub, _ = nostr.EncodeNpub(root)
 	}

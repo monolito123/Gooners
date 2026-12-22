@@ -52,6 +52,7 @@ type PlayVerdict struct {
 		AppRecognitionVerdict   string   `json:"appRecognitionVerdict"`
 		PackageName             string   `json:"packageName"`
 		CertificateSha256Digest []string `json:"certificateSha256Digest"`
+		VersionCode             string   `json:"versionCode"`
 	} `json:"appIntegrity"`
 	DeviceIntegrity struct {
 		DeviceRecognitionVerdict []string `json:"deviceRecognitionVerdict"`

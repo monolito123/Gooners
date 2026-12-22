@@ -45,6 +45,9 @@ public struct EncryptedPIN: Sendable, Equatable {
 public protocol CardReader: Sendable {
     /// Shown on the waiting screen.
     var name: String { get }
+    /// The reader's product and version ("proximityreader/18.2": a lowercase name, dotted
+    /// numbers), which the platform's kill switch can stop (docs/05 §2.4).
+    var product: String { get }
     /// Throws CardReadError when no card was read: nothing was sent, so nothing was charged.
     /// With pin the customer also types the card's PIN, because the bank asked for it
     /// (pin_required); the reader encrypts it inside its secure boundary.
@@ -167,6 +170,7 @@ public final class SandboxCardReader: CardReader, @unchecked Sendable {
     }
 
     public let name = "Leitor de teste (sandbox)"
+    public let product = "sandbox-reader/1"
     private let devKey: Data
     private let lock = NSLock()
     private var counter = 0

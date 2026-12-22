@@ -67,6 +67,8 @@ data class Session(
     /** The merchant's root key now: it changes when operations replace a lost or stolen one. */
     @SerialName("root_npub") val rootNpub: String? = null,
     val scopes: List<String> = emptyList(),
+    /** What this version of the app may not do ([AppVersion]): no_card. */
+    val restrictions: List<String> = emptyList(),
 )
 
 @Serializable

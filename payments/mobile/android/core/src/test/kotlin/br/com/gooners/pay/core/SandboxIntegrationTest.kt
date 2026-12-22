@@ -1,6 +1,7 @@
 package br.com.gooners.pay.core
 
 import br.com.gooners.pay.core.api.ApiException
+import br.com.gooners.pay.core.api.AppVersion
 import br.com.gooners.pay.core.api.CertificateRequest
 import br.com.gooners.pay.core.api.DeviceCreate
 import br.com.gooners.pay.core.api.GoonersPayApi
@@ -10,6 +11,7 @@ import br.com.gooners.pay.core.auth.DeviceList
 import br.com.gooners.pay.core.auth.WrittenRootKey
 import br.com.gooners.pay.core.checkout.CheckoutController
 import br.com.gooners.pay.core.checkout.CheckoutState
+import br.com.gooners.pay.core.checkout.PayMethod
 import br.com.gooners.pay.core.journal.Journal
 import br.com.gooners.pay.core.journal.MemoryJournalStore
 import br.com.gooners.pay.core.nostr.NostrKeys
@@ -19,6 +21,7 @@ import br.com.gooners.pay.core.mpoc.MpocCardReader
 import br.com.gooners.pay.core.sandbox.EmvApplication
 import br.com.gooners.pay.core.sandbox.SandboxCardReader
 import br.com.gooners.pay.core.terminal.TerminalCertificate
+import br.com.gooners.pay.core.wording.Wording
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -43,6 +46,7 @@ import java.security.Signature
 import java.security.spec.ECGenParameterSpec
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * The app's protocol against a live sandbox (go run ./cmd/smoke -serve FILE, then
@@ -94,6 +98,86 @@ class SandboxIntegrationTest {
         assertEquals(merchant, api.login(cashier, SoftwareSigner()).merchantId)
         val gone = runCatching { api.login(lost, SoftwareSigner()) }.exceptionOrNull() as ApiException
         assertTrue("$gone", gone.deviceNotListed)
+    }
+
+    /**
+     * The kill switch (docs/05 §2.4) with the versions the sandbox keeps stopped: a phone whose
+     * reader was stopped goes on by Pix; one whose app was stopped finishes the sale it is in
+     * and has to update.
+     */
+    @Test fun aStoppedVersionLosesCardsOrHasToUpdate() = runBlocking {
+        val file = System.getenv("GOONERSPAY_SANDBOX")
+        assumeTrue("GOONERSPAY_SANDBOX not set", file != null)
+        val info = Json.parseToJsonElement(File(file!!).readText()).jsonObject
+        val base = info["api_url"]!!.jsonPrimitive.content
+        val http = OkHttpClient()
+        fun partner(path: String, body: String) = http.newCall(Request.Builder().url(base + path).header("Authorization", "Bearer ${info["api_key"]!!.jsonPrimitive.content}")
+            .header("Idempotency-Key", UUID.randomUUID().toString()).post(body.toRequestBody("application/json".toMediaType())).build()).execute().use {
+            assertEquals(201, it.code)
+            Json.parseToJsonElement(it.body.string()).jsonObject
+        }
+        val merchant = partner("/v1/merchants", """{"legal":{"document":{"type":"cnpj","number":"12345678000195"},"legal_name":"Quiosque Kotlin Ltda",""" +
+            """"trade_name":"Quiosque Kotlin","mcc":"5812","city":"Maceió"}}""")["id"]!!.jsonPrimitive.content
+        val code = partner("/v1/merchants/$merchant/enrollment-codes", "")["code"]!!.jsonPrimitive.content
+
+        val running = AtomicReference("android/7")
+        val version = AppVersion { running.get() }
+        val api = GoonersPayApi(base, version = version)
+        val device = NostrKeys.generate()
+        assertTrue((runCatching { api.lookupEnrollment(code) }.exceptionOrNull() as ApiException).updateRequired)
+        assertTrue(version.mustUpdate.value)
+        running.set("android/100 sandbox-reader/0.7")
+        api.enroll(code, DeviceCreate(device.npub, "android", "JVM test", buildJsonObject { put("type", "none") },
+            DeviceList.event(NostrKeys.generate(), merchant, listOf(DeviceList.Entry(device.publicKeyHex, "android", "Dono")), System.currentTimeMillis() / 1000)))
+        val dpop = SoftwareSigner()
+        val authed = api.Authed({ NostrKeys(device.exportSecret()) }, dpop, api.login(device, dpop))
+        assertTrue(version.cardsOff.value && !version.mustUpdate.value)
+
+        val stan = AtomicInteger(0)
+        val controller = CheckoutController({ authed }, { SandboxCardReader(info["dev_card_key"]!!.jsonPrimitive.content.hexToBytes()) },
+            { (stan.incrementAndGet() % 1_000_000).toString().padStart(6, '0') }, this, pixPollMillis = 200, version = version)
+        suspend fun until(ended: (CheckoutState) -> Boolean) = withTimeout(30_000) { controller.state.first(ended) }
+        listOf(1, 5, 0, 0).forEach(controller::digit)
+        controller.charge()
+        val pixOnly = CheckoutState.ChoosingMethod(Money(1_500), listOf(PayMethod.PIX), cardsOff = true)
+        assertEquals(pixOnly, controller.state.value)
+        controller.choose(PayMethod.CREDIT)
+        assertEquals(pixOnly, controller.state.value)
+        controller.choose(PayMethod.PIX)
+        val qr = until { it is CheckoutState.PixQr || it is CheckoutState.Declined }
+        assertTrue("$qr", qr is CheckoutState.PixQr && !qr.idle)
+
+        // The app itself is stopped while the customer pays: this sale ends as any other, the next does not start.
+        running.set("android/7 sandbox-reader/0.7")
+        val waiting = (qr as CheckoutState.PixQr).intentId
+        assertEquals("requires_action", authed.intent(waiting).status)
+        assertEquals("canceled", authed.cancel(waiting).status)
+        controller.nextSale()
+        listOf(5, 0, 0).forEach(controller::digit)
+        controller.charge()
+        controller.choose(PayMethod.PIX)
+        assertEquals(CheckoutState.Declined(Money(500), Wording.UPDATE_SALE), until { it is CheckoutState.PixQr || it is CheckoutState.Declined })
+        assertTrue(version.mustUpdate.value && controller.state.value.idle)
+        assertTrue((runCatching { api.login(device, SoftwareSigner()) }.exceptionOrNull() as ApiException).updateRequired)
+
+        // Updated, it sells by card again; a reader stopped later is refused at the card sale.
+        running.set("android/101 sandbox-reader/1")
+        val fresh = SoftwareSigner()
+        val updated = api.Authed({ NostrKeys(device.exportSecret()) }, fresh, api.login(device, fresh))
+        assertTrue(!version.mustUpdate.value && !version.cardsOff.value)
+        val cards = CheckoutController({ updated }, { SandboxCardReader(info["dev_card_key"]!!.jsonPrimitive.content.hexToBytes()) },
+            { (stan.incrementAndGet() % 1_000_000).toString().padStart(6, '0') }, this, version = version)
+        suspend fun sell(): CheckoutState {
+            listOf(8, 0, 0).forEach(cards::digit)
+            cards.charge()
+            cards.choose(PayMethod.CREDIT)
+            return withTimeout(30_000) { cards.state.first { it is CheckoutState.Approved || it is CheckoutState.Declined } }.also { cards.nextSale() }
+        }
+        val approved = sell()
+        assertTrue("$approved", approved is CheckoutState.Approved)
+        running.set("android/101 sandbox-reader/0.7")
+        assertEquals(CheckoutState.Declined(Money(800), Wording.CARDS_OFF_SALE), sell())
+        assertEquals(listOf(PayMethod.PIX), cards.methods())
     }
 
     @Test fun enrollLoginSellAndPayOut() = runBlocking {

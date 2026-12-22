@@ -40,6 +40,12 @@ interface CardReader {
     val name: String
 
     /**
+     * The reader's product and version ("acme-mpoc/2.3.1": a lowercase name, dotted numbers),
+     * which the platform's kill switch can stop (docs/05 §2.4).
+     */
+    val product: String
+
+    /**
      * Throws [CardReadException] when no card was read: nothing was sent, so nothing was charged.
      * With [pin] the customer also types the card's PIN, because the bank asked for it
      * (pin_required); the reader encrypts it inside its secure boundary.
@@ -128,6 +134,7 @@ object DevFormat {
  */
 class SandboxCardReader(private val devKey: ByteArray, override var card: TestCard = TestCard.VISA_CREDIT) : CardReader, TestCardChoice {
     override val name = "Leitor de teste (sandbox)"
+    override val product = "sandbox-reader/1"
 
     /** The PIN the "customer" types when the bank asks for one; the sandbox issuer takes [PinBlock.TEST_PIN]. */
     var testPin = PinBlock.TEST_PIN

@@ -21,6 +21,12 @@ public struct APIError: Error, Sendable, CustomStringConvertible {
 
     /// This phone is not on the merchant's device list: not added yet, or removed from it.
     public var deviceNotListed: Bool { status == 401 && (problem?.detail ?? "").contains("not an active device") }
+
+    /// Operations stopped this version of the app: it has to be updated (AppVersion).
+    public var updateRequired: Bool { status == 403 && problem?.code == "app_update_required" }
+
+    /// Operations turned card sales off in this version of the app or of its reader (AppVersion).
+    public var cardsOff: Bool { status == 403 && problem?.code == "card_version_blocked" }
 }
 
 /// Refuses redirects (a session token must never follow a 3xx to another host) and, with
@@ -67,9 +73,12 @@ public final class GoonersPayAPI: Sendable {
     public let baseURL: String
     private let session: URLSession
     private let clock: @Sendable () -> Int64
+    /// What this phone runs, for the platform's kill switch.
+    private let version: AppVersion?
 
     public init(baseURL: String, session: URLSession? = nil, clock: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970) },
-                pins: CertificatePins? = nil) {
+                pins: CertificatePins? = nil, version: AppVersion? = nil) {
+        self.version = version
         self.baseURL = baseURL.hasSuffix("/") ? String(baseURL.dropLast()) : baseURL
         self.clock = clock
         if let session {
@@ -104,10 +113,13 @@ public final class GoonersPayAPI: Sendable {
         if body != nil { req.setValue("application/json", forHTTPHeaderField: "Content-Type") }
         if method == "POST" { req.setValue(UUID().uuidString.lowercased(), forHTTPHeaderField: "Idempotency-Key") }
         for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+        if let version { req.setValue(await version.running(), forHTTPHeaderField: AppVersion.header) }
         let (data, response) = if let link { try await link.transport(req) } else { try await session.data(for: req) }
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         guard (200..<300).contains(http.statusCode) else {
-            throw APIError(status: http.statusCode, problem: try? Self.decoder.decode(Problem.self, from: data))
+            let e = APIError(status: http.statusCode, problem: try? Self.decoder.decode(Problem.self, from: data))
+            await version?.refused(e)
+            throw e
         }
         return try Self.decoder.decode(T.self, from: data)
     }
@@ -126,7 +138,9 @@ public final class GoonersPayAPI: Sendable {
     public func login(device: NostrKeys, dpop: P256Signer, deviceID: String? = nil, attestation: [String: String]? = nil) async throws -> Session {
         let body = try Self.encoder.encode(LoginBody(dpopJwk: dpop.publicJWK, deviceId: deviceID, attestation: attestation))
         let event = try NIP98.event(keys: device, method: "POST", url: baseURL + "/v1/auth/nostr", body: body, createdAt: clock())
-        return try await send("POST", "/v1/auth/nostr", body: body, headers: ["Authorization": NIP98.header(event)])
+        let session: Session = try await send("POST", "/v1/auth/nostr", body: body, headers: ["Authorization": NIP98.header(event)])
+        await version?.loggedIn(session)
+        return session
     }
 
     /// Renews a terminal's certificate over its mutual-TLS link (docs/02 §8). The certificate it

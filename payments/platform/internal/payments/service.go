@@ -137,7 +137,8 @@ type Service struct {
 	stamps       []*tsa.Client
 	worm         worm.Store
 	play         *attest.PlayIntegrity
-	opened       sync.Map // tenant/account → true: ledger accounts opened (crypto.go)
+	opened       sync.Map   // tenant/account → true: ledger accounts opened (crypto.go)
+	blocks       blockCache // app versions stopped (versions.go)
 }
 
 // Deps are the service's collaborators. Pix, Payout, Receipts and Publisher are optional.

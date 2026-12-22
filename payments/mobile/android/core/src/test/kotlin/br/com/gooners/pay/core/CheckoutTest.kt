@@ -207,6 +207,7 @@ class CheckoutTest {
     fun aCardTheReaderCouldNotReadEndsWithTheReadersSentenceAndCancelsTheIntent() = runBlocking {
         val authed = platform()
         val sdk = object : MpocSdk {
+            override val product = "test-mpoc/1"
             override val readerName = "SDK de teste"
             override val format = Dukpt.FORMAT_TDES
             override suspend fun readCard(request: MpocRequest) = MpocResult.Failed(MpocResult.Reason.TIMED_OUT)
@@ -335,6 +336,7 @@ class CheckoutTest {
         val pinBlock = ByteArray(8) { 0x5A }
         val asked = CopyOnWriteArrayList<MpocRequest>()
         val sdk = object : MpocSdk {
+            override val product = "test-mpoc/1"
             override val readerName = "SDK de teste"
             override val format = Dukpt.FORMAT_TDES
             override suspend fun readCard(request: MpocRequest) = MpocResult.Read("FFFF9876543210E00001", ByteArray(16), pinBlock).also { asked += request }
@@ -354,6 +356,7 @@ class CheckoutTest {
         val authed = platform()
         answers += PIN_REQUIRED
         val sdk = object : MpocSdk {
+            override val product = "test-mpoc/1"
             override val readerName = "SDK de teste"
             override val format = Dukpt.FORMAT_TDES
             override suspend fun readCard(request: MpocRequest) =

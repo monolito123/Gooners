@@ -101,6 +101,7 @@ class MpocTest {
     }
 
     private fun sdk(blobFormat: String = Dukpt.FORMAT_TDES, result: MpocResult) = object : MpocSdk {
+        override val product = "test-mpoc/1"
         override val readerName = "SDK de teste"
         override val format = blobFormat
         var asked: MpocRequest? = null

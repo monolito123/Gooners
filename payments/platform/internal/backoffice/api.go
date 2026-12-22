@@ -42,6 +42,9 @@ func (s *Server) routes(mux *http.ServeMux) {
 	api("GET /ops/api/queue", s.queue)
 	api("GET /ops/api/audit", s.audit)
 	api("GET /ops/api/audit/verify", s.auditVerify)
+	api("GET /ops/api/app-versions", s.appVersions)
+	api("POST /ops/api/version-blocks", s.blockVersion)
+	api("POST /ops/api/version-blocks/{id}/lift", s.liftVersionBlock)
 	api("GET /ops/api/tenants/{tenant}/merchants", s.merchants)
 	api("GET /ops/api/tenants/{tenant}/merchants/{id}", s.merchant)
 	api("POST /ops/api/tenants/{tenant}/merchants/{id}/status", s.merchantStatus)
@@ -136,6 +139,65 @@ func (s *Server) auditVerify(w http.ResponseWriter, r *http.Request, _ *operator
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": c.OK(), "rows": c.Rows, "head": c.Head, "anchors": c.Anchors, "problems": c.Problems})
+}
+
+// appVersions is what the merchants' phones run, and the versions stopped (runbook §4.16).
+func (s *Server) appVersions(w http.ResponseWriter, r *http.Request, _ *operator) {
+	versions, err := s.svc.AppVersions(r.Context())
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	blocks, err := s.svc.VersionBlocks(r.Context())
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"versions": versions, "blocks": blocks})
+}
+
+// blockVersion is the kill switch. With dry_run it answers how many phones it would stop.
+func (s *Server) blockVersion(w http.ResponseWriter, r *http.Request, op *operator) {
+	var in struct {
+		Component, From, To, Effect, Reason string
+		DryRun                              bool `json:"dry_run"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if !in.DryRun {
+		var ok bool
+		if in.Reason, ok = reason(w, r, "reason", in.Reason); !ok {
+			return
+		}
+	}
+	b, err := s.svc.BlockVersion(r.Context(), payments.VersionBlock{Component: in.Component, From: in.From, To: in.To, Effect: in.Effect, Reason: in.Reason}, in.DryRun, op.Email)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	status := http.StatusCreated
+	if in.DryRun {
+		status = http.StatusOK
+	}
+	writeJSON(w, status, b)
+}
+
+func (s *Server) liftVersionBlock(w http.ResponseWriter, r *http.Request, op *operator) {
+	var in struct{ Note string }
+	if !decode(w, r, &in) {
+		return
+	}
+	note, ok := reason(w, r, "note", in.Note)
+	if !ok {
+		return
+	}
+	b, err := s.svc.LiftVersionBlock(r.Context(), r.PathValue("id"), note, op.Email)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, b)
 }
 
 func (s *Server) merchants(w http.ResponseWriter, r *http.Request, _ *operator) {

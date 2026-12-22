@@ -245,7 +245,23 @@ func main() {
 	}
 	m := call("POST", "/v1/merchants", map[string]any{"legal": map[string]any{"document": map[string]any{"type": "cnpj", "number": "12345678000195"},
 		"legal_name": "Cafe Aurora Ltda", "trade_name": "Café Aurora", "mcc": "5812", "city": "São Paulo"}, "scheme_mid": "000000004127731"}, 201)
+	// cli runs one of the operator commands.
+	cli := func(args ...string) []byte {
+		cmd := exec.Command(filepath.Join(bin, "platform"), args...)
+		cmd.Env = append(os.Environ(), env...)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			fail("platform %s: %v\n%s", strings.Join(args, " "), err, stderr.String())
+		}
+		return out
+	}
 	if *serve != "" {
+		// The versions this sandbox keeps stopped, to see what an app does then (docs/05 §2.4).
+		for _, v := range [][3]string{{"android", "7", "update"}, {"ios", "7", "update"}, {"sandbox-reader", "0.7", "no_card"}} {
+			cli("app-block", "-component", v[0], "-from", v[1], "-to", v[1], "-effect", v[2], "-reason", "sandbox example", "-actor", "sandbox")
+		}
 		// The terminal host's server certificate is signed by the sandbox's own CA (tls_ca_pem):
 		// the apps' tests trust it to send card sales over mutual TLS. card_bdk is the BDK the
 		// sandbox decrypts readers' TDES DUKPT with, for emulated readers (it is public, like
@@ -419,17 +435,6 @@ func main() {
 	ok("payout of R$ %d,%02d paid via Pix, E2E %s", avail/100, avail%100, po["end_to_end_id"])
 
 	// ---- operations, through the operator commands ----
-	cli := func(args ...string) []byte {
-		cmd := exec.Command(filepath.Join(bin, "platform"), args...)
-		cmd.Env = append(os.Environ(), env...)
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
-		out, err := cmd.Output()
-		if err != nil {
-			fail("platform %s: %v\n%s", strings.Join(args, " "), err, stderr.String())
-		}
-		return out
-	}
 	rrn, code := approved["rrn"].(string), approved["authorization_code"].(string)
 	cb := filepath.Join(dir, "chargebacks.csv")
 	_ = os.WriteFile(cb, []byte("event,scheme,network_case_id,reason_code,category,amount,rrn,auth_code,evidence_due_at\n"+

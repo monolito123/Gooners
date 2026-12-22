@@ -32,6 +32,9 @@ var opsCommands = map[string]func(context.Context, []string) error{
 	"root-rebind":         rootRebind,
 	"root-rebind-decide":  rootRebindDecide,
 	"root-rebind-code":    rootRebindCode,
+	"app-versions":        appVersions,
+	"app-block":           appBlock,
+	"app-unblock":         appUnblock,
 	"terminal-revoke":     terminalRevoke,
 	"apikey-list":         apikeyList,
 	"apikey-revoke":       apikeyRevoke,
@@ -63,20 +66,34 @@ type opsFlags struct {
 	tenant, reason, actor *string
 }
 
+// newOps parses a command about one tenant.
 func newOps(name string, args []string, define func(fs *flag.FlagSet)) (*opsFlags, error) {
+	var tenant string
+	o, err := newPlatformOps(name, args, func(fs *flag.FlagSet) {
+		fs.StringVar(&tenant, "tenant", "", "tenant UUID")
+		if define != nil {
+			define(fs)
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	if tenant == "" {
+		return nil, errors.New("-tenant is required")
+	}
+	o.tenant = &tenant
+	return o, nil
+}
+
+// newPlatformOps parses a command about the whole platform.
+func newPlatformOps(name string, args []string, define func(fs *flag.FlagSet)) (*opsFlags, error) {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
-	o := &opsFlags{FlagSet: fs, tenant: fs.String("tenant", "", "tenant UUID"), reason: fs.String("reason", "", "why (kept in the audit trail)"),
+	o := &opsFlags{FlagSet: fs, reason: fs.String("reason", "", "why (kept in the audit trail)"),
 		actor: fs.String("actor", "", "operator identity: with operator SSO it must be the e-mail you logged in as (platform login); kept in the audit trail")}
 	if define != nil {
 		define(fs)
 	}
-	if err := fs.Parse(args); err != nil {
-		return nil, err
-	}
-	if *o.tenant == "" {
-		return nil, errors.New("-tenant is required")
-	}
-	return o, nil
+	return o, fs.Parse(args)
 }
 
 // requireActor requires a reason and resolves who runs the command: the operator the
@@ -301,6 +318,72 @@ func rootRebindCode(ctx context.Context, args []string) error {
 			return err
 		}
 		return printJSON(c)
+	})
+}
+
+// appVersions shows what the merchants' phones run and the versions stopped (runbook §4.16).
+func appVersions(ctx context.Context, args []string) error {
+	if _, err := newPlatformOps("app-versions", args, nil); err != nil {
+		return err
+	}
+	return withService(ctx, func(svc *payments.Service) error {
+		in, err := svc.AppVersions(ctx)
+		if err != nil {
+			return err
+		}
+		blocks, err := svc.VersionBlocks(ctx)
+		if err != nil {
+			return err
+		}
+		return printJSON(map[string]any{"versions": in, "blocks": blocks})
+	})
+}
+
+// appBlock is the kill switch: it stops versions of an app or card SDK (runbook §4.16).
+func appBlock(ctx context.Context, args []string) error {
+	var b payments.VersionBlock
+	var dry bool
+	o, err := newPlatformOps("app-block", args, func(fs *flag.FlagSet) {
+		fs.StringVar(&b.Component, "component", "", "android, ios, or a card SDK's name")
+		fs.StringVar(&b.From, "from", "", "first version to stop (empty: from the first one)")
+		fs.StringVar(&b.To, "to", "", "last version to stop (empty: every later one too)")
+		fs.StringVar(&b.Effect, "effect", "", "no_card (no card sales) or update (nothing until the app is updated)")
+		fs.BoolVar(&dry, "dry-run", false, "only count the phones it would stop")
+	})
+	if err != nil {
+		return err
+	}
+	if !dry {
+		if err := o.requireActor(ctx); err != nil {
+			return err
+		}
+	}
+	b.Reason = *o.reason
+	return withService(ctx, func(svc *payments.Service) error {
+		r, err := svc.BlockVersion(ctx, b, dry, *o.actor)
+		if err != nil {
+			return err
+		}
+		return printJSON(r)
+	})
+}
+
+// appUnblock lets the versions a block stopped go on.
+func appUnblock(ctx context.Context, args []string) error {
+	var id string
+	o, err := newPlatformOps("app-unblock", args, func(fs *flag.FlagSet) { fs.StringVar(&id, "block", "", "block ID (vbl_…)") })
+	if err != nil {
+		return err
+	}
+	if err := o.requireActor(ctx); err != nil {
+		return err
+	}
+	return withService(ctx, func(svc *payments.Service) error {
+		r, err := svc.LiftVersionBlock(ctx, id, *o.reason, *o.actor)
+		if err != nil {
+			return err
+		}
+		return printJSON(r)
 	})
 }
 

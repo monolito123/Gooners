@@ -21,6 +21,11 @@ final class TapToPayReader: CardReader, @unchecked Sendable {
     static var isSupported: Bool { PaymentCardReader.isSupported }
 
     let name = "Tap to Pay no iPhone"
+    /// ProximityReader ships with iOS: its version is the system's.
+    let product: String = {
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        return "proximityreader/\(v.majorVersion).\(v.minorVersion).\(v.patchVersion)"
+    }()
     private let reader = PaymentCardReader()
     private let token: @Sendable () async throws -> String
     private let lock = NSLock()

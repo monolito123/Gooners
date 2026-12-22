@@ -2,6 +2,7 @@ package br.com.gooners.pay.core.checkout
 
 import br.com.gooners.pay.core.Money
 import br.com.gooners.pay.core.api.ApiException
+import br.com.gooners.pay.core.api.AppVersion
 import br.com.gooners.pay.core.api.DeviceRisk
 import br.com.gooners.pay.core.api.GoonersPayApi
 import br.com.gooners.pay.core.api.Installments
@@ -53,8 +54,8 @@ data class CryptoChoice(val asset: String = "USDT", val network: String = "tron"
 sealed interface CheckoutState {
     /** The keypad. repeat is the method a long press on Cobrar starts. */
     data class Entering(val amount: Money = Money.zero(), val repeat: PayMethod? = null) : CheckoutState
-    /** The method sheet, the last method first. */
-    data class ChoosingMethod(val amount: Money, val methods: List<PayMethod>) : CheckoutState
+    /** The method sheet, the last method first. cardsOff: this version may not take cards (AppVersion). */
+    data class ChoosingMethod(val amount: Money, val methods: List<PayMethod>, val cardsOff: Boolean = false) : CheckoutState
     /** pin: the bank asked for the card's PIN, so the customer taps again and types it. */
     data class WaitingForCard(val amount: Money, val readerName: String, val pin: Boolean = false) : CheckoutState
     data class Authorizing(val amount: Money) : CheckoutState
@@ -84,6 +85,9 @@ sealed interface CheckoutState {
      * sale is neither done nor lost. The cashier goes on; the sale shows in Vendas once cleared.
      */
     data class Reviewing(val amount: Money, val message: String) : CheckoutState
+
+    /** No sale is under way or just made: another screen may take this one's place. */
+    val idle: Boolean get() = this is Entering || this is ChoosingMethod || this is Declined || this is Reviewing
 }
 
 /** Issues the terminal's trace numbers, 000001..999999; the app persists the counter. */
@@ -111,6 +115,8 @@ class CheckoutController(
     private val cryptoOffer: () -> CryptoChoice? = { null },
     /** After an approval the keypad returns by itself (docs/06 §5). */
     private val autoReturnMillis: Long = 4_000,
+    /** What the platform said about this version of the app: it can turn cards off. */
+    private val version: AppVersion? = null,
 ) {
     private val _state = MutableStateFlow<CheckoutState>(entering())
     val state: StateFlow<CheckoutState> = _state.asStateFlow()
@@ -119,9 +125,17 @@ class CheckoutController(
 
     private fun entering(amount: Money = Money.zero()) = CheckoutState.Entering(amount, memory.last?.takeIf { it in methods() })
 
+    private val cardsOff: Boolean get() = version?.cardsOff?.value == true
+
     /** The methods this phone offers, the last one used first. */
     fun methods(): List<PayMethod> {
-        val all = PayMethod.entries.filter { it != PayMethod.CRYPTO || cryptoOffer() != null }
+        val all = PayMethod.entries.filter {
+            when (it) {
+                PayMethod.CREDIT, PayMethod.DEBIT -> !cardsOff
+                PayMethod.PIX -> true
+                PayMethod.CRYPTO -> cryptoOffer() != null
+            }
+        }
         val last = memory.last?.takeIf { it in all } ?: return all
         return listOf(last) + (all - last)
     }
@@ -143,7 +157,7 @@ class CheckoutController(
     /** Tap 1: Cobrar opens the method sheet. */
     fun charge() {
         val s = _state.value
-        if (s is CheckoutState.Entering && !s.amount.isZero) _state.value = CheckoutState.ChoosingMethod(s.amount, methods())
+        if (s is CheckoutState.Entering && !s.amount.isZero) _state.value = choosing(s.amount)
     }
 
     /** A long press on Cobrar: the last method straight away, one tap in all. */
@@ -151,13 +165,19 @@ class CheckoutController(
         val s = _state.value as? CheckoutState.Entering ?: return
         val last = s.repeat ?: return
         if (s.amount.isZero) return
-        _state.value = CheckoutState.ChoosingMethod(s.amount, methods())
+        _state.value = choosing(s.amount)
         choose(last)
     }
 
+    private fun choosing(amount: Money) = CheckoutState.ChoosingMethod(amount, methods(), cardsOff)
+
     /** Tap 2: the method. Credit in parcelas when installments > 1. */
     fun choose(method: PayMethod, installments: Int = 1) {
-        if (_state.value !is CheckoutState.ChoosingMethod) return
+        val s = _state.value as? CheckoutState.ChoosingMethod ?: return
+        if (method !in methods()) {
+            _state.value = choosing(s.amount) // cards went off since the sheet opened: it says so
+            return
+        }
         memory.last = method
         when (method) {
             PayMethod.CREDIT -> card(EmvApplication.CREDIT, installments)
@@ -316,8 +336,8 @@ class CheckoutController(
                 abandon(intentId, sent)
                 fail(amount, e.message ?: "Não deu para ler o cartão. Nenhum valor foi cobrado. Tente de novo.")
             } catch (e: ApiException) {
-                abandon(intentId, sent)
-                fail(amount, e.problem?.detail?.takeIf { e.status == 409 }
+                abandon(intentId, sent && stopped(e) == null) // a stopped version's sale never reached the network
+                fail(amount, stopped(e) ?: e.problem?.detail?.takeIf { e.status == 409 }
                     ?: "A goonersPAY não autorizou agora. Nenhum valor foi cobrado. Tente de novo ou use Pix.")
             } catch (e: Exception) {
                 abandon(intentId, sent)
@@ -353,7 +373,7 @@ class CheckoutController(
                 awaitPayment(authed, created.id, amount, "Pix", PayMethod.PIX, "O Pix expirou sem pagamento. Nenhum valor entrou. Gere um novo QR Code.")
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
-                fail(amount, "Não foi possível gerar o Pix agora. Nenhum valor foi cobrado. Tente de novo.")
+                fail(amount, stopped(e) ?: "Não foi possível gerar o Pix agora. Nenhum valor foi cobrado. Tente de novo.")
             }
         }
     }
@@ -376,7 +396,7 @@ class CheckoutController(
                 awaitPayment(authed, created.id, amount, choice.label, PayMethod.CRYPTO, "A cobrança em cripto expirou sem pagamento. Nenhum valor entrou. Gere outra.")
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
-                fail(amount, "Não foi possível gerar a cobrança em cripto agora. Nenhum valor foi cobrado. Tente de novo.")
+                fail(amount, stopped(e) ?: "Não foi possível gerar a cobrança em cripto agora. Nenhum valor foi cobrado. Tente de novo.")
             }
         }
     }
@@ -402,6 +422,14 @@ class CheckoutController(
                 }
             }
         }
+    }
+
+    /** The sentence for a sale refused because operations stopped this version; null for another failure. */
+    private fun stopped(e: Exception): String? = when {
+        e !is ApiException -> null
+        e.updateRequired -> Wording.UPDATE_SALE
+        e.cardsOff -> Wording.CARDS_OFF_SALE
+        else -> null
     }
 
     private fun fail(amount: Money, message: String) {

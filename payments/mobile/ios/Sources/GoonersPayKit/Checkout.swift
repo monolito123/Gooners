@@ -68,8 +68,8 @@ public struct Sale: Sendable, Equatable {
 public enum CheckoutState: Sendable, Equatable {
     /// The keypad. repeat is the method a long press on Cobrar starts.
     case entering(Money, repeat: PayMethod? = nil)
-    /// The method sheet, the last method first.
-    case choosingMethod(Money, methods: [PayMethod])
+    /// The method sheet, the last method first. cardsOff: this version may not take cards (AppVersion).
+    case choosingMethod(Money, methods: [PayMethod], cardsOff: Bool = false)
     /// pin: the bank asked for the card's PIN, so the customer taps again and types it.
     case waitingForCard(Money, readerName: String, pin: Bool = false)
     case authorizing(Money)
@@ -87,9 +87,17 @@ public enum CheckoutState: Sendable, Equatable {
 
     public var amount: Money {
         switch self {
-        case let .entering(m, _), let .choosingMethod(m, _), let .waitingForCard(m, _, _), let .authorizing(m), let .pixQR(m, _, _),
+        case let .entering(m, _), let .choosingMethod(m, _, _), let .waitingForCard(m, _, _), let .authorizing(m), let .pixQR(m, _, _),
              let .cryptoQR(m, _), let .undoing(m), let .cancelled(m, _, _, _), let .declined(m, _), let .reviewing(m, _): m
         case let .approved(s): s.amount
+        }
+    }
+
+    /// No sale is under way or just made: another screen may take this one's place.
+    public var idle: Bool {
+        switch self {
+        case .entering, .choosingMethod, .declined, .reviewing: true
+        default: false
         }
     }
 
@@ -126,13 +134,15 @@ public final class CheckoutController {
     @ObservationIgnored private let cryptoOffer: @MainActor () -> CryptoChoice?
     /// After an approval the keypad returns by itself (docs/06 §5).
     private let autoReturn: Duration
+    /// What the platform said about this version of the app: it can turn cards off.
+    private let version: AppVersion?
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var autoTask: Task<Void, Never>?
 
     public init(api: @escaping @MainActor () throws -> GoonersPayAPI.Authed, reader: @escaping @MainActor () throws -> CardReader,
                 stan: StanSource, pixPoll: Duration = .seconds(2), journal: @escaping @MainActor () -> Journal? = { nil },
                 risk: RiskMonitor = RiskMonitor(), memory: MethodMemory = InMemoryMethods(),
-                cryptoOffer: @escaping @MainActor () -> CryptoChoice? = { nil }, autoReturn: Duration = .seconds(4)) {
+                cryptoOffer: @escaping @MainActor () -> CryptoChoice? = { nil }, autoReturn: Duration = .seconds(4), version: AppVersion? = nil) {
         self.api = api
         self.reader = reader
         self.stan = stan
@@ -142,6 +152,7 @@ public final class CheckoutController {
         self.memory = memory
         self.cryptoOffer = cryptoOffer
         self.autoReturn = autoReturn
+        self.version = version
         state = entering()
     }
 
@@ -150,9 +161,17 @@ public final class CheckoutController {
         return .entering(amount, repeat: last)
     }
 
+    private var cardsOff: Bool { version?.cardsOff == true }
+
     /// The methods this phone offers, the last one used first.
     public func methods() -> [PayMethod] {
-        let all = PayMethod.allCases.filter { $0 != .crypto || cryptoOffer() != nil }
+        let all = PayMethod.allCases.filter {
+            switch $0 {
+            case .credit, .debit: !cardsOff
+            case .pix: true
+            case .crypto: cryptoOffer() != nil
+            }
+        }
         guard let last = memory.last, all.contains(last) else { return all }
         return [last] + all.filter { $0 != last }
     }
@@ -187,19 +206,25 @@ public final class CheckoutController {
 
     /// Tap 1: Cobrar opens the method sheet.
     public func charge() {
-        if case let .entering(m, _) = state, !m.isZero { state = .choosingMethod(m, methods: methods()) }
+        if case let .entering(m, _) = state, !m.isZero { state = choosing(m) }
     }
 
     /// A long press on Cobrar: the last method straight away, one tap in all.
     public func repeatLast() {
         guard case let .entering(m, last?) = state, !m.isZero else { return }
-        state = .choosingMethod(m, methods: methods())
+        state = choosing(m)
         choose(last)
     }
 
+    private func choosing(_ amount: Money) -> CheckoutState { .choosingMethod(amount, methods: methods(), cardsOff: cardsOff) }
+
     /// Tap 2: the method. Credit in parcelas when installments > 1.
     public func choose(_ method: PayMethod, installments: Int = 1) {
-        guard case .choosingMethod = state else { return }
+        guard case let .choosingMethod(amount, _, _) = state else { return }
+        guard methods().contains(method) else {
+            state = choosing(amount) // cards went off since the sheet opened: it says so
+            return
+        }
         memory.last = method
         switch method {
         case .credit: card(.credit, installments: installments)
@@ -301,7 +326,7 @@ public final class CheckoutController {
     }
 
     public func card(_ application: EmvApplication, installments: Int = 1) {
-        guard case let .choosingMethod(amount, _) = state else { return }
+        guard case let .choosingMethod(amount, _, _) = state else { return }
         task = Task {
             var intentID: String?
             var sent = false
@@ -360,8 +385,9 @@ public final class CheckoutController {
                 abandon(intentID, sent: sent)
                 fail(amount, e.message)
             } catch let e as APIError {
-                abandon(intentID, sent: sent)
-                fail(amount, e.status == 409 ? e.message : "A goonersPAY não autorizou agora. Nenhum valor foi cobrado. Tente de novo ou use Pix.")
+                let stopped = Self.stopped(e)
+                abandon(intentID, sent: sent && stopped == nil) // a stopped version's sale never reached the network
+                fail(amount, stopped ?? (e.status == 409 ? e.message : "A goonersPAY não autorizou agora. Nenhum valor foi cobrado. Tente de novo ou use Pix."))
             } catch {
                 abandon(intentID, sent: sent)
                 fail(amount, sent ? "Sem resposta da goonersPAY. Se o cartão foi cobrado, a cobrança é desfeita sozinha. Tente de novo."
@@ -371,7 +397,7 @@ public final class CheckoutController {
     }
 
     public func pix() {
-        guard case let .choosingMethod(amount, _) = state else { return }
+        guard case let .choosingMethod(amount, _, _) = state else { return }
         task = Task {
             do {
                 let authed = try api()
@@ -388,14 +414,14 @@ public final class CheckoutController {
                                        expired: "O Pix expirou sem pagamento. Nenhum valor entrou. Gere um novo QR Code.")
             } catch is CancellationError {
             } catch {
-                fail(amount, "Não foi possível gerar o Pix agora. Nenhum valor foi cobrado. Tente de novo.")
+                fail(amount, Self.stopped(error) ?? "Não foi possível gerar o Pix agora. Nenhum valor foi cobrado. Tente de novo.")
             }
         }
     }
 
     /// A crypto charge: the customer sends a stablecoin; the merchant receives reais (docs/09).
     public func crypto() {
-        guard case let .choosingMethod(amount, _) = state, let choice = cryptoOffer() else { return }
+        guard case let .choosingMethod(amount, _, _) = state, let choice = cryptoOffer() else { return }
         task = Task {
             do {
                 let authed = try api()
@@ -411,9 +437,15 @@ public final class CheckoutController {
                                        expired: "A cobrança em cripto expirou sem pagamento. Nenhum valor entrou. Gere outra.")
             } catch is CancellationError {
             } catch {
-                fail(amount, "Não foi possível gerar a cobrança em cripto agora. Nenhum valor foi cobrado. Tente de novo.")
+                fail(amount, Self.stopped(error) ?? "Não foi possível gerar a cobrança em cripto agora. Nenhum valor foi cobrado. Tente de novo.")
             }
         }
+    }
+
+    /// The sentence for a sale refused because operations stopped this version; nil for another failure.
+    private static func stopped(_ error: Error) -> String? {
+        guard let e = error as? APIError else { return nil }
+        return e.updateRequired ? Wording.updateSale : e.cardsOff ? Wording.cardsOffSale : nil
     }
 
     private func awaitPayment(_ authed: GoonersPayAPI.Authed, _ id: String, _ amount: Money, label: String, method: PayMethod, expired: String) async throws {

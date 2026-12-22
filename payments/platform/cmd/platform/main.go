@@ -21,6 +21,9 @@
 //	platform root-rebind -tenant UUID -merchant ID -cause lost|compromised -reason R -actor A
 //	platform root-rebind-decide -tenant UUID -rebind ID -decision approve|reject -reason R -actor B
 //	platform root-rebind-code -tenant UUID -rebind ID -actor A   (the code for the phone that brings the new key)
+//	platform app-versions                                        (what the merchants' phones run, and the versions stopped)
+//	platform app-block -component android|ios|SDK [-from V] [-to V] -effect no_card|update [-dry-run] -reason R -actor A
+//	platform app-unblock -block ID -reason R -actor A
 //	platform login                                               (operator SSO: the identity provider's device login)
 //	platform whoami                                              (the identity operator commands record)
 //	platform kyb -tenant UUID -merchant ID                       (a merchant's full KYB result)
@@ -103,7 +106,7 @@ var log = slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: sl
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: platform serve|migrate|apikey|integrations|login|whoami|verify-ledger|release-due|settle|close-day|merchant-status|merchant-risk|merchant-tier|downgrades|downgrade-clear|root-rebinds|root-rebind|root-rebind-decide|root-rebind-code|terminal-revoke|apikey-list|apikey-revoke|oauth-client|kyb|kyb-recheck|disputes-import|disputes-list|write-off|recon-card|recon-pix|recon-exceptions|recon-resolve|recon-allocate|recon-custody|decripto|decripto-filed|compliance-cases|compliance-decide|audit-verify")
+		fmt.Fprintln(os.Stderr, "usage: platform serve|migrate|apikey|integrations|login|whoami|verify-ledger|release-due|settle|close-day|merchant-status|merchant-risk|merchant-tier|downgrades|downgrade-clear|root-rebinds|root-rebind|root-rebind-decide|root-rebind-code|app-versions|app-block|app-unblock|terminal-revoke|apikey-list|apikey-revoke|oauth-client|kyb|kyb-recheck|disputes-import|disputes-list|write-off|recon-card|recon-pix|recon-exceptions|recon-resolve|recon-allocate|recon-custody|decripto|decripto-filed|compliance-cases|compliance-decide|audit-verify")
 		os.Exit(2)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

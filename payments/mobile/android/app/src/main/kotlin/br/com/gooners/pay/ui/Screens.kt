@@ -2,6 +2,7 @@ package br.com.gooners.pay.ui
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Intent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -36,6 +37,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.net.toUri
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -130,6 +132,7 @@ fun AppRoot(vm: MainViewModel, bright: Boolean = false) {
     val screen by vm.screen.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
+    val stopped by vm.stopped.collectAsStateWithLifecycle()
     val sunlightAuto by vm.sunlightAuto.collectAsStateWithLifecycle()
     // "Agora não" holds until the light drops; the next bright spell offers again.
     var offerDismissed by rememberSaveable { mutableStateOf(false) }
@@ -147,7 +150,7 @@ fun AppRoot(vm: MainViewModel, bright: Boolean = false) {
             if (screen == Screen.Home && bright && !sunlightAuto && !offerDismissed) {
                 SunlightOffer(accept = { vm.setSunlightAuto(true) }, dismiss = { offerDismissed = true })
             }
-            when (val s = screen) {
+            if (stopped) UpdateScreen(busy, vm::askAgain) else when (val s = screen) {
                 Screen.Loading -> Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
                     if (busy) CircularProgressIndicator() else PrimaryButton("Tentar de novo") { vm.resume() }
                 }
@@ -206,6 +209,27 @@ private fun filledColors() =
 /** No shadow under a pressed button in sunlight. */
 @Composable
 private fun filledElevation() = if (LocalSunlight.current) null else ButtonDefaults.buttonElevation()
+
+/** Operations stopped this version of the app: nothing goes on here until it is updated (docs/05 §2.4). */
+@Composable
+private fun UpdateScreen(busy: Boolean, retry: () -> Unit) = Page {
+    Title("Atualize o app")
+    Text(Wording.UPDATE)
+    UpdateButton { label, open -> PrimaryButton(label, onClick = open) }
+    TextButton(retry, Modifier.fillMaxWidth(), enabled = !busy, border = controlBorder) { Text("Tentar de novo") }
+}
+
+/** Opens the app's page in the store; a phone without one gets the store's site. */
+@Composable
+private fun UpdateButton(button: @Composable (label: String, open: () -> Unit) -> Unit) {
+    val context = LocalContext.current
+    button("Atualizar o app") {
+        val id = BuildConfig.APPLICATION_ID
+        listOf("market://details?id=$id", "https://play.google.com/store/apps/details?id=$id").firstOrNull {
+            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, it.toUri()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess
+        }
+    }
+}
 
 // ---- pairing ----
 
@@ -373,6 +397,10 @@ private fun ChargeTab(vm: MainViewModel) {
                         else -> m.label
                     }
                     if (i == 0) PrimaryButton(label) { co.choose(m, parcelas) } else SecondaryButton(label) { co.choose(m, parcelas) }
+                }
+                if (s.cardsOff) {
+                    Hint(Wording.CARDS_OFF)
+                    UpdateButton { label, open -> SecondaryButton(label, onClick = open) }
                 }
                 TextButton(co::back, Modifier.fillMaxWidth(), border = controlBorder) { Text("Voltar") }
             }

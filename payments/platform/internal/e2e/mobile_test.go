@@ -34,6 +34,7 @@ type phone struct {
 	account  string
 	terminal string
 	deviceID string
+	app      string // GoonersPay-App: what the phone says it runs
 }
 
 func newPhone(st *stack) *phone {
@@ -64,6 +65,9 @@ func (p *phone) raw(method, path, auth string, body []byte, dpop string) (int, m
 	}
 	if dpop != "" {
 		req.Header.Set("DPoP", dpop)
+	}
+	if p.app != "" {
+		req.Header.Set("GoonersPay-App", p.app)
 	}
 	if method == "POST" {
 		req.Header.Set("Idempotency-Key", fmt.Sprintf("k%d", time.Now().UnixNano()))

@@ -211,6 +211,11 @@ const lowerDetail = (r) => {
 const rebindCause = { lost: 'Perdida', compromised: 'Comprometida' };
 const rebindStatus = { requested: ['Aguardando outro operador', 'warn'], approved: ['Aprovada: falta o aparelho novo', 'info'], completed: ['Concluída', 'ok'], rejected: ['Recusada', ''] };
 const frozenWhy = { root_key_compromised: 'chave raiz comprometida', root_key_changed: 'chave raiz trocada' };
+// The kill switch (docs/05 §2.4, runbook §4.16).
+const blockEffect = { no_card: ['Sem cartão', 'warn'], update: ['Precisa atualizar', 'bad'] };
+const product = (c) => ({ android: 'App Android', ios: 'App iPhone', '': 'Não informou' }[c] ?? `Leitor ${c}`);
+const versionRange = (b) => (b.from && b.to ? (b.from === b.to ? `versão ${b.to}` : `versões ${b.from} a ${b.to}`) : b.to ? `até a versão ${b.to}` : b.from ? `da versão ${b.from} em diante` : 'todas as versões');
+const phones = (n) => (n === 1 ? '1 aparelho' : `${n} aparelhos`);
 const programme = { visa_vamp: 'Visa VAMP', mastercard_ecm: 'Mastercard ECM', elo: 'Elo' };
 const watchLevel = { ok: ['Dentro', 'ok'], watch: ['Perto do limite', 'warn'], over: ['Acima do limite', 'bad'] };
 const caseKind = { deposit_screening: 'Depósito retido', travel_rule: 'Regra de viagem', merchant_kyb: 'KYB de lojista' };
@@ -255,7 +260,7 @@ const views = {};
 const nav = [
   ['Trabalho', [['queue', 'Fila de trabalho', 'overview'], ['merchants', 'Lojistas e KYB', 'merchants'], ['compliance', 'Compliance', 'compliance'],
     ['risk', 'Revisões de fraude', 'risk'], ['recon', 'Conciliação', 'payments']]],
-  ['Acesso', [['access', 'Chaves e terminais', 'devices']]],
+  ['Acesso', [['access', 'Chaves e terminais', 'devices'], ['versions', 'Versões do app', 'settings']]],
   ['Controle', [['audit', 'Trilha de auditoria', 'statements']]],
 ];
 const perTenant = new Set(['merchants', 'merchant', 'compliance', 'risk', 'recon', 'access']);
@@ -580,6 +585,51 @@ const detailLines = (d) => {
   if (d == null) return '';
   if (typeof d !== 'object' || Array.isArray(d)) return JSON.stringify(d);
   return Object.entries(d).map(([k, v]) => h('div', {}, h('span', { class: 'muted' }, `${k}: `), typeof v === 'string' ? v : JSON.stringify(v)));
+};
+
+views.versions = async () => {
+  const d = await api('GET', 'app-versions');
+  const names = h('datalist', { id: 'components' }, [...new Set(['android', 'ios', ...d.versions.map((v) => v.component)])].filter(Boolean).map((c) => h('option', { value: c })));
+  const component = input({ list: 'components', placeholder: 'android', autocomplete: 'off', maxlength: '40' });
+  const from = input({ placeholder: 'a primeira', autocomplete: 'off', maxlength: '40' });
+  const to = input({ placeholder: '141 ou 2.3.1', autocomplete: 'off', maxlength: '40' });
+  const effect = select([['no_card', 'Sem cartão: o Pix e o resto continuam'], ['update', 'Precisa atualizar: o app só termina a venda em andamento']]);
+  const why = reasonField('Motivo (fica na trilha de auditoria)', 'o aviso do fornecedor ou o que foi encontrado');
+  const confirm = h('div', { 'aria-live': 'polite' });
+  const what = () => ({ component: component.value.trim(), from: from.value.trim(), to: to.value.trim(), effect: effect.value, reason: why.value() });
+  for (const el of [component, from, to, effect]) el.addEventListener('input', () => confirm.replaceChildren());
+  const stop = async (e) => {
+    if (!needReason(why)) return;
+    if (await act(e.target, () => api('POST', 'version-blocks', what()))) rerender('Versão parada.', 'Vale em todos os servidores em até 15 segundos.');
+  };
+  const check = async (e) => {
+    const b = await act(e.target, () => api('POST', 'version-blocks', { ...what(), dry_run: true }));
+    if (!b) return confirm.replaceChildren();
+    const loses = b.effect === 'update' ? 'não faz mais nada até ser atualizado, fora terminar a venda em andamento' : 'para de aceitar cartão; o Pix continua';
+    confirm.replaceChildren(h('p', {}, h('strong', {}, `${product(b.component)}, ${versionRange(b)}: ${phones(b.phones)}.`), ` Quem usa ${loses}.`),
+      h('div', { class: 'actions' }, h('button', { type: 'button', class: 'danger', onclick: stop }, `Parar agora (${phones(b.phones)})`)));
+  };
+  const blocks = d.blocks.map((b) => {
+    const facts = [h('div', { class: 'what' }, badge(...(b.lifted_at ? ['Liberada', ''] : blockEffect[b.effect] || [b.effect, ''])), ' ', h('strong', {}, `${product(b.component)}, ${versionRange(b)}`), ` · ${phones(b.phones)}`,
+      h('div', { class: 'muted small' }, `${b.reason} · ${b.blocked_by}, ${when(b.blocked_at)}`), b.lifted_at ? h('div', { class: 'muted small' }, `Liberada por ${b.lifted_by}, ${when(b.lifted_at)}: ${b.lifted_note}`) : null)];
+    if (!b.lifted_at) {
+      const note = reasonField('Por que liberar', 'a correção que chegou, e como foi conferida');
+      facts.push(h('div', { class: 'resolve' }, note.field, h('div', { class: 'actions' }, h('button', { type: 'button', onclick: async (e) => {
+        if (!needReason(note)) return;
+        if (await act(e.target, () => api('POST', `version-blocks/${encodeURIComponent(b.id)}/lift`, { note: note.value() }))) rerender('Versão liberada.', 'O cartão volta em cada aparelho no próximo login, em até 15 minutos.');
+      } }, 'Liberar'))));
+    }
+    return h('div', { class: 'list-item' }, facts);
+  });
+  return [
+    card('Versões em uso', muted('O que cada aparelho ativo disse rodar no último login, nos últimos 30 dias.'),
+      d.versions.length ? h('div', { class: 'table-wrap' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Produto'), h('th', {}, 'Versão'), h('th', { class: 'num' }, 'Aparelhos'), h('th', {}, 'Último login'))),
+        h('tbody', {}, d.versions.map((v) => h('tr', {}, h('td', {}, product(v.component)), h('td', { class: 'mono' }, v.version || '—'), h('td', { class: 'num' }, v.phones), h('td', {}, when(v.last_seen))))))) : muted('Nenhum aparelho entrou nos últimos 30 dias.')),
+    card('Parar uma versão', muted('Para uma falha de segurança no app ou no leitor de cartão. Um operador basta: uma versão comprometida não espera pelo segundo (runbook §4.16). Um aparelho que não diz o que roda conta como mais antigo que todos.'),
+      names, h('div', { class: 'stack' }, h('div', { class: 'row' }, field('Produto', component), field('Da versão', from), field('Até a versão', to)), field('O que o aparelho perde', effect), why.field),
+      h('div', { class: 'actions' }, h('button', { type: 'button', class: 'primary', onclick: check }, 'Ver quantos aparelhos param')), confirm),
+    card('Versões paradas', blocks.length ? blocks : muted('Nenhuma versão parada nos últimos 90 dias.')),
+  ];
 };
 
 views.audit = async () => {

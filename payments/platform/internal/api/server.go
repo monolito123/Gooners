@@ -151,7 +151,7 @@ func (s *Server) Handler() http.Handler {
 		if idem {
 			h = s.idempotent(h)
 		}
-		mux.Handle(pattern, instrument(pattern, s.authenticate(scope, sessionRoutes[pattern], h)))
+		mux.Handle(pattern, instrument(pattern, s.authenticate(scope, sessionRoutes[pattern], stoppedRoutes[pattern], h)))
 	}
 	open := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, instrument(pattern, h)) }
 	open("GET /.well-known/nostr.json", s.nip05)
@@ -484,7 +484,9 @@ func hashKey(k string) string { h := sha256.Sum256([]byte(k)); return hex.Encode
 // CertFingerprint is the SHA-256 of a DER certificate, hex.
 func CertFingerprint(der []byte) string { h := sha256.Sum256(der); return hex.EncodeToString(h[:]) }
 
-func (s *Server) authenticate(scope string, sessionOK bool, next http.HandlerFunc) http.Handler {
+// authenticate finds who calls and whether they may. sessionOK opens the route to merchant app
+// sessions, stoppedOK also to phones whose version operations stopped.
+func (s *Server) authenticate(scope string, sessionOK, stoppedOK bool, next http.HandlerFunc) http.Handler {
 	authenticated := func(w http.ResponseWriter, r *http.Request, p principal) {
 		ok, wait := s.perKey.take(p.limitKey())
 		s.perKey.headers(w.Header(), p.limitKey())
@@ -492,6 +494,12 @@ func (s *Server) authenticate(scope string, sessionOK bool, next http.HandlerFun
 			w.Header().Set("Retry-After", retryAfter(wait))
 			problem(w, r, http.StatusTooManyRequests, "rate-limited", "Too many requests", "slow down and retry after the Retry-After delay")
 			return
+		}
+		if p.deviceID != "" && !stoppedOK { // a merchant's phone, by its session or its terminal's certificate
+			if err := s.svc.CheckClient(r.Context(), r.Header.Get(appHeader), false); err != nil {
+				s.fail(w, r, err)
+				return
+			}
 		}
 		next(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, p)))
 	}
@@ -757,6 +765,10 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		problem(w, r, http.StatusForbidden, "assertion-invalid", "The request needs a valid App Attest assertion", err.Error())
 	case errors.Is(err, payments.ErrMerchantInactive):
 		problem(w, r, http.StatusConflict, "merchant-not-active", "The merchant is not active", err.Error())
+	case errors.Is(err, payments.ErrUpdateRequired):
+		problem(w, r, http.StatusForbidden, "app-update-required", "Update the app", err.Error())
+	case errors.Is(err, payments.ErrCardVersionBlocked):
+		problem(w, r, http.StatusForbidden, "card-version-blocked", "Card sales are off in this version of the app", err.Error())
 	case errors.Is(err, payments.ErrPayoutsFrozen):
 		problem(w, r, http.StatusConflict, "payouts-frozen", "Payouts are frozen", err.Error())
 	case errors.Is(err, payments.ErrConflict):

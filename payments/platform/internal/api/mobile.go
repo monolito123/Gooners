@@ -95,7 +95,7 @@ func (s *Server) loginNostr(w http.ResponseWriter, r *http.Request) {
 		problem(w, r, http.StatusBadRequest, "bad-json", "Malformed JSON", err.Error())
 		return
 	}
-	sess, err := s.svc.Login(r.Context(), ev, in.DeviceID, in.DPoPJWK, in.Attestation)
+	sess, err := s.svc.Login(r.Context(), ev, in.DeviceID, in.DPoPJWK, in.Attestation, r.Header.Get(appHeader))
 	if errors.Is(err, mobileauth.ErrUnauthorized) {
 		if !s.countFailure(w, r) {
 			problem(w, r, http.StatusUnauthorized, "unauthorized", "Login refused", err.Error())
@@ -109,6 +109,19 @@ func (s *Server) loginNostr(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, sess)
 }
 
+// appHeader is where the merchant apps say what they run: their build, then the card SDK in
+// it ("android/142 acme-mpoc/2.3.1"). Operations can stop a version (docs/05 §2.4).
+const appHeader = "GoonersPay-App"
+
+// stoppedRoutes are what a stopped version may still do: follow a sale under way to its end,
+// cancel it, and hand over the terminal's journal.
+var stoppedRoutes = map[string]bool{
+	"GET /v1/payment-intents/{id}":         true,
+	"POST /v1/payment-intents/{id}/cancel": true,
+	"POST /v1/terminal/journal":            true,
+	"GET /v1/terminal/journal":             true,
+}
+
 func enrollmentCode(r *http.Request) string {
 	c, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Enrollment ")
 	return c
@@ -116,6 +129,10 @@ func enrollmentCode(r *http.Request) string {
 
 // getEnrollment serves GET /v1/enrollment: what the phone needs to build its device list.
 func (s *Server) getEnrollment(w http.ResponseWriter, r *http.Request) {
+	if err := s.svc.CheckClient(r.Context(), r.Header.Get(appHeader), false); err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	e, err := s.svc.LookupEnrollment(r.Context(), enrollmentCode(r))
 	if err != nil {
 		if errors.Is(err, mobileauth.ErrUnauthorized) && s.countFailure(w, r) {
@@ -129,6 +146,10 @@ func (s *Server) getEnrollment(w http.ResponseWriter, r *http.Request) {
 
 // enroll serves POST /v1/enrollment: the phone registers itself with a single-use code.
 func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
+	if err := s.svc.CheckClient(r.Context(), r.Header.Get(appHeader), false); err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	if _, err := s.svc.LookupEnrollment(r.Context(), enrollmentCode(r)); err != nil {
 		if errors.Is(err, mobileauth.ErrUnauthorized) && s.countFailure(w, r) {
 			return

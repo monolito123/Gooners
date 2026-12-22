@@ -394,6 +394,31 @@ func TestBackOffice(t *testing.T) {
 		t.Fatal("the audit trail lacks who replaced the root key")
 	}
 
+	// The kill switch: a dry run stops nothing; a block needs a reason, a lift a note.
+	do(ops, "POST", "/ops/api/version-blocks", map[string]any{"component": "acme-mpoc", "to": "2.3.1", "effect": "update", "dry_run": true}, 422)
+	do(ops, "POST", "/ops/api/version-blocks", map[string]any{"component": "acme-mpoc", "to": "2.3.1", "effect": "no_card"}, 422)
+	if b := do(ops, "POST", "/ops/api/version-blocks", map[string]any{"component": "acme-mpoc", "to": "2.3.1", "effect": "no_card", "dry_run": true}, 200); b["phones"] != 0.0 || b["id"] != "" {
+		t.Fatalf("a dry run: %v", b)
+	}
+	vb := do(ops, "POST", "/ops/api/version-blocks", map[string]any{"component": "acme-mpoc", "to": "2.3.1", "effect": "no_card", "reason": "vendor advisory 12"}, 201)["id"].(string)
+	inForce := func() (n int) {
+		for _, b := range do(ops, "GET", "/ops/api/app-versions", nil, 200)["blocks"].([]any) {
+			if b.(map[string]any)["lifted_at"] == nil {
+				n++
+			}
+		}
+		return n
+	}
+	if n := inForce(); n != 1 {
+		t.Fatalf("%d blocks in force, want 1", n)
+	}
+	do(ops, "POST", "/ops/api/version-blocks/"+vb+"/lift", map[string]any{}, 422)
+	do(ops, "POST", "/ops/api/version-blocks/"+vb+"/lift", map[string]any{"note": "2.3.2 is out and the old one is off the stores"}, 200)
+	do(ops, "POST", "/ops/api/version-blocks/"+vb+"/lift", map[string]any{"note": "again"}, 404)
+	if n := inForce(); n != 0 || !audited("ana@goonerspay.example", "app_version.block", vb) || !audited("ana@goonerspay.example", "app_version.unblock", vb) {
+		t.Fatalf("%d blocks in force after the lift, or the audit trail lacks it", n)
+	}
+
 	// Sessions end: idle for longer than the limit, past their lifetime, or signed out.
 	if _, err := st.pool.Exec(ctx, `UPDATE operator_sessions SET seen_at = now() - interval '31 minutes' WHERE token_hash = $1`, sum[:]); err != nil {
 		t.Fatal(err)

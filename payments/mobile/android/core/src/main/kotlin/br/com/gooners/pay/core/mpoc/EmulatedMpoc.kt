@@ -20,6 +20,7 @@ class EmulatedMpoc(private val bdk: ByteArray, override var card: SandboxCardRea
     }
 
     override val readerName = "Leitor MPoC emulado (sandbox)"
+    override val product = "emulated-mpoc/1"
     override val format = Dukpt.FORMAT_TDES
 
     /** The PIN the "customer" types when asked; the sandbox issuer takes [PinBlock.TEST_PIN]. */

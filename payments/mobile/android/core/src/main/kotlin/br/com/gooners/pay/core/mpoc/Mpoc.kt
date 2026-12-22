@@ -17,6 +17,9 @@ interface MpocSdk {
     /** Shown on the waiting screen. */
     val readerName: String
 
+    /** The SDK's name and version, for the kill switch ([CardReader.product]). */
+    val product: String
+
     /**
      * The format of the SDK's blobs: [Dukpt.FORMAT_TDES] or [Dukpt.FORMAT_AES128]. Its PIN blocks
      * come under the same DUKPT keys: [Dukpt.PIN_FORMAT_TDES] or [Dukpt.PIN_FORMAT_AES128].
@@ -76,6 +79,7 @@ sealed interface MpocResult {
  */
 class MpocCardReader(val sdk: MpocSdk) : CardReader {
     override val name: String get() = sdk.readerName
+    override val product: String get() = sdk.product
 
     override suspend fun read(amount: Money, application: EmvApplication, pin: Boolean): EncryptedCard =
         when (val r = sdk.readCard(MpocRequest(amount, application, pin))) {

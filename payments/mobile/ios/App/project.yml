@@ -35,6 +35,8 @@ targets:
         # The platform's published receipts and transparency keys (hex, comma-separated): when
         # set, statements must be signed by them. Empty in the sandbox, whose keys are throwaway.
         GoonersPayPlatformKeys: $(GOONERSPAY_PLATFORM_KEYS)
+        # The app's ID in the App Store, for the update screen; empty until Apple assigns it.
+        GoonersPayAppStoreID: $(GOONERSPAY_APP_STORE_ID)
         # The sandbox on a Mac is plain HTTP; release builds refuse anything but https:// at pairing.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
@@ -53,6 +55,7 @@ targets:
         GOONERSPAY_PINNED_HOST: api.goonerspay.com.br
         GOONERSPAY_PINS: ""
         GOONERSPAY_PLATFORM_KEYS: ""
+        GOONERSPAY_APP_STORE_ID: ""
       configs:
         Debug:
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: DEBUG

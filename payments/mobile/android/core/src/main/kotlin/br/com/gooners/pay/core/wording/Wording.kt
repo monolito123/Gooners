@@ -57,6 +57,12 @@ object Wording {
     /** What a phone that lost its place on the merchant's list says at login. */
     const val REMOVED = "Este aparelho não está na lista da loja. Peça ao dono para adicioná-lo, ou cancele o pareamento e use um código novo."
 
+    /** Operations stopped this version of the app, or its card sales (docs/05 §2.4). */
+    const val UPDATE = "Esta versão do goonersPAY foi desligada por segurança. Seu dinheiro, suas vendas e as chaves da loja continuam guardados. Atualize o app para voltar a vender."
+    const val UPDATE_SALE = "Esta versão do app foi desligada por segurança. Nenhum valor foi cobrado. Atualize o app para continuar vendendo."
+    const val CARDS_OFF = "O cartão está desligado nesta versão do app, por segurança. Receba por Pix e atualize o app para voltar a aceitar cartão."
+    const val CARDS_OFF_SALE = "O cartão foi desligado nesta versão do app, por segurança. Nenhum valor foi cobrado. Receba por Pix e atualize o app."
+
     /** Money waits after the merchant's root key changed, or while it is replaced (docs/03 §4.4). */
     private fun frozen(detail: String, zone: ZoneId): String {
         val until = Regex("until (\\S+Z)").find(detail)?.let { runCatching { Instant.parse(it.groupValues[1]) }.getOrNull() }

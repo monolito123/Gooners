@@ -42,8 +42,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -127,7 +130,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         risk = RiskMonitor(c.posture),
         memory = settings.methods,
         cryptoOffer = { if (settings.acceptsCrypto) CryptoChoice() else null },
+        version = c.version,
     )
+
+    /** Operations stopped this version of the app: the update screen, once no sale is under way (docs/05 §2.4). */
+    val stopped: StateFlow<Boolean> = combine(c.version.mustUpdate, checkout.state) { stop, sale -> stop && sale.idle }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    /** On the update screen: the app was updated, or the block lifted. */
+    fun askAgain() {
+        c.version.askAgain()
+        _screen.value = Screen.Loading
+        resume()
+    }
 
     val feedback = c.feedback
 
@@ -171,7 +186,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             forget()
             _message.value = "As chaves deste aparelho foram invalidadas por uma mudança no bloqueio de tela. Pareie novamente."
         } catch (e: ApiException) {
-            _message.value = Wording.calm(e.status, e.problem?.detail ?: e.problem?.title)
+            if (!e.updateRequired) _message.value = Wording.calm(e.status, e.problem?.detail ?: e.problem?.title) // stopped has its own screen
         } catch (e: java.io.IOException) {
             _message.value = Wording.calm(0, null)
         } catch (e: Exception) {

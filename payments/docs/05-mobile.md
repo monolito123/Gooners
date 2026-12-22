@@ -83,7 +83,7 @@ flowchart LR
 
 The MPoC SDK is reachable **only** from `:core:acceptance`, behind an interface. Feature modules never see card data or SDK types, which keeps the PCI-relevant surface in one auditable module.
 
-**What the reference app builds.** The seam, in [`android/core`](../mobile/android/core) package `mpoc`: an `MpocSdk` interface (read a card for an amount and application; failures as reasons, each with the cashier's sentence), an `MpocCardReader` that forwards the SDK's blob only in a format the platform decrypts (`dukpt-tdes-cbc-tlv-v1` or `dukpt-aes128-cbc-tlv-v1`, [02 §4.5](02-api-reference.md#45-post-v1terminalauthorizations-card-present-cde)), and an `MpocSdkProvider` the app finds through `ServiceLoader`, so the vendor's SDK arrives as a module of its own in the builds that carry it. The sandbox has an emulated SDK that encrypts test cards under TDES DUKPT (ANSI X9.24-1), checked against the platform's own vectors, so the readers' real format runs end to end. Asked for the PIN (`MpocRequest.pin`), the SDK returns a PIN block under the same transaction's PIN key, which the reader forwards beside the card data (§2.3). The vendor's module is not built: it comes with the MPoC contract.
+**What the reference app builds.** The seam, in [`android/core`](../mobile/android/core) package `mpoc`: an `MpocSdk` interface (read a card for an amount and application; failures as reasons, each with the cashier's sentence), an `MpocCardReader` that forwards the SDK's blob only in a format the platform decrypts (`dukpt-tdes-cbc-tlv-v1` or `dukpt-aes128-cbc-tlv-v1`, [02 §4.5](02-api-reference.md#45-post-v1terminalauthorizations-card-present-cde)), and an `MpocSdkProvider` the app finds through `ServiceLoader`, so the vendor's SDK arrives as a module of its own in the builds that carry it. The sandbox has an emulated SDK that encrypts test cards under TDES DUKPT (ANSI X9.24-1), checked against the platform's own vectors, so the readers' real format runs end to end. `MpocSdk.product` names the SDK and its version (`acme-mpoc/2.3.1`), which is what the kill switch stops (§2.4). Asked for the PIN (`MpocRequest.pin`), the SDK returns a PIN block under the same transaction's PIN key, which the reader forwards beside the card data (§2.3). The vendor's module is not built: it comes with the MPoC contract.
 
 ### 2.3 Checkout state machine
 
@@ -210,6 +210,8 @@ The app asks for the first certificate with its session right after login, and k
 On an iPhone the terminal key is a Secure Enclave key kept in the keychain (`kSecAttrTokenIDSecureEnclave`, `privateKeyUsage`, this device only). The issued certificate joins it there, the two form the identity URLSession presents to the terminal host, and the flow is the same. Apple attests no key outside App Attest and managed devices, so the platform cannot check where an iPhone's terminal key lives: the App Attest assertion that still signs each card sale is what ties it to the genuine app.
 
 **App hardening.** `FLAG_SECURE` on every payment and PIN screen; `filterTouchesWhenObscured` against tapjacking; R8 with obfuscation; no WebViews in the payment flow; pinned TLS; and a server-driven **kill switch** by app and SDK version, which MPoC requires so a compromised version can be stopped within minutes.
+
+**The kill switch.** Built. The app sends its build number and its card SDK's name and version with every request, and one operator can stop any range of versions from the back-office or the command line ([runbook §4.16](../integration/operations-runbook.md#416-stopping-a-compromised-version)): card sales only, or the whole app until it is updated. The server enforces it within 15 seconds, on sessions and on the terminal's mutual TLS ([02 §3.3](02-api-reference.md#33-what-a-phone-runs-and-stopped-versions)). The app then hides nothing: the method sheet says card sales are off and why Pix still works, or an update screen opens the store. A sale already under way can still be followed and canceled.
 
 ### 2.5 Offline-first queue and Nostr sync
 
@@ -624,7 +626,7 @@ App Attest replaces Play Integrity: the app generates an attested key with `DCAp
 |----------|---------|-----|
 | Signing | Play App Signing; upload key in an HSM-backed CI secret | App Store distribution certificate in CI keychain, with a manual approval gate |
 | Staged rollout | 1% → 5% → 20% → 100%, gated on crash-free sessions ≥ 99.8% and authorization success | Phased release (7 days), same gates |
-| Kill switch | Server config by app and SDK version: disable tap, force update | Same |
+| Kill switch | By app build and card SDK version: no card sales, or update to go on ([§2.4](#24-attestation-and-device-integrity)) | Same |
 | Privacy | No analytics SDKs inside checkout. Crash reports scrubbed of amounts and IDs. No advertising IDs | Privacy manifest declared. Same scrubbing |
 | Supply chain | Dependency verification (Gradle verification metadata), SBOM per release | SwiftPM pinned revisions, SBOM per release |
 | Store compliance | Play's Financial Services policy declarations | App Store guidelines for payments; the Tap to Pay entitlement |

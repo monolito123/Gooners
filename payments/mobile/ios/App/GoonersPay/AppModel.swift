@@ -70,7 +70,8 @@ private final class SessionBox {
 final class AppModel {
     var screen: Screen = .loading
     var tab: HomeTab = .charge
-    var busy = false
+    /// Work is under way; from the first frame, because the app opens on resume().
+    var busy = true
     var message: String?
 
     var balance: Balance?
@@ -105,6 +106,8 @@ final class AppModel {
     @ObservationIgnored private let box: SessionBox
     @ObservationIgnored let checkout: CheckoutController
     @ObservationIgnored let sounds: Sounds
+    /// What this phone runs, for the platform's kill switch (docs/05 §2.4).
+    @ObservationIgnored private let version: AppVersion
 
     init(settings: AppSettings = AppSettings()) {
         self.settings = settings
@@ -112,6 +115,11 @@ final class AppModel {
         devices = settings.deviceList
         let box = SessionBox()
         self.box = box
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
+        let version = AppVersion {
+            ["ios/\(build)", box.sandboxReader(key: settings.sandboxCardKey)?.product].compactMap { $0 }.joined(separator: " ")
+        }
+        self.version = version
         checkout = CheckoutController(
             api: {
                 guard let a = box.authed else { throw AppError.loggedOut }
@@ -128,9 +136,26 @@ final class AppModel {
             journal: { box.journal.journal },
             risk: RiskMonitor(posture: IOSPosture()),
             memory: StoredMethods(settings),
-            cryptoOffer: { settings.acceptsCrypto ? CryptoChoice() : nil }
+            cryptoOffer: { settings.acceptsCrypto ? CryptoChoice() : nil },
+            version: version
         )
     }
+
+    /// Operations stopped this version of the app: the update screen, once no sale is under way (docs/05 §2.4).
+    var stopped: Bool { version.mustUpdate && checkout.state.idle }
+
+    /// On the update screen: the app was updated, or the block lifted.
+    func askAgain() {
+        version.askAgain()
+        screen = .loading
+        resume()
+    }
+
+    /// The app's page in the App Store; nil until the app is published (GoonersPayAppStoreID).
+    static let storeURL: URL? = {
+        guard let id = Bundle.main.object(forInfoDictionaryKey: "GoonersPayAppStoreID") as? String, !id.isEmpty else { return nil }
+        return URL(string: "https://apps.apple.com/app/id\(id)")
+    }()
 
     @ObservationIgnored private let journalStore = FileJournalStore()
 
@@ -162,13 +187,13 @@ final class AppModel {
     var sandboxReader: SandboxCardReader? { box.sandboxReader(key: settings.sandboxCardKey) }
 
     /// The API client, pinned to the platform's keys when the build carries pins.
-    nonisolated static func api(_ url: String) -> GoonersPayAPI {
+    private func api(_ url: String) -> GoonersPayAPI {
         let info = Bundle.main.infoDictionary ?? [:]
         let pins = Set(((info["GoonersPayPins"] as? String) ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { $0.hasPrefix("sha256/") })
         let host = (info["GoonersPayPinnedHost"] as? String) ?? ""
-        guard !pins.isEmpty, URL(string: url)?.host == host else { return GoonersPayAPI(baseURL: url) }
-        return GoonersPayAPI(baseURL: url, pins: CertificatePins(host: host, pins: pins))
+        guard !pins.isEmpty, URL(string: url)?.host == host else { return GoonersPayAPI(baseURL: url, version: version) }
+        return GoonersPayAPI(baseURL: url, pins: CertificatePins(host: host, pins: pins), version: version)
     }
 
     nonisolated static var defaultAPIURL: String { Bundle.main.object(forInfoDictionaryKey: "GoonersPayAPIURL") as? String ?? "http://localhost:8080" }
@@ -180,8 +205,8 @@ final class AppModel {
     }
 
     private func run(_ work: @escaping @MainActor () async throws -> Void) {
+        busy = true
         Task {
-            busy = true
             defer { busy = false }
             do {
                 try await work()
@@ -190,7 +215,7 @@ final class AppModel {
                 screen = .setup
                 message = VaultError.invalidated.errorDescription
             } catch let e as APIError {
-                message = Wording.calm(status: e.status, detail: e.problem?.detail ?? e.problem?.title)
+                if !e.updateRequired { message = Wording.calm(status: e.status, detail: e.problem?.detail ?? e.problem?.title) } // stopped has its own screen
             } catch is URLError {
                 message = Wording.calm(status: 0, detail: nil)
             } catch {
@@ -237,7 +262,7 @@ final class AppModel {
     }
 
     private func login() async throws {
-        let api = Self.api(settings.apiURL)
+        let api = api(settings.apiURL)
         let dpop = try vault.dpopSigner()
         let deviceID = settings.deviceID.isEmpty ? nil : settings.deviceID
         journal()?.append("session_start")
@@ -327,7 +352,7 @@ final class AppModel {
             guard url.lowercased().hasPrefix("https://") else { throw AppError.notHTTPS } // only the sandbox on a Mac is plain HTTP
             #endif
             let code = rawCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-            let enrollment = try await Self.api(url).lookupEnrollment(code: code)
+            let enrollment = try await api(url).lookupEnrollment(code: code)
             forget()
             settings.apiURL = url
             settings.sandboxCardKey = sandboxCardKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -387,7 +412,7 @@ final class AppModel {
             try vault.store(.root, root)
             let list = try DeviceList.event(root: root, merchantID: p.enrollment.merchantId, devices: entries, createdAt: now)
             let evidence = await integrity.evidence(devicePubkeyHex: own)
-            settings.deviceID = try await Self.api(settings.apiURL).enroll(code: p.code, DeviceCreate(
+            settings.deviceID = try await api(settings.apiURL).enroll(code: p.code, DeviceCreate(
                 deviceNpub: Bech32.npub(own), platform: "ios", model: Self.model, attestation: evidence, authorizationEvent: list)).id
         } catch {
             vault.remove(.root) // it authorized nothing; the code is good for another try

@@ -30,8 +30,8 @@ struct ChargeView: View {
             Spacer()
             KeypadView(onDigit: co.digit, onBackspace: co.backspace)
             ChargeButton(enabled: !amount.isZero, repeating: last, charge: co.charge, repeatLast: co.repeatLast)
-        case let .choosingMethod(amount, methods):
-            MethodSheet(amount: amount, methods: methods, sandboxReader: model.sandboxReader, choose: { co.choose($0, installments: $1) }, back: co.back)
+        case let .choosingMethod(amount, methods, cardsOff):
+            MethodSheet(amount: amount, methods: methods, cardsOff: cardsOff, sandboxReader: model.sandboxReader, choose: { co.choose($0, installments: $1) }, back: co.back)
         case let .waitingForCard(amount, readerName, pin):
             AmountText(amount: amount)
             Spacer().frame(height: 24)
@@ -179,6 +179,7 @@ private struct QuickAmounts: View {
 private struct MethodSheet: View {
     let amount: Money
     let methods: [PayMethod]
+    let cardsOff: Bool
     let sandboxReader: SandboxCardReader?
     let choose: @MainActor (PayMethod, Int) -> Void
     let back: @MainActor () -> Void
@@ -216,6 +217,10 @@ private struct MethodSheet: View {
             } else {
                 Button(label(m)) { choose(m, parcelas) }.buttonStyle(.secondary)
             }
+        }
+        if cardsOff {
+            Text(Wording.cardsOff).font(.footnote).foregroundStyle(Theme.textSecondary).multilineTextAlignment(.center)
+            UpdateLink().buttonStyle(.secondary)
         }
         Button("Voltar") { back() }.quietAction()
     }

@@ -29,6 +29,12 @@ class ApiException(val status: Int, val problem: Problem?) :
     Exception("HTTP $status ${problem?.code.orEmpty()}: ${problem?.detail ?: problem?.title.orEmpty()}") {
     /** This phone is not on the merchant's device list: not added yet, or removed from it. */
     val deviceNotListed: Boolean get() = status == 401 && "not an active device" in problem?.detail.orEmpty()
+
+    /** Operations stopped this version of the app: it has to be updated ([AppVersion]). */
+    val updateRequired: Boolean get() = status == 403 && problem?.code == "app_update_required"
+
+    /** Operations turned card sales off in this version of the app or of its reader ([AppVersion]). */
+    val cardsOff: Boolean get() = status == 403 && problem?.code == "card_version_blocked"
 }
 
 /** Seconds since the epoch; replaced in tests. */
@@ -72,6 +78,8 @@ class GoonersPayApi(
     baseUrl: String,
     private val http: OkHttpClient = defaultClient(),
     private val clock: Clock = SystemClock,
+    /** What this phone runs, for the platform's kill switch. */
+    private val version: AppVersion? = null,
 ) {
     val baseUrl: String = baseUrl.trimEnd('/')
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false; encodeDefaults = true }
@@ -84,11 +92,12 @@ class GoonersPayApi(
         val payload = body?.toRequestBody(JSON) ?: if (method == "POST" || method == "PUT") ByteArray(0).toRequestBody(null) else null
         val rb = Request.Builder().url(base + path).method(method, payload)
         headers.forEach { (k, v) -> rb.header(k, v) }
+        version?.let { rb.header(AppVersion.HEADER, it.header) }
         if (method == "POST") rb.header("Idempotency-Key", UUID.randomUUID().toString())
         client.newCall(rb.build()).execute().use { resp ->
             val text = resp.body.string()
             if (!resp.isSuccessful) {
-                throw ApiException(resp.code, runCatching { json.decodeFromString(Problem.serializer(), text) }.getOrNull())
+                throw ApiException(resp.code, runCatching { json.decodeFromString(Problem.serializer(), text) }.getOrNull()).also { version?.refused(it) }
             }
             json.decodeFromString(out, text)
         }
@@ -106,7 +115,7 @@ class GoonersPayApi(
     suspend fun login(device: NostrKeys, dpop: P256Signer, deviceId: String? = null, attestation: JsonObject? = null): Session {
         val body = json.encodeToString(LoginBody.serializer(), LoginBody(dpop.publicJwk, deviceId, attestation))
         val event = Nip98.event(device, "POST", "$baseUrl/v1/auth/nostr", body.toByteArray(Charsets.UTF_8), clock.now())
-        return send("POST", "/v1/auth/nostr", body, mapOf("Authorization" to Nip98.header(event)), Session.serializer())
+        return send("POST", "/v1/auth/nostr", body, mapOf("Authorization" to Nip98.header(event)), Session.serializer()).also { version?.loggedIn(it) }
     }
 
     /**

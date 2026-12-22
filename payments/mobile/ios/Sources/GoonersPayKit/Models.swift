@@ -73,6 +73,8 @@ public struct Session: Codable, Sendable, Equatable {
     /// The merchant's root key now: it changes when operations replace a lost or stolen one.
     public var rootNpub: String?
     public var scopes: [String]?
+    /// What this version of the app may not do (AppVersion): no_card.
+    public var restrictions: [String]?
 }
 
 public struct Merchant: Codable, Sendable, Equatable {

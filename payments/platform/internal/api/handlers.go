@@ -516,6 +516,10 @@ func (s *Server) terminalAuthorization(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if p.deviceID != "" {
+		if err := s.svc.CheckClient(r.Context(), r.Header.Get(appHeader), true); err != nil {
+			s.fail(w, r, err)
+			return
+		}
 		// A phone, by its session or by its terminal's certificate: an iPhone signs each sale
 		// with its App Attest key either way.
 		assertion, err := base64.StdEncoding.DecodeString(r.Header.Get("App-Attest-Assertion"))

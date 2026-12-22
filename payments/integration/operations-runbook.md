@@ -92,6 +92,8 @@ The platform serves Prometheus metrics on `METRICS_ADDR` (internal network only)
 | `goonerspay_travel_rule_refusals_24h{status="unreachable"}` | Above 3 in an hour | The travel-rule network or its adapter is down: withdrawals to other providers are refused meanwhile (§4.13) |
 | `goonerspay_name_screenings_total{result="error"}` | Any for 15 minutes | The SDN list is stale or unreadable: withdrawals with travel-rule data are refused and deposits with an originator held meanwhile (§4.11) |
 | `goonerspay_root_rebinds_waiting` | Above 0 for 30 minutes | §4.15: a second operator has to decide; if the key is compromised the merchant's payouts wait on it |
+| `goonerspay_app_version_refusals_total` | Rising with no block set in the last days | §4.16: many phones still run a stopped version, or an app release says the wrong version: check `app-versions` |
+| `goonerspay_app_versions_stopped` | A block older than 30 days | §4.16: lift it when nobody runs the version any more, so the list stays readable |
 | `goonerspay_risk_downgrades_open` | A reason older than two business days | §4.14: the merchant is advanced less until someone looks |
 | `goonerspay_merchants_over_dispute_threshold` | Any | The scheme can identify this merchant: restrict it (§4.2) or agree a remediation plan with the sponsor the same day |
 | `goonerspay_dispute_ratio_bps` by `programme` | Above 30 (0.30%: 60% of the 0.50% Visa allows an acquirer), or `card_testing` above its weekly baseline | The schemes watch the acquirer's portfolio too: find the merchants that weigh most in `merchant_monitoring` |
@@ -275,6 +277,29 @@ platform root-rebinds -tenant T                        # those waiting; add -mer
 ```
 
 If the owner says it was not them, at any point: ask for a new replacement as *compromised* (payouts stop again), restrict the merchant (§4.2) if money already left, and open a security incident. The operators, the evidence and the code's issue are in the audit trail (`merchant.root_rebind.*`, `enrollment_code.create`).
+
+### 4.16 Stopping a compromised version
+
+For a vulnerability in the app or in the card SDK: a vendor's advisory, a finding from the MPoC attestation service, or stolen signing keys. One operator is enough, because every minute counts; the audit trail (`app_version.block`) shows who did it and why.
+
+1. **Which versions?** The vendor or the finding says it. *Versões do app* (or `platform app-versions`) lists what the phones run.
+2. **How much to stop?**
+   - *Sem cartão* (`no_card`), when the hole is in reading cards. The merchants keep selling by Pix. This is the only choice for a card SDK.
+   - *Precisa atualizar* (`update`), when the app itself is unsafe: keys, sessions, the payout screen. The app shows only the update screen, so **publish the fixed build in its store first**, or merchants cannot sell at all. If you cannot wait for the stores, stop card sales now and require the update later.
+3. **See how many phones stop** before confirming (*Ver quantos aparelhos param*, or `-dry-run`). A block with no first version (*Da versão*) also stops the phones that do not say what they run.
+4. **Stop it.** It is in force on every server within 15 seconds. Sales under way can finish or be canceled.
+5. **Tell the merchants** what happened and what to do, and open a security incident. If cards may be exposed, the acquirer and the MPoC lab have deadlines of their own.
+6. **Lift it** when the fix is checked: after a new SDK ships, the block stays on the old versions only. Card sales come back on each phone at its next login, within 15 minutes.
+
+```bash
+platform app-versions                                  # what the phones run, and the blocks in force
+platform app-block -component acme-mpoc -to 2.3.1 -effect no_card -dry-run -reason "vendor advisory 12" -actor ana@goonerspay.example
+platform app-block -component acme-mpoc -to 2.3.1 -effect no_card -reason "vendor advisory 12" -actor ana@goonerspay.example
+platform app-block -component android -to 141 -effect update -reason "session token in the log" -actor ana@goonerspay.example
+platform app-unblock -block vbl_… -reason "2.3.2 verified, ticket 702" -actor bruno@goonerspay.example
+```
+
+`-component` is `android` or `ios` (with the build number) or the card SDK's name (with its version). The header is the app's own word: a modified app can claim a good version, and App Attest and Play Integrity are what stop that one.
 
 ## 5. Reconciliation exceptions
 

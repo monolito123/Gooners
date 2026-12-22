@@ -197,6 +197,25 @@ Every later request carries `Authorization: DPoP <session_token>` and a `DPoP` h
 
 The server checks, in order: the event signature; `kind == 27235`; `created_at` within ±60 s; the `u` and `method` tags against the request; the `payload` hash against the body; that the event ID has not been seen before (a 120 s replay cache); and that the signing key is in the merchant's current device authorization list ([03 §4.2](03-nostr-layer.md#42-device-authorization)).
 
+### 3.3 What a phone runs, and stopped versions
+
+The apps say what they run in `GoonersPay-App`, with every request: the app and its build number, then each card SDK in it.
+
+```http
+GoonersPay-App: android/142 acme-mpoc/2.3.1
+```
+
+When a version turns out to be compromised, operations stop it ([runbook §4.16](../integration/operations-runbook.md#416-stopping-a-compromised-version)), in one of two ways:
+
+| Block | The phone | The API |
+|-------|-----------|---------|
+| No card | Takes no card sales; Pix, refunds and the rest go on. The app says so on the payment method sheet | `POST /v1/terminal/authorizations` answers `403 card_version_blocked`; a login returns `"restrictions": ["no_card"]` |
+| Update required | Shows only the update screen, with a button to the store | Everything answers `403 app_update_required`, except reading and canceling a payment intent (a sale under way ends properly) and the terminal's journal |
+
+A block is in force on every server within 15 seconds, over a session and over the terminal's mutual TLS alike. A phone that does not say what it runs, or not in this format, counts as older than every version. Partners' servers and card machines that are not a phone's never need the header.
+
+The header stops honest apps. A modified one can claim any version: App Attest and Play Integrity are what refuse it, and where Play Integrity is on, the build number Play itself reports is checked too.
+
 ---
 
 ## 4. Payments

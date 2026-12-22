@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,6 +30,8 @@ func TestPlayIntegrityOnSales(t *testing.T) {
 	}
 	digest := sha256.Sum256([]byte("goonersPAY release signing certificate"))
 	const pkg = "br.com.gooners.pay"
+	var playVersion atomic.Value // the build Play says the phone runs
+	playVersion.Store("141")
 	// Google's decode API: the "token" names the request hash it was made for and the device
 	// verdict.
 	google := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -41,8 +45,9 @@ func TestPlayIntegrityOnSales(t *testing.T) {
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"tokenPayloadExternal": map[string]any{
-			"requestDetails":  map[string]any{"requestPackageName": pkg, "requestHash": tok.Hash, "timestampMillis": strconv.FormatInt(time.Now().UnixMilli(), 10)},
-			"appIntegrity":    map[string]any{"appRecognitionVerdict": "PLAY_RECOGNIZED", "packageName": pkg, "certificateSha256Digest": []string{base64.RawURLEncoding.EncodeToString(digest[:])}},
+			"requestDetails": map[string]any{"requestPackageName": pkg, "requestHash": tok.Hash, "timestampMillis": strconv.FormatInt(time.Now().UnixMilli(), 10)},
+			"appIntegrity": map[string]any{"appRecognitionVerdict": "PLAY_RECOGNIZED", "packageName": pkg, "certificateSha256Digest": []string{base64.RawURLEncoding.EncodeToString(digest[:])},
+				"versionCode": playVersion.Load()},
 			"deviceIntegrity": map[string]any{"deviceRecognitionVerdict": []string{tok.Device}},
 			"accountDetails":  map[string]any{"appLicensingVerdict": "LICENSED"}}})
 	}))
@@ -80,6 +85,9 @@ func TestPlayIntegrityOnSales(t *testing.T) {
 		if token != nil {
 			req.Header.Set("Play-Integrity-Token", token(body))
 		}
+		if phone.app != "" {
+			req.Header.Set("GoonersPay-App", phone.app)
+		}
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -110,5 +118,17 @@ func TestPlayIntegrityOnSales(t *testing.T) {
 	}
 	if c, _ := sale(token("", "MEETS_BASIC_INTEGRITY")); c != http.StatusForbidden {
 		t.Fatalf("a rooted phone: %d", c)
+	}
+	// Play's word on the build counts, not the app's: a stopped version cannot pose as another.
+	if _, err := st.svc.BlockVersion(context.Background(), payments.VersionBlock{Component: "android", To: "141", Effect: "no_card", Reason: "test"}, false, "ana@goonerspay.example"); err != nil {
+		t.Fatal(err)
+	}
+	phone.app = "android/999"
+	if c, out := sale(token("", "MEETS_DEVICE_INTEGRITY")); c != http.StatusForbidden || out["code"] != "card_version_blocked" {
+		t.Fatalf("a stopped build posing as a newer one: %d %v", c, out)
+	}
+	playVersion.Store("142")
+	if c, out := sale(token("", "MEETS_DEVICE_INTEGRITY")); c != 200 {
+		t.Fatalf("an updated phone: %d %v", c, out)
 	}
 }

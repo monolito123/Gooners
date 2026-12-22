@@ -159,6 +159,13 @@ func (s *Service) CheckPlayIntegrity(ctx context.Context, tenantID, deviceID str
 	if token == "" {
 		return fmt.Errorf("%w: required: request a standard integrity token with requestHash = SHA-256 of the body (hex) and send it in Play-Integrity-Token", attest.ErrIntegrity)
 	}
-	_, err := s.play.Check(ctx, token, body)
-	return err
+	v, err := s.play.Check(ctx, token, body)
+	if err != nil {
+		return err
+	}
+	// Play's own word on the build, whatever the app said it was.
+	if code := v.AppIntegrity.VersionCode; code != "" {
+		return s.CheckClient(ctx, "android/"+code, true)
+	}
+	return nil
 }

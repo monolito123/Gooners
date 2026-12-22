@@ -58,6 +58,8 @@ curl -s "${H[@]}" $API/v1/merchants/mer_…/summary
 
 Amounts are integers in centavos ([02 §1.6](02-api-reference.md#16-common-formats)). A card-present sale needs a terminal: `go run ./cmd/tapsim` emulates one against the sandbox ([platform README](../platform/README.md#quick-start)). Crypto charges are paid with `POST /v1/sandbox/crypto/payments/{id}`, and a credit from abroad arrives with `POST /v1/sandbox/international/credits`.
 
+If you build your own phone app, the sandbox started with `cmd/smoke -serve` keeps a few versions stopped, to test against ([02 §3.3](02-api-reference.md#33-what-a-phone-runs-and-stopped-versions)): `GoonersPay-App: android/7` or `ios/7` has to update, and a phone with `sandbox-reader/0.7` takes no cards.
+
 ---
 
 ## 4. Webhooks

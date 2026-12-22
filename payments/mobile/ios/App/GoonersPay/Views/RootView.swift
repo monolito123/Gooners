@@ -7,19 +7,24 @@ struct RootView: View {
     var body: some View {
         @Bindable var model = model
         return Group {
-            switch model.screen {
-            case .loading:
-                ProgressView()
-            case .setup:
-                NavigationStack { SetupView() }
-            case let .backup(nsec):
-                NavigationStack { BackupView(nsec: nsec) }
-            case let .awaitingApproval(npub, tradeName, canTypeRoot):
-                NavigationStack { AwaitingApprovalView(npub: npub, tradeName: tradeName, canTypeRoot: canTypeRoot) }
-            case let .keepDevices(tradeName, devices):
-                NavigationStack { KeepDevicesView(tradeName: tradeName, devices: devices) }
-            case .home:
-                HomeView()
+            if model.stopped {
+                NavigationStack { UpdateView() }
+            } else {
+                switch model.screen {
+                case .loading:
+                    // A start that failed (no connection) waits here to be tried again.
+                    if model.busy { ProgressView() } else { Button("Tentar de novo") { model.resume() }.buttonStyle(.primary).padding() }
+                case .setup:
+                    NavigationStack { SetupView() }
+                case let .backup(nsec):
+                    NavigationStack { BackupView(nsec: nsec) }
+                case let .awaitingApproval(npub, tradeName, canTypeRoot):
+                    NavigationStack { AwaitingApprovalView(npub: npub, tradeName: tradeName, canTypeRoot: canTypeRoot) }
+                case let .keepDevices(tradeName, devices):
+                    NavigationStack { KeepDevicesView(tradeName: tradeName, devices: devices) }
+                case .home:
+                    HomeView()
+                }
             }
         }
         .overlay(alignment: .top) {
@@ -29,6 +34,37 @@ struct RootView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(model.message ?? "")
+        }
+    }
+}
+
+/// Operations stopped this version of the app: nothing goes on here until it is updated (docs/05 §2.4).
+private struct UpdateView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text(Wording.update)
+                UpdateLink().buttonStyle(.primary)
+                Button("Tentar de novo") { model.askAgain() }.quietAction().disabled(model.busy)
+            }
+            .padding()
+        }
+        .background(Theme.canvas)
+        .navigationTitle("Atualize o app")
+    }
+}
+
+/// Opens the app's page in the App Store; before the app is published it only says where to look.
+struct UpdateLink: View {
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        if let url = AppModel.storeURL {
+            Button("Atualizar o app") { openURL(url) }
+        } else {
+            Text("Abra a App Store, toque na sua foto e atualize o goonersPAY.").foregroundStyle(Theme.textSecondary)
         }
     }
 }
