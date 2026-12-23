@@ -479,18 +479,73 @@ public struct InvestmentOrder: Codable, Sendable, Equatable, Identifiable {
     public var side: String
     public var quantity: Int64
     public var total: Int64
+    /// processing while the broker has not said what became of it, executed, settled or failed (docs/09 §5).
     public var status: String
     public var settlesOn: String?
+    /// Only this part was traded; the rest is back with the merchant.
+    public var partial: Bool?
+    public var failureReason: String?
 }
 
 public struct Portfolio: Codable, Sendable, Equatable {
     public var positions: [Position]
     public var orders: [InvestmentOrder]
+    /// Whether orders can be placed: the platform has a broker. One from before it could say does not tell.
+    public var available: Bool?
+}
 
-    public init(positions: [Position] = [], orders: [InvestmentOrder] = []) {
-        self.positions = positions
-        self.orders = orders
+/// The last price of a share, unit or BDR, and what an order for so many would come to.
+public struct InstrumentQuote: Codable, Sendable, Equatable {
+    public var ticker: String
+    public var name: String
+    public var last: String
+    public var at: String
+    public var marketOpen: Bool
+    public var opensAt: String?
+    public var estimate: OrderEstimate?
+}
+
+/// An order's amounts at the last price. It trades at the market, so they can differ.
+public struct OrderEstimate: Codable, Sendable, Equatable {
+    public var side: String
+    public var quantity: Int64
+    public var gross: Int64
+    public var fees: Int64
+    public var total: Int64
+    /// What a purchase takes from the wallet until the broker answers.
+    public var setAside: Int64?
+    public var settlesOn: String
+}
+
+public struct InvestmentRequest: Codable, Sendable, Equatable {
+    public var ticker: String
+    public var side: String
+    public var quantity: Int64
+}
+
+/// The answers to the suitability questions, each 0 to 2, as Wording.suitability lists them.
+public struct SuitabilityAnswers: Codable, Sendable, Equatable {
+    public var horizon: Int
+    public var tolerance: Int
+    public var experience: Int
+
+    public init(horizon: Int, tolerance: Int, experience: Int) {
+        self.horizon = horizon
+        self.tolerance = tolerance
+        self.experience = experience
     }
+}
+
+struct ProfileUpdate: Codable, Sendable, Equatable {
+    var answers: SuitabilityAnswers
+}
+
+public struct InvestorProfile: Codable, Sendable, Equatable {
+    public var profile: String
+    public var answers: SuitabilityAnswers
+
+    /// All that trades at B3 here is variable income, which does not fit a conservative profile.
+    public var buys: Bool { profile != "conservador" }
 }
 
 public struct ConversionRequest: Codable, Sendable, Equatable {

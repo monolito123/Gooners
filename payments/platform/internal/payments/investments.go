@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -17,8 +18,19 @@ import (
 	"github.com/monolito123/Gooners/payments/platform/internal/webhooks"
 )
 
-// ErrInvestDisabled is an investment call without a configured broker.
-var ErrInvestDisabled = fmt.Errorf("%w: no broker is configured", ErrDisabled)
+// Why an order at B3 cannot go in. Each has a code of its own at the API: what to do next differs.
+var (
+	// ErrInvestDisabled is an investment call without a configured broker.
+	ErrInvestDisabled = fmt.Errorf("%w: no broker is configured", ErrDisabled)
+	// ErrUnlisted is a ticker B3 does not trade.
+	ErrUnlisted = errors.New("not listed at B3")
+	// ErrMarketClosed is an order outside B3's session.
+	ErrMarketClosed = errors.New("B3 is closed")
+	// ErrNoProfile is a merchant that has not answered the suitability questionnaire.
+	ErrNoProfile = errors.New("no investor profile")
+	// ErrProfile is a purchase that does not fit the merchant's profile.
+	ErrProfile = errors.New("the investor profile does not fit")
+)
 
 // Investor profiles (suitability, Resolução CVM 30).
 const (
@@ -85,7 +97,7 @@ func (s *Service) GetInvestorProfile(ctx context.Context, tenantID, merchantID s
 	var at time.Time
 	err := s.pool.QueryRow(ctx, `SELECT profile, answers, updated_at FROM investor_profiles WHERE tenant_id = $1 AND merchant_id = $2`, tenantID, merchantID).Scan(&p.Profile, &b, &at)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, fmt.Errorf("%w: no investor profile; answer the suitability questionnaire first", ErrNotFound)
+		return nil, fmt.Errorf("%w: answer the suitability questionnaire first", ErrNoProfile)
 	}
 	if err != nil {
 		return nil, err
@@ -105,23 +117,99 @@ type InvestmentQuote struct {
 	Change     string    `json:"change,omitempty"`
 	At         time.Time `json:"at"`
 	MarketOpen bool      `json:"market_open"`
+	// OpensAt is when the session opens next, while it is closed.
+	OpensAt *time.Time `json:"opens_at,omitempty"`
+	// Estimate is what an order for the quantity asked about would come to.
+	Estimate *OrderEstimate `json:"estimate,omitempty"`
 }
 
-// QuoteInstrument returns a B3 instrument's last price.
-func (s *Service) QuoteInstrument(ctx context.Context, ticker string) (*InvestmentQuote, error) {
+// OrderEstimate is an order's amounts at the last price. The order trades at the market, so what
+// it comes to can differ.
+type OrderEstimate struct {
+	Side     string `json:"side"`
+	Quantity int64  `json:"quantity"`
+	Gross    int64  `json:"gross"`
+	Fees     int64  `json:"fees"`
+	Total    int64  `json:"total"` // buy: what leaves the wallet; sell: what settlement credits
+	// SetAside is what a purchase takes from the wallet until the broker answers.
+	SetAside  int64  `json:"set_aside,omitempty"`
+	SettlesOn string `json:"settles_on"`
+}
+
+// QuoteInstrument returns a B3 instrument's last price, and with a quantity what buying or
+// selling so many would come to.
+func (s *Service) QuoteInstrument(ctx context.Context, ticker, side string, quantity int64) (*InvestmentQuote, error) {
 	if s.broker == nil {
 		return nil, ErrInvestDisabled
 	}
 	in, err := brokerage.Parse(ticker)
 	if err != nil {
-		return nil, invalid("%v", err)
+		return nil, unlisted(err)
 	}
-	q, err := s.broker.Quote(ctx, in.Ticker)
+	if quantity != 0 {
+		if err := checkOrder(side, quantity); err != nil {
+			return nil, err
+		}
+	}
+	q, err := s.lastPrice(ctx, in.Ticker)
+	if err != nil {
+		return nil, err
+	}
+	out := &InvestmentQuote{Ticker: in.Ticker, Name: q.Name, Kind: in.Kind, Lot: in.Lot, Last: q.Last, Change: q.Change,
+		At: q.At.UTC().Truncate(time.Second), MarketOpen: s.marketOpen()} // whole seconds: the iPhone reads no others
+	trade := s.cfg.Now()
+	if !out.MarketOpen {
+		trade = brokerage.DefaultSession.Opens(trade)
+		at := trade.UTC()
+		out.OpensAt = &at
+	}
+	if quantity == 0 {
+		return out, nil
+	}
+	out.Estimate, err = estimate(side, quantity, q.Last, trade)
+	return out, err
+}
+
+// estimate is what an order comes to at a price, on a day.
+func estimate(side string, quantity int64, price string, day time.Time) (*OrderEstimate, error) {
+	gross, err := brokerage.Cost(quantity, price)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
-	return &InvestmentQuote{Ticker: in.Ticker, Name: q.Name, Kind: in.Kind, Lot: in.Lot, Last: q.Last, Change: q.Change, At: q.At, MarketOpen: s.marketOpen()}, nil
+	e := &OrderEstimate{Side: side, Quantity: quantity, Gross: gross, Fees: brokerage.Fees(gross), SettlesOn: brokerage.Settlement(day).Format("2006-01-02")}
+	if side == "sell" {
+		e.Total = max(0, e.Gross-e.Fees)
+		return e, nil
+	}
+	e.Total = e.Gross + e.Fees
+	e.SetAside = e.Total + e.Gross/50 // 2% for the market to move before the order is filled
+	return e, nil
 }
+
+// checkOrder checks what every order, and every question about one, must say.
+func checkOrder(side string, quantity int64) error {
+	if side != "buy" && side != "sell" {
+		return invalid("side must be buy or sell")
+	}
+	if quantity <= 0 || quantity > 1_000_000 {
+		return invalid("quantity must be between 1 and 1.000.000")
+	}
+	return nil
+}
+
+// lastPrice asks for a ticker's last price.
+func (s *Service) lastPrice(ctx context.Context, ticker string) (brokerage.Quote, error) {
+	q, err := s.broker.Quote(ctx, ticker)
+	switch {
+	case errors.Is(err, brokerage.ErrUnlisted):
+		return q, unlisted(err)
+	case err != nil:
+		return q, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	return q, nil
+}
+
+func unlisted(err error) error { return fmt.Errorf("%w: %v", ErrUnlisted, err) }
 
 // marketOpen is B3's session; the sandbox trades around the clock.
 func (s *Service) marketOpen() bool {
@@ -225,15 +313,12 @@ func (s *Service) Invest(ctx context.Context, tenantID string, r InvestmentReque
 	if s.broker == nil {
 		return nil, ErrInvestDisabled
 	}
-	if r.Side != "buy" && r.Side != "sell" {
-		return nil, invalid("side must be buy or sell")
-	}
-	if r.Quantity <= 0 || r.Quantity > 1_000_000 {
-		return nil, invalid("quantity must be between 1 and 1.000.000")
+	if err := checkOrder(r.Side, r.Quantity); err != nil {
+		return nil, err
 	}
 	in, err := brokerage.Parse(r.Ticker)
 	if err != nil {
-		return nil, invalid("%v", err)
+		return nil, unlisted(err)
 	}
 	o := &InvestmentOrder{ID: requestID("inv", tenantID, r.Key), MerchantID: r.MerchantID, Ticker: in.Ticker, Side: r.Side, Quantity: r.Quantity, tenant: tenantID, broker: s.broker.Name()}
 	for i, leg := range in.Legs(r.Quantity) {
@@ -254,25 +339,25 @@ func (s *Service) Invest(ctx context.Context, tenantID string, r InvestmentReque
 		return nil, err
 	}
 	if !s.marketOpen() {
-		return nil, fmt.Errorf("%w: B3 is closed; orders go in during the session (10:00 to 17:55, Brasília)", ErrConflict)
+		return nil, fmt.Errorf("%w: it opens at %s", ErrMarketClosed, brokerage.DefaultSession.Opens(s.cfg.Now()).UTC().Format(time.RFC3339))
 	}
 	prof, err := s.GetInvestorProfile(ctx, tenantID, m.ID)
 	if err != nil {
 		return nil, err
 	}
 	if o.Side == "buy" && prof.Profile == ProfileConservative {
-		return nil, fmt.Errorf("%w: a conservative investor profile does not fit variable income (%s); review the questionnaire", ErrConflict, o.Ticker)
+		return nil, fmt.Errorf("%w: a conservative one and variable income (%s); review the questionnaire", ErrProfile, o.Ticker)
 	}
 	if o.Side == "buy" {
-		q, err := s.broker.Quote(ctx, o.Ticker)
+		q, err := s.lastPrice(ctx, o.Ticker)
 		if err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+			return nil, err
 		}
-		cost, err := brokerage.Cost(o.Quantity, q.Last)
+		e, err := estimate(o.Side, o.Quantity, q.Last, s.cfg.Now())
 		if err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+			return nil, err
 		}
-		o.taken = cost + brokerage.Fees(cost) + cost/50 // 2% for the market to move before the order is filled
+		o.taken = e.SetAside
 	}
 	if err := s.takeForOrder(ctx, o); err != nil {
 		if was, werr := s.investmentOrder(ctx, tenantID, o.ID); werr == nil {
@@ -618,20 +703,38 @@ func (s *Service) Positions(ctx context.Context, tenantID, merchantID string) ([
 		ps = append(ps, p)
 	}
 	rows.Close()
+	if s.broker != nil {
+		s.value(ctx, ps)
+	}
+	os, err := s.investmentOrders(ctx, tenantID, merchantID)
+	return ps, os, err
+}
+
+// Invests says whether orders can be placed: the platform has a broker.
+func (s *Service) Invests() bool { return s.broker != nil }
+
+// value puts the last price on each position. One whose price does not come in time goes without.
+func (s *Service) value(ctx context.Context, ps []Position) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	asking := make(chan struct{}, 8) // so many at a time
+	var wg sync.WaitGroup
 	for i := range ps {
-		if s.broker == nil {
-			break
-		}
-		if q, err := s.broker.Quote(ctx, ps[i].Ticker); err == nil {
+		wg.Go(func() {
+			asking <- struct{}{}
+			defer func() { <-asking }()
+			q, err := s.broker.Quote(ctx, ps[i].Ticker)
+			if err != nil {
+				return
+			}
 			ps[i].Name, ps[i].Last = q.Name, q.Last
 			if v, err := brokerage.Cost(ps[i].Quantity, q.Last); err == nil {
 				r := v - ps[i].Cost
 				ps[i].Value, ps[i].Result = &v, &r
 			}
-		}
+		})
 	}
-	os, err := s.investmentOrders(ctx, tenantID, merchantID)
-	return ps, os, err
+	wg.Wait()
 }
 
 func (s *Service) investmentOrders(ctx context.Context, tenantID, merchantID string) ([]InvestmentOrder, error) {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/url"
@@ -40,8 +41,10 @@ func (b *Brapi) Quote(ctx context.Context, ticker string) (Quote, error) {
 	var r struct {
 		Results []struct {
 			Symbol            string      `json:"symbol"`
-			ShortName         string      `json:"shortName"`
-			Price             json.Number `json:"regularMarketPrice"`
+			ShortName         string      `json:"shortName"` // often the ticker again
+			LongName          string      `json:"longName"`
+			Currency          string      `json:"currency"`
+			Price             json.Number `json:"regularMarketPrice"` // null, as the next two, when it has not traded
 			ChangePercent     json.Number `json:"regularMarketChangePercent"`
 			RegularMarketTime string      `json:"regularMarketTime"`
 		} `json:"results"`
@@ -49,19 +52,54 @@ func (b *Brapi) Quote(ctx context.Context, ticker string) (Quote, error) {
 		Message string `json:"message"`
 	}
 	if err := getJSON(ctx, b.Client, u, nil, &r); err != nil {
-		return Quote{}, err
+		return Quote{}, unlisted(err, in.Ticker)
 	}
-	if r.Error || len(r.Results) == 0 {
+	if r.Error {
 		return Quote{}, fmt.Errorf("brapi: %s", r.Message)
 	}
+	if len(r.Results) == 0 {
+		return Quote{}, fmt.Errorf("%w: %s", ErrUnlisted, in.Ticker)
+	}
 	x := r.Results[0]
-	at, _ := time.Parse(time.RFC3339, x.RegularMarketTime)
-	return Quote{Ticker: x.Symbol, Name: x.ShortName, Last: x.Price.String(), Change: x.ChangePercent.String(), At: at}, nil
+	q := Quote{Ticker: in.Ticker, Name: x.LongName, Last: decimal(x.Price, 2, 4), Change: decimal(x.ChangePercent, 2, 2)}
+	if x.ShortName != "" && x.ShortName != x.Symbol {
+		q.Name = x.ShortName
+	}
+	if q.At, err = time.Parse(time.RFC3339, x.RegularMarketTime); err != nil || q.Last == "" || x.Currency != "" && x.Currency != "BRL" {
+		return Quote{}, fmt.Errorf("brapi: no price in reais for %s: %q %s at %q", in.Ticker, x.Price, x.Currency, x.RegularMarketTime)
+	}
+	return q, nil
+}
+
+// decimal is a JSON number (40.8, 1e-7) as the platform writes prices, with at least so many
+// places and at most so many ("40.80"); empty when there is none.
+func decimal(n json.Number, least, most int) string {
+	v, ok := new(big.Rat).SetString(n.String())
+	if !ok {
+		return ""
+	}
+	s := v.FloatString(most)
+	for i := most; i > least && strings.HasSuffix(s, "0"); i-- {
+		s = s[:len(s)-1]
+	}
+	if strings.Trim(s, "-0.") == "" {
+		s = strings.TrimPrefix(s, "-")
+	}
+	return s
+}
+
+// unlisted tells a price source's "there is no such instrument" from its other errors.
+func unlisted(err error, ticker string) error {
+	var se *statusError
+	if errors.As(err, &se) && se.Status == http.StatusNotFound {
+		return fmt.Errorf("%w: %s", ErrUnlisted, ticker)
+	}
+	return err
 }
 
 // Client speaks the broker contract an adapter to a CVM-authorized broker implements:
 //
-//	GET  {base}/quotes/{ticker}     → Quote
+//	GET  {base}/quotes/{ticker}     → Quote (404: B3 does not list it)
 //	POST {base}/orders              ← Order, → Execution (the same client_id trades once)
 //	GET  {base}/orders/{client_id}  → Execution
 //
@@ -87,8 +125,10 @@ func (c *Client) Quote(ctx context.Context, ticker string) (Quote, error) {
 		return Quote{}, err
 	}
 	var q Quote
-	err = getJSON(ctx, c.HTTP, strings.TrimRight(c.BaseURL, "/")+"/quotes/"+url.PathEscape(in.Ticker), c.auth(), &q)
-	return q, err
+	if err := getJSON(ctx, c.HTTP, strings.TrimRight(c.BaseURL, "/")+"/quotes/"+url.PathEscape(in.Ticker), c.auth(), &q); err != nil {
+		return Quote{}, unlisted(err, in.Ticker)
+	}
+	return q, nil
 }
 
 // Place implements Broker.

@@ -423,12 +423,62 @@ data class InvestmentOrder(
     val side: String,
     val quantity: Long,
     val total: Long,
+    /** processing while the broker has not said what became of it, executed, settled or failed (docs/09 §5). */
     val status: String,
+    @SerialName("settles_on") val settlesOn: String = "",
+    /** Only this part was traded; the rest is back with the merchant. */
+    val partial: Boolean = false,
+    @SerialName("failure_reason") val failureReason: String? = null,
+)
+
+@Serializable
+data class Portfolio(
+    val positions: List<Position> = emptyList(),
+    val orders: List<InvestmentOrder> = emptyList(),
+    /** Whether orders can be placed: the platform has a broker. */
+    val available: Boolean = true,
+)
+
+/** The last price of a share, unit or BDR, and what an order for so many would come to. */
+@Serializable
+data class InstrumentQuote(
+    val ticker: String,
+    val name: String = "",
+    val last: String,
+    val at: String = "",
+    @SerialName("market_open") val marketOpen: Boolean = true,
+    @SerialName("opens_at") val opensAt: String? = null,
+    val estimate: OrderEstimate? = null,
+)
+
+/** An order's amounts at the last price. It trades at the market, so they can differ. */
+@Serializable
+data class OrderEstimate(
+    val side: String,
+    val quantity: Long,
+    val gross: Long,
+    val fees: Long,
+    val total: Long,
+    /** What a purchase takes from the wallet until the broker answers. */
+    @SerialName("set_aside") val setAside: Long = 0,
     @SerialName("settles_on") val settlesOn: String = "",
 )
 
 @Serializable
-data class Portfolio(val positions: List<Position> = emptyList(), val orders: List<InvestmentOrder> = emptyList())
+data class InvestmentRequest(val ticker: String, val side: String, val quantity: Long)
+
+/** The answers to the suitability questions, each 0 to 2, as Wording.suitability lists them. */
+@Serializable
+data class SuitabilityAnswers(val horizon: Int, val tolerance: Int, val experience: Int)
+
+@Serializable
+data class ProfileUpdate(val answers: SuitabilityAnswers)
+
+@Serializable
+data class InvestorProfile(val profile: String, val answers: SuitabilityAnswers) {
+    /** All that trades at B3 here is variable income, which does not fit a conservative profile. */
+    val buys: Boolean get() = profile != "conservador"
+}
 
 @Serializable
 data class ConversionRequest(

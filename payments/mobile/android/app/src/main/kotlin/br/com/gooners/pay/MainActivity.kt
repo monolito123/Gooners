@@ -77,8 +77,8 @@ class MainActivity : FragmentActivity() {
         }
         prompting = answer
         val info = BiometricPrompt.PromptInfo.Builder()
-            .setTitle(if (reason == UnlockReason.PAYOUT) "Confirmar saque" else "Desbloquear goonersPAY")
-            .setSubtitle(if (reason == UnlockReason.PAYOUT) "Confirme que é você para enviar o dinheiro" else "Confirme que é você para continuar vendendo")
+            .setTitle(reason.title)
+            .setSubtitle(reason.why)
             .setAllowedAuthenticators(allowed)
             .build()
         BiometricPrompt(this, ContextCompat.getMainExecutor(this), object : BiometricPrompt.AuthenticationCallback() {

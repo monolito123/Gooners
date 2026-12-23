@@ -134,6 +134,7 @@ final class UnitTests: XCTestCase {
         XCTAssertEqual(Wording.order(o, today: today), "Venda de 130 PETR4: em processamento")
         o.status = "failed"
         XCTAssertEqual(Wording.order(o, today: today), "Venda de 130 PETR4: não executada")
+        orders(o, today)
         // Without the platform.
         func plain(_ s: String) -> String { s.replacingOccurrences(of: "\u{a0}", with: " ") }
         XCTAssertEqual(Wording.offline(pix: true), "Sem resposta da goonersPAY. O cartão precisa da internet; Pix e dinheiro continuam.")
@@ -162,6 +163,76 @@ final class UnitTests: XCTestCase {
                        "Os saques voltam em 23/12 às 09:15. A chave da loja foi trocada, e o dinheiro espera um dia por segurança. As vendas continuam.")
         XCTAssertTrue(Wording.calm(status: 409, detail: "payouts are frozen while the merchant's root key is replaced").hasPrefix("Os saques estão parados"))
         XCTAssertTrue(Wording.calm(status: 409, detail: "conflict: the merchant's root key is being replaced; phones enroll with the code operations give out").contains("o suporte entrega ao dono"))
+    }
+
+    /// The console's cases (tools/check.mjs).
+    func testUnitsAreNeverGuessed() {
+        for (typed, units) in ["0,5": "0.5", "1.234,56": "1234.56", "0.001": "0.001", "1.5": "1.5", "100.00": "100.00", "1.000.000": "1000000", " 7 ": "7"] {
+            XCTAssertEqual(Money.parseUnits(typed), units, typed)
+        }
+        for typed in ["1.000", "12.345", "", "-1", "1,2,3", "abc"] { XCTAssertNil(Money.parseUnits(typed), typed) }
+    }
+
+    /// An order at B3: what it costs before, and what became of it after.
+    private func orders(_ failed: InvestmentOrder, _ today: DateComponents) {
+        func plain(_ s: String) -> String { s.replacingOccurrences(of: "\u{a0}", with: " ") }
+        func o(_ side: String = "buy", _ status: String = "executed", _ change: (inout InvestmentOrder) -> Void = { _ in }) -> String {
+            var x = failed
+            (x.side, x.status) = (side, status)
+            change(&x)
+            return plain(Wording.orderDone(x, today: today))
+        }
+        let now = ISO8601DateFormatter().date(from: "2026-10-31T18:00:00Z")!
+        let brt = TimeZone(identifier: "America/Sao_Paulo")!
+        var part = failed
+        (part.side, part.status, part.quantity, part.partial) = ("buy", "executed", 30, true)
+        XCTAssertEqual(Wording.order(part, today: today), "Compra de 30 PETR4: liquida amanhã (só uma parte)")
+        XCTAssertEqual(o(), "Comprado: 130 PETR4 por R$ 50,00.")
+        XCTAssertEqual(o("sell"), "Vendido: 130 PETR4. O dinheiro, R$ 50,00, entra na conta amanhã.")
+        XCTAssertEqual(o("sell", "settled"), "Vendido: 130 PETR4. O dinheiro, R$ 50,00, já está na conta.")
+        XCTAssertEqual(o("sell") { ($0.quantity, $0.partial, $0.settlesOn) = (100, true, "2026-11-04") },
+                       "Vendido: 100 PETR4. O dinheiro, R$ 50,00, entra na conta em 04/11. Só esta parte foi negociada; o resto continua na carteira.")
+        XCTAssertTrue(o("buy", "processing").contains("O valor fica reservado") && o("buy", "processing").hasSuffix("Não peça de novo."))
+        XCTAssertTrue(o("sell", "processing").contains("As ações ficam reservadas"))
+        XCTAssertEqual(o("buy", "failed") { $0.failureReason = "refused" }, "A compra não foi feita. A corretora não aceitou o pedido. O valor voltou para o saldo.")
+        XCTAssertEqual(o("sell", "failed"), "A venda não foi feita. As ações continuam na carteira.")
+
+        let e = OrderEstimate(side: "buy", quantity: 150, gross: 577_500, fees: 174, total: 577_674, setAside: 589_224, settlesOn: "2026-11-04")
+        var q = InstrumentQuote(ticker: "PETR4", name: "PETROBRAS PN", last: "38.50", at: "2026-10-31T17:32:00Z", marketOpen: true, estimate: e)
+        func price() -> String { plain(Wording.lastPrice(q, now: now, zone: brt)) }
+        XCTAssertEqual(price(), "R$ 38,50 (hoje às 14:32)")
+        (q.last, q.at) = ("1234", "2026-10-30T20:00:00Z")
+        XCTAssertEqual(price(), "R$ 1.234,00 (ontem às 17:00)")
+        (q.last, q.at) = ("0.1235", "")
+        XCTAssertEqual(price(), "R$ 0,1235")
+        XCTAssertEqual(plain(Wording.sharePrice("38.5050")), "R$ 38,505")
+        XCTAssertEqual(Wording.sharePrice("?"), "?")
+        var sale = e
+        (sale.side, sale.total, sale.setAside) = ("sell", 577_326, nil)
+        XCTAssertEqual(plain(Wording.orderCost(e, today: today)), "Sai da conta: cerca de R$ 5.776,74")
+        XCTAssertEqual(plain(Wording.orderCost(sale, today: today)), "Entra na conta: cerca de R$ 5.773,26, em 04/11")
+        XCTAssertTrue(plain(Wording.orderTerms(q, e, now: now, zone: brt)).contains("R$ 5.892,24 ficam reservados"))
+        XCTAssertEqual(Wording.orderTerms(q, sale, now: now, zone: brt), "A ordem é feita pelo preço do momento.")
+        (q.marketOpen, q.opensAt) = (false, "2026-11-03T13:00:00Z")
+        XCTAssertEqual(Wording.orderTerms(q, e, now: now, zone: brt), "A B3 está fechada. Ela abre em 03/11 às 10:00.")
+
+        func calm(_ status: Int, _ detail: String, _ code: String) -> String { Wording.calm(status: status, detail: detail, zone: brt, code: code, now: now) }
+        XCTAssertEqual(calm(409, "B3 is closed: it opens at 2026-11-01T13:00:00Z", "market_closed"), "A B3 está fechada. Nada foi pedido. Ela abre amanhã às 10:00.")
+        XCTAssertEqual(calm(409, "B3 is closed", "market_closed"), "A B3 está fechada. Nada foi pedido. Tente no próximo pregão.")
+        XCTAssertEqual(calm(422, "not listed at B3: XXXX3", "unlisted_instrument"), Wording.notATicker)
+        XCTAssertTrue(calm(404, "no investor profile", "investor_profile_missing").hasPrefix("Falta o perfil de investidor."))
+        XCTAssertTrue(calm(409, "the investor profile does not fit", "investor_profile_unsuitable").hasPrefix("Seu perfil é conservador"))
+        XCTAssertTrue(calm(503, "no broker is configured", "not_configured").hasSuffix("Nada foi feito."))
+        XCTAssertEqual(calm(422, "insufficient funds: 100 PETR4 held, 151 to sell", "insufficient_funds"), "Você não tem tantas na carteira. Nada foi vendido.")
+        var held = Portfolio(positions: [], orders: [])
+        XCTAssertEqual(Wording.shares(held, owner: true)?.hasPrefix("Sem ações"), true)
+        held.positions = [Position(ticker: "PETR4", quantity: 1, cost: 1)]
+        XCTAssertNil(Wording.shares(held, owner: true))
+        XCTAssertEqual(Wording.shares(held, owner: false)?.hasSuffix("é no celular do dono."), true)
+        held.available = false
+        XCTAssertEqual(Wording.shares(held, owner: true), "A goonersPAY ainda não oferece a B3 na sua loja.")
+        XCTAssertEqual(Wording.suitability.map(\.name), ["horizon", "tolerance", "experience"])
+        XCTAssertTrue(Wording.suitability.allSatisfy { $0.words.count == 4 })
     }
 
     /// The tones of docs/06 §7: two rising notes, one low note, a click; soft edges, no clipping.

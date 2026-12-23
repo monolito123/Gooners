@@ -866,6 +866,14 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		problem(w, r, http.StatusConflict, "cancel-window-closed", "The sale can no longer be canceled", err.Error())
 	case errors.Is(err, payments.ErrAlreadyPaid):
 		problem(w, r, http.StatusConflict, "already-paid", "The customer had already paid", err.Error())
+	case errors.Is(err, payments.ErrUnlisted):
+		problem(w, r, http.StatusUnprocessableEntity, "unlisted-instrument", "B3 does not list this ticker", err.Error())
+	case errors.Is(err, payments.ErrMarketClosed):
+		problem(w, r, http.StatusConflict, "market-closed", "B3 is closed", err.Error())
+	case errors.Is(err, payments.ErrNoProfile):
+		problem(w, r, http.StatusNotFound, "investor-profile-missing", "The merchant has no investor profile", err.Error())
+	case errors.Is(err, payments.ErrProfile):
+		problem(w, r, http.StatusConflict, "investor-profile-unsuitable", "The purchase does not fit the investor profile", err.Error())
 	case errors.Is(err, payments.ErrConflict):
 		problem(w, r, http.StatusConflict, "conflict", "Conflict", err.Error())
 	case errors.Is(err, payments.ErrRefundFailed):

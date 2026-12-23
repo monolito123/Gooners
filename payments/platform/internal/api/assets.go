@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/monolito123/Gooners/payments/platform/internal/fx"
@@ -206,7 +207,18 @@ func (s *Server) getInternationalPayout(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) investmentQuote(w http.ResponseWriter, r *http.Request) {
-	q, err := s.svc.QuoteInstrument(r.Context(), r.PathValue("ticker"))
+	side, quantity := r.URL.Query().Get("side"), int64(0)
+	if v := r.URL.Query().Get("quantity"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n == 0 {
+			n = -1 // refused as any quantity out of bounds
+		}
+		quantity = n
+	}
+	if side == "" {
+		side = "buy"
+	}
+	q, err := s.svc.QuoteInstrument(r.Context(), r.PathValue("ticker"), side, quantity)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -281,7 +293,7 @@ func (s *Server) investmentPositions(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"object": "portfolio", "merchant_id": m, "positions": ps, "orders": os})
+	writeJSON(w, http.StatusOK, map[string]any{"object": "portfolio", "merchant_id": m, "available": s.svc.Invests(), "positions": ps, "orders": os})
 }
 
 // ---------------------------------------------------------------- sandbox controls

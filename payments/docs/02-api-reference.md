@@ -1662,7 +1662,7 @@ It is `processing` until the provider says that the money left, then `sent`. A p
 
 ### 11.5 B3
 
-`PUT /v1/investments/profile` records the answers to the suitability questions (CVM Resolution 30); the profile follows from them. Without a profile an order is `404`; a conservative profile cannot buy variable income (`409`).
+`PUT /v1/investments/profile` records the answers to the suitability questions (CVM Resolution 30); the profile follows from them. Without a profile an order is `404 investor_profile_missing`; a conservative profile cannot buy variable income (`409 investor_profile_unsuitable`).
 
 ```json
 {
@@ -1675,7 +1675,7 @@ It is `processing` until the provider says that the money left, then `sent`. A p
 }
 ```
 
-`GET /v1/investments/quotes/{ticker}`:
+`GET /v1/investments/quotes/{ticker}?side=buy&quantity=150` returns the last price and, when asked with a quantity, what the order would come to:
 
 ```json
 {
@@ -1686,11 +1686,22 @@ It is `processing` until the provider says that the money left, then `sent`. A p
   "last": "38.50",
   "change": "0.00",
   "at": "2026-10-31T04:51:31.835828424Z",
-  "market_open": true
+  "market_open": true,
+  "estimate": {
+    "side": "buy",
+    "quantity": 150,
+    "gross": 577500,
+    "fees": 174,
+    "total": 577674,
+    "set_aside": 589224,
+    "settles_on": "2026-11-04"
+  }
 }
 ```
 
-`POST /v1/investments/orders` sends the order through the broker, in standard lots of 100 and the fractional market for the rest (two legs for 150 shares). A buy is paid from the wallet now; a sale's proceeds arrive at settlement, two trading days later. Until the broker answers, a buy has the last price and 2% more set aside in the wallet (that is its `total` while `processing`), and a sale has its shares set aside.
+The order itself trades at the market, so it can come to a little more or less. `set_aside` is what leaves the wallet until the broker answers. While B3 is closed, `market_open` is false and `opens_at` says when it opens next; an order is then `409 market_closed`, except in the sandbox, which trades at any hour. A ticker that B3 does not list is `422 unlisted_instrument`.
+
+`POST /v1/investments/orders` sends the order through the broker, in standard lots of 100 and the fractional market for the rest (two legs for 150 shares; ETFs, FIIs and BDRs trade from 1). A buy is paid from the wallet now; a sale's proceeds arrive at settlement, two trading days later. Until the broker answers, a buy has the last price and 2% more set aside in the wallet (that is its `total` while `processing`), and a sale has its shares set aside.
 
 ```json
 {
@@ -1726,7 +1737,7 @@ It is `processing` until the provider says that the money left, then `sent`. A p
 
 An order is `processing`, `executed`, `settled` after two trading days, or `failed`. When only part of it was traded, for example one of its two legs, `partial` is true, `quantity` and the amounts are of that part, and the merchant has the rest back.
 
-`GET /v1/investments/positions` returns the positions, each valued at the last price (`result` = `value` − `cost`, in centavos), and the recent orders with how each one ended.
+`GET /v1/investments/positions` returns the positions, each valued at the last price (`result` = `value` − `cost`, in centavos), and the recent orders with how each one ended. `available` is false on a platform without a broker, which has no prices and takes no orders.
 
 ### 11.6 Compliance and the travel rule
 

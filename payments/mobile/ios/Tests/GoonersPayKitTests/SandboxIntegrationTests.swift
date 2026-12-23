@@ -433,6 +433,36 @@ final class SandboxIntegrationTests: XCTestCase {
         let settlements = try await authed.settlements()
         XCTAssertTrue(settlements.data.allSatisfy { $0.merchantId == merchantID })
 
+        // B3 from the owner's phone (docs/05 §2.9): the price, the questions, the order, and a sale of what it brought.
+        let b3 = Investments()
+        func refusal(_ call: () async throws -> Void) async -> String? {
+            do { try await call() } catch { return (error as? APIError)?.problem?.code ?? "\(error)" }
+            return nil
+        }
+        await b3.refresh(authed)
+        XCTAssertTrue(b3.questions && b3.portfolio?.available == true)
+        let unlisted = await refusal { try await b3.quote(authed, side: "buy", ticker: "XXXX3", quantity: "2") }
+        XCTAssertEqual(unlisted, "unlisted_instrument")
+        try await b3.quote(authed, side: "buy", ticker: " b3sa3", quantity: "2")
+        let priced = try XCTUnwrap(b3.draft)
+        XCTAssertTrue(!priced.quote.name.isEmpty && priced.estimate.total > priced.estimate.gross && priced.estimate.setAside ?? 0 > priced.estimate.total, "\(priced)")
+        XCTAssertTrue(Wording.lastPrice(priced.quote).contains(" às "), priced.quote.at)
+        let unasked = await refusal { try await b3.confirm(authed) {} }
+        XCTAssertEqual(unasked, "investor_profile_missing")
+        try await b3.answer(authed, SuitabilityAnswers(horizon: 2, tolerance: 1, experience: 1))
+        XCTAssertEqual(b3.profile?.buys, true)
+        try await b3.confirm(authed) {}
+        let bought = try XCTUnwrap(b3.result)
+        XCTAssertTrue(bought.status == "executed" && bought.total == priced.estimate.total && bought.side == "buy", "\(bought)")
+        XCTAssertEqual(b3.portfolio?.positions.map { "\($0.quantity) \($0.ticker)" }, ["2 B3SA3"])
+        try await b3.quote(authed, side: "sell", ticker: "B3SA3", quantity: "3")
+        let tooMany = await refusal { try await b3.confirm(authed) {} }
+        XCTAssertEqual(tooMany, "insufficient_funds")
+        try await b3.quote(authed, side: "sell", ticker: "B3SA3F", quantity: "2")
+        try await b3.confirm(authed) {}
+        XCTAssertEqual(b3.result?.status, "executed")
+        XCTAssertTrue(b3.portfolio?.positions.isEmpty == true && b3.portfolio?.orders.count == 2)
+
         // The owner's phone adds a cashier phone, then removes it: its session ends at once.
         let cashier = NostrKeys.generate()
         let cashierDpop = SoftwareP256Signer()

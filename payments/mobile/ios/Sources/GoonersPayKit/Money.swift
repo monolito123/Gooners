@@ -86,6 +86,20 @@ public struct Money: Hashable, Sendable, Comparable, CustomStringConvertible {
         return Money(reais * 100 + cents)
     }
 
+    /// An amount of an asset or a foreign currency, as the API takes it: "0,5" is "0.5", "1.234,56" is
+    /// "1234.56" and "0.001" stays. Nil when it is none, or could be two: "1.000" is a thousand to
+    /// some people and one to others.
+    public static func parseUnits(_ s: String) -> String? {
+        let t = s.trimmingCharacters(in: .whitespaces)
+        func fits(_ pattern: String) -> Bool { t.range(of: "^(?:\(pattern))$", options: .regularExpression) != nil }
+        if fits(#"([0-9]{1,3}(\.[0-9]{3})*|[0-9]+),[0-9]+"#) {
+            return t.replacingOccurrences(of: ".", with: "").replacingOccurrences(of: ",", with: ".")
+        }
+        if fits("[0-9]+") { return t }
+        if fits(#"[0-9]{1,3}(\.[0-9]{3}){2,}"#) { return t.replacingOccurrences(of: ".", with: "") }
+        return fits(#"[0-9]+\.[0-9]+"#) && (!fits(#"[0-9]+\.[0-9]{3}"#) || t.hasPrefix("0.")) ? t : nil
+    }
+
     public static func < (a: Money, b: Money) -> Bool { a.centavos < b.centavos }
 }
 

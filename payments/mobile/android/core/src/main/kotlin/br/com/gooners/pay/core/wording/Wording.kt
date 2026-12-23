@@ -3,8 +3,12 @@ package br.com.gooners.pay.core.wording
 import br.com.gooners.pay.core.Money
 import br.com.gooners.pay.core.api.CashTotal
 import br.com.gooners.pay.core.api.Conversion
+import br.com.gooners.pay.core.api.InstrumentQuote
 import br.com.gooners.pay.core.api.InvestmentOrder
+import br.com.gooners.pay.core.api.OrderEstimate
 import br.com.gooners.pay.core.api.Payout
+import br.com.gooners.pay.core.api.Portfolio
+import br.com.gooners.pay.core.invest.Investments
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -18,6 +22,7 @@ import java.time.format.DateTimeFormatter
 object Wording {
     private val dayMonth = DateTimeFormatter.ofPattern("dd/MM")
     private val full = DateTimeFormatter.ofPattern("dd/MM/yyyy")
+    private val hour = DateTimeFormatter.ofPattern("HH:mm")
 
     /** "hoje", "amanhã", "ontem", "28/11", or "28/11/2027" outside this year. */
     fun day(date: LocalDate, today: LocalDate): String = when (date) {
@@ -168,12 +173,94 @@ object Wording {
         else -> "A conversão não foi feita. A quantia voltou para o saldo."
     }
 
+    /** What stands above the shares, when that takes words: there are none, or this phone orders none. */
+    fun shares(held: Portfolio, owner: Boolean): String? = when {
+        !held.available -> "A goonersPAY ainda não oferece a B3 na sua loja."
+        !owner -> "Comprar e vender ações, FIIs, ETFs e BDRs é no celular do dono."
+        else -> "Sem ações, FIIs, ETFs ou BDRs por enquanto.".takeIf { held.positions.isEmpty() }
+    }
+
+    /** The suitability questions (Resolução CVM 30) and their answers, 0 to 2. The console asks the same. */
+    val suitability = listOf(
+        "horizon" to listOf("Por quanto tempo o dinheiro pode ficar investido?", "Menos de 1 ano", "1 a 3 anos", "Mais de 3 anos"),
+        "tolerance" to listOf("Quanto de perda você aceita?", "Não aceito perder", "Aceito alguma perda", "Aceito grandes oscilações"),
+        "experience" to listOf("Experiência com renda variável", "Nenhuma", "Alguma", "Ampla"),
+    )
+
+    const val NOT_A_TICKER = "Não encontramos este código. Os da B3 têm quatro letras ou números e a classe, como PETR4, B3SA3 ou BOVA11."
+    const val NOT_A_QUANTITY = "Digite quantas, em número inteiro: de 1 a 1.000.000."
+    const val NOT_UNITS = "Digite a quantia com vírgula nos decimais, por exemplo 0,5 ou 1.234,56."
+    const val CONSERVATIVE = "Seu perfil é conservador: ações, FIIs, ETFs e BDRs podem perder valor. Você pode vender o que tem."
+
+    /** What to know about an order before confirming it, or confirming it again. */
+    fun standing(s: Investments.Standing): String? = when (s) {
+        Investments.Standing.PRICED -> null
+        Investments.Standing.RENEWED -> "O preço da tela tinha mais de dois minutos. Este é o novo: confira e confirme."
+        Investments.Standing.UNANSWERED -> "Ainda não se sabe se a ordem foi feita: a resposta não chegou. O app procura por ela. " +
+            "Se confirmar de novo, é a mesma ordem, e ela não é feita duas vezes."
+        Investments.Standing.NOT_RECEIVED -> "A ordem não chegou à goonersPAY: nada foi comprado nem vendido. Confirme de novo se ainda quiser."
+    }
+
+    /** The owner gave up on an order whose answer was lost. */
+    const val ORDER_LEFT = "A ordem pode ter sido feita. Antes de pedir outra, confira em Ordens."
+
+    /** "hoje às 14:32", "28/12 às 10:00": a moment as the API sends it, by the phone's clock. */
+    fun moment(iso: String, now: Instant, zone: ZoneId): String? = runCatching { Instant.parse(iso) }.getOrNull()?.atZone(zone)?.let {
+        "${day(it.toLocalDate(), now.atZone(zone).toLocalDate())} às ${it.format(hour)}"
+    }
+
+    /** The price an estimate was made at, and when it was the last one. */
+    fun lastPrice(q: InstrumentQuote, now: Instant, zone: ZoneId = ZoneId.systemDefault()): String =
+        sharePrice(q.last) + moment(q.at, now, zone)?.let { " ($it)" }.orEmpty()
+
+    /** "38.5" as "R$ 38,50", and a price with more decimals with up to four of them. */
+    fun sharePrice(last: String): String {
+        val places = last.substringAfter('.', "").take(4).trimEnd('0').padEnd(2, '0')
+        return (last.substringBefore('.') + places.take(2)).toLongOrNull()?.let { Money(it).format() + places.drop(2) } ?: last
+    }
+
+    /** What an order moves, before anybody commits to it. */
+    fun orderCost(e: OrderEstimate, today: LocalDate): String = if (e.side == "buy") "Sai da conta: cerca de ${Money(e.total).format()}"
+        else "Entra na conta: cerca de ${Money(e.total).format()}, ${on(e.settlesOn, today)}"
+
+    /** What to know before ordering: when B3 opens, or that the price is not a promise. */
+    fun orderTerms(q: InstrumentQuote, e: OrderEstimate, now: Instant, zone: ZoneId = ZoneId.systemDefault()): String = when {
+        !q.marketOpen -> "A B3 está fechada. " + opens(q.opensAt, now, zone)
+        e.side == "buy" -> "A ordem é feita pelo preço do momento. Até a corretora responder, ${Money(e.setAside).format()} ficam reservados, e a diferença volta."
+        else -> "A ordem é feita pelo preço do momento."
+    }
+
+    private fun opens(at: String?, now: Instant, zone: ZoneId) =
+        at?.let { moment(it, now, zone) }?.let { "Ela abre ${if (it[0].isDigit()) "em $it" else it}." } ?: "Tente no próximo pregão."
+
+    /** "amanhã", or "em 28/12". */
+    private fun on(iso: String, today: LocalDate): String = day(iso, today).let { if (it.firstOrNull()?.isDigit() == true) "em $it" else it }
+
     /** An order at B3, in a line (docs/09 §5). */
     fun order(o: InvestmentOrder, today: LocalDate): String = (if (o.side == "buy") "Compra" else "Venda") + " de ${o.quantity} ${o.ticker}: " + when (o.status) {
         "processing" -> "em processamento"
         "failed" -> "não executada"
         "settled" -> "liquidada"
         else -> "liquida ${day(o.settlesOn, today)}"
+    } + if (o.partial) " (só uma parte)" else ""
+
+    /** What became of an order at B3, to the person who placed it. */
+    fun orderDone(o: InvestmentOrder, today: LocalDate): String {
+        val buy = o.side == "buy"
+        val back = if (buy) "o resto voltou para o saldo" else "o resto continua na carteira"
+        return when (o.status) {
+            "processing" -> "Em processamento: a resposta da corretora ainda não chegou. " + (if (buy) "O valor fica reservado" else "As ações ficam reservadas") +
+                ", e o app avisa aqui. Não peça de novo."
+            "failed" -> (if (buy) "A compra não foi feita. " else "A venda não foi feita. ") + when (o.failureReason) {
+                "refused" -> "A corretora não aceitou o pedido. "
+                "not_received" -> "O pedido não chegou à corretora. "
+                "canceled" -> "A operação da goonersPAY encerrou o pedido. "
+                else -> ""
+            } + if (buy) "O valor voltou para o saldo." else "As ações continuam na carteira."
+            else -> (if (buy) "Comprado: ${o.quantity} ${o.ticker} por ${Money(o.total).format()}."
+                else "Vendido: ${o.quantity} ${o.ticker}. O dinheiro, ${Money(o.total).format()}, ${if (o.status == "settled") "já está na conta" else "entra na conta ${on(o.settlesOn, today)}"}.") +
+                if (o.partial) " Só esta parte foi negociada; $back." else ""
+        }
     }
 
     /** What became of a payout (docs/02 §7.2). */
@@ -195,9 +282,14 @@ object Wording {
     }
 
     /** An API failure as a calm sentence. */
-    fun calm(status: Int, detail: String?, zone: ZoneId = ZoneId.systemDefault()): String {
+    fun calm(status: Int, detail: String?, zone: ZoneId = ZoneId.systemDefault(), code: String? = null, now: Instant = Instant.now()): String {
         val d = detail.orEmpty()
         return when {
+            code == "market_closed" -> "A B3 está fechada. Nada foi pedido. " + opens(d.substringAfterLast(" at ", "").ifEmpty { null }, now, zone)
+            code == "unlisted_instrument" -> NOT_A_TICKER
+            code == "investor_profile_missing" -> "Falta o perfil de investidor. Nada foi pedido. O dono responde três perguntas em Ativos."
+            code == "investor_profile_unsuitable" -> "$CONSERVATIVE Se isso mudou, responda as perguntas de novo."
+            code == "not_configured" -> "A goonersPAY ainda não oferece isto na sua loja. Nada foi feito."
             "payouts are frozen" in d -> frozen(d, zone)
             status == 409 && "root key" in d -> "A chave da loja está sendo trocada. Até lá, só entram aparelhos com o código que o suporte entrega ao dono."
             status == 0 -> "Sem resposta da goonersPAY. Confira a internet e tente de novo: o mesmo pedido não é feito duas vezes."
@@ -205,6 +297,7 @@ object Wording {
             status == 403 -> "Este aparelho não pode fazer isso. Peça ao dono da loja."
             status == 410 -> "A cotação expirou. O preço anterior não vale mais: peça outra."
             "within the merchant's limit" in d -> "O valor passa do que pode ser antecipado agora. Nada foi cobrado. Use um valor menor ou espere a data das vendas."
+            " held, " in d -> "Você não tem tantas na carteira. Nada foi vendido."
             "insufficient funds" in d || "holds less than" in d -> "Saldo insuficiente. Nada foi cobrado. Use um valor menor."
             " trades at least " in d -> "Quantia pequena demais. Nada foi cobrado. O mínimo na corretora é " +
                 d.substringAfter(" trades at least ").replace(" and ", " e ").replace(Regex("(\\d)\\.(\\d)"), "$1,$2") + "."

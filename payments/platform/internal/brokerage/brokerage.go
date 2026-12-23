@@ -66,6 +66,8 @@ var (
 	ErrRefused = errors.New("brokerage: refused")
 	// ErrNotFound is an order the broker has no record of.
 	ErrNotFound = errors.New("brokerage: the broker has no record of the order")
+	// ErrUnlisted is a ticker B3 does not trade: mistyped, or a company that has left.
+	ErrUnlisted = errors.New("brokerage: B3 does not list it")
 )
 
 // LostAfter is how long after an order without an answer a missing record means that the broker
@@ -78,25 +80,34 @@ func refused(format string, args ...any) error {
 
 // ---------------------------------------------------------------- B3 rules
 
-var tickerRE = regexp.MustCompile(`^([A-Z]{4})(3|4|5|6|7|8|11|31|32|33|34|35|39)$`)
+var tickerRE = regexp.MustCompile(`^([A-Z0-9]{4})(3|4|5|6|7|8|11|31|32|33|34|35|39)$`)
+
+// units bundle a company's shares and trade as those do, in lots of 100 with a fractional market.
+// The funds with the same class code (ETFs, FIIs) trade one by one, and nothing in the ticker tells
+// the two apart: these are the units in B3's trades of 22 December 2026 (COTAHIST, "UNT"). A unit
+// that is missing here goes out in one piece, which B3 refuses unless it is a multiple of 100.
+var units = map[string]bool{"ALUP11": true, "BPAC11": true, "BRBI11": true, "ENGI11": true, "IGTI11": true, "KLBN11": true, "SANB11": true, "SAPR11": true, "TAEE11": true}
 
 // Instrument is what a ticker is.
 type Instrument struct {
 	Ticker string `json:"ticker"`
 	Kind   string `json:"kind"` // share, unit (ETFs, FIIs, units) or bdr
-	Lot    int64  `json:"lot"`  // the standard lot; a share's smaller quantities trade as TICKERF
+	Lot    int64  `json:"lot"`  // the standard lot; what is left of 100 trades as TICKERF
 }
 
-// Parse validates a B3 ticker: four letters and the class code (3 ordinary, 4–8 preferred,
-// 11 units, ETFs and FIIs, 31–35 and 39 BDRs).
+// Parse validates a B3 ticker: four letters or digits (PETR, B3SA, M1TA) and the class code
+// (3 ordinary, 4–8 preferred, 11 units, ETFs and FIIs, 31–35 and 39 BDRs).
 func Parse(ticker string) (Instrument, error) {
-	t := strings.ToUpper(strings.TrimSuffix(strings.TrimSpace(ticker), "F"))
+	t := strings.TrimSuffix(strings.ToUpper(strings.TrimSpace(ticker)), "F")
 	m := tickerRE.FindStringSubmatch(t)
 	if m == nil {
-		return Instrument{}, fmt.Errorf("brokerage: %q is not a B3 ticker", ticker)
+		return Instrument{}, fmt.Errorf("%w: %q is not a B3 ticker", ErrUnlisted, ticker)
 	}
 	switch m[2] {
 	case "11":
+		if units[t] {
+			return Instrument{Ticker: t, Kind: "unit", Lot: 100}, nil
+		}
 		return Instrument{Ticker: t, Kind: "unit", Lot: 1}, nil
 	case "31", "32", "33", "34", "35", "39":
 		return Instrument{Ticker: t, Kind: "bdr", Lot: 1}, nil
@@ -105,7 +116,7 @@ func Parse(ticker string) (Instrument, error) {
 }
 
 // Legs splits an order for quantity into what B3 trades: whole lots on the standard market
-// and the rest (1 to 99 shares) on the fractional market, as TICKERF.
+// and the rest (1 to 99) on the fractional market, as TICKERF.
 func (in Instrument) Legs(quantity int64) []Order {
 	if quantity <= 0 {
 		return nil
@@ -166,6 +177,16 @@ func (s Session) IsOpen(t time.Time) bool {
 		end = s.CloseUSDaylight
 	}
 	return TradingDay(t) && since >= s.Open && since < end
+}
+
+// Opens is when the session opens next after t. Within a session, that is the next day's.
+func (s Session) Opens(t time.Time) time.Time {
+	b := t.In(brt)
+	day := time.Date(b.Year(), b.Month(), b.Day(), 0, 0, 0, 0, brt)
+	for !TradingDay(day) || !day.Add(s.Open).After(t) {
+		day = day.AddDate(0, 0, 1)
+	}
+	return day.Add(s.Open)
 }
 
 // Settlement is when a trade on day settles: two trading days later (D+2), as a date.
@@ -243,6 +264,7 @@ func NewMemory() *Memory {
 	m := &Memory{prices: map[string]Quote{}, fills: map[string]Execution{}, refused: map[string]bool{}}
 	for t, v := range map[string][2]string{
 		"PETR4": {"PETROBRAS PN", "38.50"}, "VALE3": {"VALE ON", "61.20"}, "ITUB4": {"ITAUUNIBANCO PN", "34.10"},
+		"B3SA3": {"B3 ON", "13.40"}, "KLBN11": {"KLABIN S/A UNT", "18.60"},
 		"BBAS3": {"BRASIL ON", "27.80"}, "WEGE3": {"WEG ON", "52.40"}, "BOVA11": {"ISHARES BOVA CI", "127.50"},
 		"IVVB11": {"ISHARES SP500 CI", "340.00"}, "HGLG11": {"CSHG LOGISTICA FII", "160.00"}, "MXRF11": {"MAXI RENDA FII", "9.80"},
 		"AAPL34": {"APPLE DRN", "62.30"},
@@ -274,7 +296,7 @@ func (m *Memory) Quote(_ context.Context, ticker string) (Quote, error) {
 	defer m.mu.Unlock()
 	q, ok := m.prices[in.Ticker]
 	if !ok {
-		return Quote{}, fmt.Errorf("brokerage: no quote for %s", in.Ticker)
+		return Quote{}, fmt.Errorf("%w: %s", ErrUnlisted, in.Ticker)
 	}
 	return q, nil
 }
@@ -296,6 +318,9 @@ func (m *Memory) Place(ctx context.Context, o Order) (Execution, error) {
 	}
 	if m.refused[o.ClientID] {
 		return Execution{}, refused("sandbox: the order was refused")
+	}
+	if in, _ := Parse(o.Ticker); strings.HasSuffix(o.Ticker, "F") != (o.Quantity < in.Lot) || o.Quantity >= in.Lot && o.Quantity%in.Lot != 0 {
+		return Execution{}, refused("%s does not trade in %d", o.Ticker, o.Quantity)
 	}
 	trouble := None
 	if len(m.next) > 0 {

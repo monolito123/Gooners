@@ -44,6 +44,14 @@ class ApiException(val status: Int, val problem: Problem?) :
 
     /** The platform is still working on this same request, sent before. */
     val inProgress: Boolean get() = status == 409 && problem?.code == "idempotency_in_progress"
+
+    /** The platform says no to the request itself: nothing was done, and the next one is another request. */
+    val refusal: Boolean get() = status in 400..499 && status !in NO_ANSWER && !inProgress
+
+    companion object {
+        /** Refusals that say nothing of an earlier attempt: a session to renew, a version stopped, a wait. */
+        internal val NO_ANSWER = setOf(401, 403, 408, 429)
+    }
 }
 
 /** Seconds since the epoch; replaced in tests. */
@@ -116,7 +124,11 @@ class GoonersPayApi(
         val problem = if (status in 200..299) null else runCatching { json.decodeFromString(Problem.serializer(), text) }.getOrNull()
         reached.value = status < 500 || problem != null // an error of the platform's own says that it is there; a gateway's does not
         if (status !in 200..299) throw ApiException(status, problem).also { version?.refused(it) }
-        json.decodeFromString(out, text)
+        try {
+            json.decodeFromString(out, text)
+        } catch (e: IllegalArgumentException) {
+            throw IOException("an answer this app cannot read", e) // it says as little as none: what was done is to be asked again
+        }
     }
 
     /** Asks whether the platform is there at all: without a session, and so without anybody's finger. */
@@ -222,7 +234,7 @@ class GoonersPayApi(
                 call("POST", path, body, out, mapOf(IDEMPOTENCY_KEY to key), within)
             } catch (e: ApiException) {
                 // A refusal is an answer, unless it is about the phone or the moment and not the request.
-                if (e.status in 400..499 && e.status !in NO_ANSWER && !e.inProgress) unanswered.remove(request, key)
+                if (e.refusal) unanswered.remove(request, key)
                 throw e
             }.also { unanswered.remove(request, key) }
         }
@@ -242,7 +254,7 @@ class GoonersPayApi(
         suspend fun pixCode(kept: PixCode?): PixCode? = try {
             call("GET", "/v1/merchants/${session.merchantId}/pix-code", null, PixCode.serializer())
         } catch (e: ApiException) {
-            if (e.status in NO_ANSWER || (e.status >= 500 && e.problem?.code != "not_configured")) kept else null
+            if (e.status in ApiException.NO_ANSWER || (e.status >= 500 && e.problem?.code != "not_configured")) kept else null
         } catch (e: IOException) {
             kept
         }
@@ -270,6 +282,24 @@ class GoonersPayApi(
         suspend fun internationalAccounts(): InternationalAccounts = call("GET", "/v1/international/accounts", null, InternationalAccounts.serializer())
 
         suspend fun portfolio(): Portfolio = call("GET", "/v1/investments/positions", null, Portfolio.serializer())
+
+        /** A ticker's last price, and what buying or selling so many would come to. */
+        suspend fun instrument(ticker: String, side: String, quantity: Long): InstrumentQuote =
+            call("GET", "/v1/investments/quotes/$ticker?side=$side&quantity=$quantity", null, InstrumentQuote.serializer())
+
+        /** The merchant's investor profile; null while nobody has answered the questions. */
+        suspend fun investorProfile(): InvestorProfile? = try {
+            call("GET", "/v1/investments/profile", null, InvestorProfile.serializer())
+        } catch (e: ApiException) {
+            if (e.status == 404) null else throw e
+        }
+
+        suspend fun answerSuitability(answers: SuitabilityAnswers): InvestorProfile =
+            call("PUT", "/v1/investments/profile", json.encodeToString(ProfileUpdate.serializer(), ProfileUpdate(answers)), InvestorProfile.serializer())
+
+        /** An order at B3. Asked for again with the same [key], it is the same order (docs/02 §1.4). */
+        suspend fun invest(order: InvestmentRequest, key: String): InvestmentOrder =
+            call("POST", "/v1/investments/orders", json.encodeToString(InvestmentRequest.serializer(), order), InvestmentOrder.serializer(), mapOf(IDEMPOTENCY_KEY to key))
 
         suspend fun quoteConversion(req: ConversionRequest): Conversion =
             call("POST", "/v1/conversions", json.encodeToString(ConversionRequest.serializer(), req), Conversion.serializer())
@@ -365,9 +395,6 @@ class GoonersPayApi(
 
         /** How long the app waits for its login before it opens without one (docs/05 §2.5). */
         const val LOGIN_MILLIS = 15_000L
-
-        /** Refusals that say nothing of an earlier attempt: a session to renew, a version stopped, a wait. */
-        private val NO_ANSWER = setOf(401, 403, 408, 429)
 
         /**
          * The app's HTTP client. [pins] are "sha256/<base64 SPKI hash>" values for [host]: the

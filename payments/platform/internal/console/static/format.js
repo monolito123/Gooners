@@ -27,6 +27,13 @@ export function parseQuantity(s) {
   return null;
 }
 
+/** How many shares, as people type it ("150", "1.000"), or null: a whole number an order can take. */
+export function parseShares(s) {
+  const t = String(s).trim();
+  const n = /^\d+$|^\d{1,3}(\.\d{3})+$/.test(t) ? Number(t.replaceAll('.', '')) : 0;
+  return n >= 1 && n <= 1_000_000 ? n : null;
+}
+
 // ---------------------------------------------------------------- the sales charts
 // The same functions as Today in the Kotlin and Swift cores, with the same test cases
 // (payments/tools/check.mjs): one chart model for a day by hour and a period by day.

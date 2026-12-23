@@ -21,7 +21,7 @@ enum HomeTab: Hashable {
 }
 
 enum AppError: LocalizedError {
-    case noSession, noScreenLock, notHTTPS, alreadyListed, removeSelf, notAnAmount
+    case noSession, noScreenLock, notHTTPS, alreadyListed, removeSelf, notAnAmount, notUnits
 
     var errorDescription: String? {
         switch self {
@@ -31,6 +31,7 @@ enum AppError: LocalizedError {
         case .alreadyListed: "Este aparelho já está autorizado."
         case .removeSelf: "Para remover este aparelho, use Ajustes › Desparear."
         case .notAnAmount: "Digite o valor em reais, por exemplo 150,00."
+        case .notUnits: Wording.notUnits
         }
     }
 }
@@ -102,14 +103,15 @@ final class AppModel {
     var statement: Statement?
     var devices: [DeviceList.Entry]
 
-    // Crypto, foreign currency and B3 (docs/09).
+    // Crypto and foreign currency (docs/09).
     var holdings: [Holding] = []
     var accounts: [InternationalAccount] = []
-    var portfolio = Portfolio()
     /// A conversion quoted and waiting for confirmation; prices before commitment.
     var conversion: Conversion?
     /// The last conversion confirmed, with what is known of it.
     var conversionResult: Conversion?
+    /// Shares, FIIs, ETFs and BDRs: what the merchant holds, and the order on the screen.
+    @ObservationIgnored let investments = Investments()
 
     @ObservationIgnored let settings: AppSettings
     @ObservationIgnored let vault = KeyVault()
@@ -242,7 +244,7 @@ final class AppModel {
                 screen = .setup
                 message = VaultError.invalidated.errorDescription
             } catch let e as APIError {
-                if !e.updateRequired { message = Wording.calm(status: e.status, detail: e.problem?.detail ?? e.problem?.title) } // stopped has its own screen
+                if !e.updateRequired { message = Wording.calm(status: e.status, detail: e.problem?.detail ?? e.problem?.title, code: e.problem?.code) } // stopped has its own screen
             } catch is URLError {
                 message = Wording.calm(status: 0, detail: nil)
             } catch {
@@ -627,7 +629,7 @@ final class AppModel {
         }
     }
 
-    // MARK: crypto, foreign currency and B3
+    // MARK: crypto and foreign currency
 
     func refreshAssets() {
         run { [self] in
@@ -635,7 +637,7 @@ final class AppModel {
             // Each part stands alone: a platform without B3 still shows the crypto and the accounts.
             if let h = try? await a.holdings().data { holdings = h }
             if let x = try? await a.internationalAccounts().data { accounts = x }
-            if let p = try? await a.portfolio() { portfolio = p }
+            await investments.refresh(a)
         }
     }
 
@@ -648,7 +650,8 @@ final class AppModel {
                 guard let brl = Money.parseReais(amount) else { throw AppError.notAnAmount }
                 req = ConversionRequest(side: side, asset: asset, brlAmount: brl.centavos)
             } else {
-                req = ConversionRequest(side: side, asset: asset, amount: amount.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: "."))
+                guard let units = Money.parseUnits(amount) else { throw AppError.notUnits }
+                req = ConversionRequest(side: side, asset: asset, amount: units)
             }
             conversion = try await a.quoteConversion(req)
             conversionResult = nil
@@ -682,6 +685,36 @@ final class AppModel {
             }
             self?.conversionResult = x
             self?.refreshAssets()
+        }
+    }
+
+    // MARK: B3, on the owner's phone
+
+    func answerSuitability(_ answers: SuitabilityAnswers) {
+        run { [self] in try await investments.answer(box.session(), answers) }
+    }
+
+    func reviewSuitability(_ on: Bool) { investments.review(on) }
+
+    func quoteShares(side: String, ticker: String, quantity: String) {
+        run { [self] in try await investments.quote(box.session(), side: side, ticker: ticker, quantity: quantity) }
+    }
+
+    /// Places the order on the screen after a fresh Face ID confirmation, as a payout.
+    func confirmOrder() {
+        run { [self] in
+            guard let d = investments.draft else { return }
+            let what = "\(d.estimate.side == "buy" ? "comprar" : "vender") \(d.estimate.quantity) \(d.quote.ticker)"
+            try await investments.confirm(box.session()) { try await vault.confirm("Confirmar: \(what)") }
+        }
+    }
+
+    func dismissOrder() {
+        let open = investments.draft?.standing == .unanswered
+        investments.dismiss()
+        if open {
+            message = Wording.orderLeft
+            refreshAssets()
         }
     }
 
@@ -785,7 +818,7 @@ final class AppModel {
         lastPayout = nil
         holdings = []
         accounts = []
-        portfolio = Portfolio()
+        investments.forget()
         conversion = nil
         conversionResult = nil
     }

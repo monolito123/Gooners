@@ -6,12 +6,14 @@ import br.com.gooners.pay.core.api.CertificateRequest
 import br.com.gooners.pay.core.api.DeviceCreate
 import br.com.gooners.pay.core.api.GoonersPayApi
 import br.com.gooners.pay.core.api.PixDestination
+import br.com.gooners.pay.core.api.SuitabilityAnswers
 import br.com.gooners.pay.core.api.TerminalLink
 import br.com.gooners.pay.core.auth.DeviceList
 import br.com.gooners.pay.core.auth.WrittenRootKey
 import br.com.gooners.pay.core.checkout.CheckoutController
 import br.com.gooners.pay.core.checkout.CheckoutState
 import br.com.gooners.pay.core.checkout.PayMethod
+import br.com.gooners.pay.core.invest.Investments
 import br.com.gooners.pay.core.journal.Journal
 import br.com.gooners.pay.core.journal.MemoryJournalStore
 import br.com.gooners.pay.core.nostr.NostrKeys
@@ -22,6 +24,8 @@ import br.com.gooners.pay.core.sandbox.EmvApplication
 import br.com.gooners.pay.core.sandbox.SandboxCardReader
 import br.com.gooners.pay.core.terminal.TerminalCertificate
 import br.com.gooners.pay.core.wording.Wording
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -384,6 +388,30 @@ class SandboxIntegrationTest {
         assertTrue(authed.entries(5).data.isNotEmpty())
         // Statements: the session sees only its own merchant's (today's closes after 01:00 tomorrow).
         assertTrue(authed.settlements().data.all { it.merchantId == authed.session.merchantId })
+
+        // B3 from the owner's phone (docs/05 §2.9): the price, the questions, the order, and a sale of what it brought.
+        val b3 = Investments(CoroutineScope(SupervisorJob()))
+        suspend fun refusal(block: suspend () -> Unit) = (runCatching { block() }.exceptionOrNull() as ApiException).problem?.code
+        b3.refresh(authed)
+        assertTrue(b3.state.value.questions && b3.state.value.portfolio!!.available)
+        assertEquals("unlisted_instrument", refusal { b3.quote(authed, "buy", "XXXX3", "2") })
+        b3.quote(authed, "buy", " b3sa3", "2")
+        val priced = b3.state.value.draft!!
+        assertTrue("$priced", priced.quote.name.isNotEmpty() && priced.estimate.total > priced.estimate.gross && priced.estimate.setAside > priced.estimate.total)
+        assertTrue(Wording.lastPrice(priced.quote, java.time.Instant.now()).contains(" às "))
+        assertEquals("investor_profile_missing", refusal { b3.confirm(authed) {} })
+        b3.answer(authed, SuitabilityAnswers(horizon = 2, tolerance = 1, experience = 1))
+        assertTrue(b3.state.value.profile!!.buys)
+        b3.confirm(authed) {}
+        val bought = b3.state.value.result!!
+        assertTrue("$bought", bought.status == "executed" && bought.total == priced.estimate.total && bought.side == "buy")
+        assertEquals(listOf("B3SA3" to 2L), b3.state.value.portfolio!!.positions.map { it.ticker to it.quantity })
+        b3.quote(authed, "sell", "B3SA3", "3")
+        assertEquals("insufficient_funds", refusal { b3.confirm(authed) {} })
+        b3.quote(authed, "sell", "B3SA3F", "2")
+        b3.confirm(authed) {}
+        assertEquals("executed", b3.state.value.result?.status)
+        assertTrue(b3.state.value.portfolio!!.let { it.positions.isEmpty() && it.orders.size == 2 })
 
         // The owner's phone adds a cashier phone: the root key signs a newer list naming both.
         val cashier = NostrKeys.generate()

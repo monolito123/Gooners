@@ -271,7 +271,7 @@ sequenceDiagram
 
 **Selling while the platform does not answer.** Built in both apps, with the same tests. [03 §7.2](03-nostr-layer.md#72-what-works-offline) says what can work without a connection at all; this is how the phone does it:
 
-- **The app opens.** It asks for the finger or the face as always, waits at most 15 seconds for the login, and then goes on to the keypad without a session. Only silence does that. A platform that answers "this phone is not on the list" is obeyed.
+- **The app opens.** It asks for the finger or the face as always, waits at most 15 seconds for the login, and then goes on to the keypad without a session. Only silence does that, or an error of the platform's own (HTTP 500 and above). A platform that answers "this phone is not on the list" is obeyed.
 - **What is on the sheet.** Without a session, cards and crypto leave the sheet, and Pix and "Dinheiro" stay.
 - **A Pix code of the phone's own.** The phone gives the platform 8 seconds for each answer. Then it draws a static code itself ([02 §8.9](02-api-reference.md#89-get-v1merchantsidpix-code)): the platform's key, the shop's name, the amount, and a `txid` that begins with the shop's prefix and ends in 10 random characters. It keeps what it needs for that from its last session. A refusal is an answer too, so it leads to no code.
 - **The cashier confirms it.** The phone cannot see such a Pix arrive. The screen says what to check on the customer's phone, not on a photo: a Pix made and not just scheduled, for the right amount, at this time of day. "Vi o Pix feito" goes on to the next sale and "Não pagou" puts the code away. The phone looks for the payment by its `txid` in both cases, ever less often, and the keypad says when it has come. If the customer paid another amount, it says so.
@@ -343,6 +343,18 @@ The 30-second validity window lets a cashier take several sales after one finger
 | Battery | ≤ 4% per hour of active checkout | Battery Historian |
 
 Tests: unit tests (state machines, money), Compose UI tests with screenshot diffs in light, dark and sunlight themes ([06 §3](06-design-system.md#3-themes)), instrumented NFC tests with scheme test cards in a robotic tap rig, and the MPoC lab evaluation. A device farm covers the 50 most-used Android models in Brazil, refreshed quarterly from install analytics.
+
+### 2.9 Buying and selling at B3
+
+Built in both apps, with the same tests (`Investments.kt`, `Investments.swift`). The owner orders shares, units, FIIs, ETFs and BDRs in *Ativos*, and the platform places the order as it does one from the web console ([09 §5](09-digital-assets-international-b3.md#5-b3)).
+
+- **Questions first.** There is no order before the three suitability questions are answered. The same questions, in the same words, are in the web console. The owner can change the answers at any time. With a conservative profile, the form offers only to sell.
+- **Then the price.** The owner types a code and how many, as people write them: "petr4", "1.000". The card shows the last price and when it was that, B3's fees and what the order comes to. For a purchase it also says how much is set aside until the broker answers. While B3 is closed, it says when B3 opens and offers no button.
+- **Then the finger or the face**, for every order. A price that has been on the screen for more than two minutes is not ordered at: the app asks for the new one, and the owner confirms that.
+- **Then what became of it**: how many were bought or sold and for how much, and when the money of a sale arrives. When only a part was traded, or nothing, it says so and where the rest is.
+- **A lost answer.** The app says that nobody knows yet whether the order was placed, and looks for it among the merchant's orders, where the platform writes each one before it asks the broker. Confirming it again sends the same request with the same key, so it cannot buy twice. An order that is not there after two minutes never reached the platform: nothing was bought or sold, and the owner can start again from a new price.
+
+**On the owner's phone only.** The card is shown where the merchant's root key is, because the suitability answers are the owner's own statement and the money is theirs to risk. This is a rule of the app. The platform cannot tell which of the merchant's phones holds the root key, so it takes an order from any phone on the list.
 
 ---
 

@@ -21,7 +21,7 @@ Everything here is built and tested against simulators that behave like the venu
 | Accounts abroad (USD, EUR, GBP) | Balances, bank details, references, credits | Accounts, details, simulated credit | Ativos: balances and details to copy | A câmbio institution and a Wise Platform contract (§6.2) |
 | Buying and selling foreign currency | Quotes with IOF apart | Converter | Ativos | Same |
 | Paying abroad | IBAN, ABA, sort code checks; given back when it is refused, or when the bank abroad returns it | Pagar no exterior | Not in the apps | Same |
-| B3 shares, units, BDRs | Tickers, lots, fractional market, session, D+2, fees | Suitability, quote, order, portfolio | Ativos: positions | A broker (corretora) that is a B3 participant (§6.4) |
+| B3 shares, units, BDRs | Tickers, lots, fractional market, session, D+2, fees | Suitability, quote, order, portfolio | Ativos: positions and orders; on the owner's phone also suitability, quote and order ([05 §2.9](05-mobile.md#29-buying-and-selling-at-b3)) | A broker (corretora) that is a B3 participant (§6.4) |
 
 ---
 
@@ -197,8 +197,8 @@ Decree 12.499 of 11 June 2025 raised IOF on outbound remittances to 3.5%; Congre
 
 | Rule | Implementation |
 |------|----------------|
-| Tickers | Four letters and a class: 3 to 8 shares, 11 units (and ETFs, FIIs), 31 to 35 and 39 BDRs (`brokerage.Parse`) |
-| Lots | Shares trade in lots of 100; the rest goes to the fractional market as ticker + `F` (PETR4F), so 150 shares are two orders. Units and BDRs trade in lots of 1 ([B3 circular on lot size](https://www.b3.com.br/data/files/00/13/31/FB/5FE307105217B1078C094EA8/OC%20011-2020%20PRE%20Altera%C3%A7%C3%A3o%20no%20Tamanho%20do%20Lote-padr%C3%A3o%20de%20Negocia%C3%A7%C3%A3o%20no%20Mercado.pdf), [Mais Retorno](https://maisretorno.com/portal/termos/m/mercado-fracionario)) |
+| Tickers | Four letters or digits and a class: 3 to 8 shares, 11 units (and ETFs, FIIs), 31 to 35 and 39 BDRs (`brokerage.Parse`). Rights, subscription warrants and receipts are not offered |
+| Lots | Shares, and the units made of them (KLBN11), trade in lots of 100; the rest goes to the fractional market as ticker + `F` (PETR4F), so 150 shares are two orders ([Mais Retorno](https://maisretorno.com/portal/termos/m/mercado-fracionario)). ETFs, FIIs and BDRs trade from 1 ([B3, September 2020](https://www.b3.com.br/pt_br/noticias/alteracao-no-lote-padrao-de-bdrs-e-etfs.htm)). A ticker does not say whether an 11 is a unit or a fund: `brokerage.go` lists the nine units in [B3's trades of 22 December 2026](https://bvmf.bmfbovespa.com.br/InstDados/SerHist/COTAHIST_D22122026.ZIP). A new unit belongs on that list: until then B3 refuses an order for it that is not a multiple of 100, and the money comes back |
 | Session | 10:00 to 16:55 Brasília while the United States keeps daylight time, 10:00 to 17:55 otherwise; in 2026 the long session returns on 3 November ([Jornal do Comércio](https://www.jornaldocomercio.com/economia/2026/10/1268516-b3-amplia-horario-de-negociacao-ate-17h55-a-partir-de-3-11-com-fim-do-horario-de-verao-nos-eua.html), [Renova Invest](https://renovainvest.com.br/blog/horario-da-bolsa-quando-abre-e-fecha-o-pregao-na-b3/)). Outside it, production orders are refused; the sandbox trades at any hour |
 | Trading days | Brazilian business days, without 24 and 31 December |
 | Settlement | D+2: two trading days after the trade ([B3](https://www.b3.com.br/pt_br/noticias/liquidacao-em-d-2.htm), [gov.br](https://www.gov.br/investidor/pt-br/investir/como-investir/como-funciona-a-bolsa/liquidacao-e-custodia)). A purchase is paid from the wallet at once and owed to the broker until D+2; a sale's proceeds reach the wallet at D+2 (`SettleInvestments`, a nightly job) |
@@ -209,7 +209,9 @@ B3 is studying a move to D+1; the settlement rule is one function (`brokerage.Se
 
 ### 5.2 Brokers and prices
 
-goonersPAY is not a B3 participant. Orders go to a broker through a small contract (`BROKER_URL`): `GET /quotes/{ticker}`; `POST /orders`, answered with the fills, where the same `client_id` trades once; and `GET /orders/{client_id}`, which says what became of an order: `404` when the broker never received it, `409` while it is open, `422` when it was refused. Prices for display may come from [brapi.dev](https://brapi.dev/docs) (`BRAPI_TOKEN`); the price that counts is the broker's fill. Custody of the shares is at B3's depository in the merchant's name, through the broker; the platform's ledger mirrors positions and cash, not the custody itself.
+goonersPAY is not a B3 participant. Orders go to a broker through a small contract (`BROKER_URL`): `GET /quotes/{ticker}`; `POST /orders`, answered with the fills, where the same `client_id` trades once; and `GET /orders/{client_id}`, which says what became of an order: `404` when the broker never received it, `409` while it is open, `422` when it was refused. A `404` for a quote means that B3 does not list the ticker, and the merchant is told so. Prices for display may come from [brapi.dev](https://brapi.dev/docs/acoes) (`BRAPI_TOKEN`), which are about 15 minutes old; the price that counts is the broker's fill. Custody of the shares is at B3's depository in the merchant's name, through the broker; the platform's ledger mirrors positions and cash, not the custody itself.
+
+Before an order, the quote tells what it would come to at the last price: the value, the fees, the total, what a purchase sets aside, and the day it settles ([02 §11.5](02-api-reference.md#115-b3)). While B3 is closed, it also tells when the next session opens. The console and the apps show these figures and calculate none of their own.
 
 A purchase sets aside the last price, the fees and 2% more until the broker answers, and the difference goes back with the fill. A sale sets the shares aside, so that they cannot be sold twice. When an order has two parts, a standard lot and the rest on the fractional market, and the first is refused, the second is not placed.
 

@@ -7,7 +7,7 @@ import * as verify from './verify.js';
 import { icon } from './icons.js';
 import { salesChart, methodMix } from './chart.js';
 import * as dispute from './evidence.js';
-import { chartFamily, dayView, methodName, parseQuantity, parseReais, periodView, salesCount, statusOf } from './format.js';
+import { chartFamily, dayView, methodName, parseQuantity, parseReais, parseShares, periodView, salesCount, statusOf } from './format.js';
 
 // ---------------------------------------------------------------- state and API
 
@@ -83,8 +83,12 @@ function explain(e) {
     case 403:
       if (e.body && e.body.code === 'address_refused') return ['Endereço recusado pela verificação de sanções.', 'Nada foi enviado. A tentativa fica registrada para a equipe de compliance.'];
       return ['Esta chave não tem permissão para isso.', `Peça uma chave com o escopo ${d}.`];
-    case 404: return ['Não encontrado.', d || 'Confira o identificador.'];
+    case 404:
+      if (e.body && e.body.code === 'investor_profile_missing') return ['Falta o perfil de investidor.', 'Nada foi pedido. Responda as três perguntas antes de investir.'];
+      return ['Não encontrado.', d || 'Confira o identificador.'];
     case 409:
+      if (e.body && e.body.code === 'market_closed') return ['A B3 está fechada.', `Nada foi pedido. ${opens((/ at (\S+Z)$/.exec(d) || [])[1])}`];
+      if (e.body && e.body.code === 'investor_profile_unsuitable') return ['Seu perfil é conservador.', 'Nada foi comprado: ações, FIIs, ETFs e BDRs podem perder valor. Se isso mudou, responda o questionário de novo.'];
       if (e.body && e.body.code === 'payouts_frozen') return ['As saídas de dinheiro deste lojista estão paradas.', 'Nada saiu. ' + frozenUntil((/until (\S+Z)/.exec(d) || [])[1])];
       if (e.body && e.body.code === 'cancel_window_closed') return ['Esta venda não pode mais ser cancelada.', 'O cancelamento só vale no dia da venda. Faça um estorno: o cliente recebe o dinheiro de volta do mesmo jeito.'];
       if (e.body && e.body.code === 'already_paid') return ['O cliente já tinha pago.', 'A venda está concluída. Se for o caso, faça um estorno.'];
@@ -96,13 +100,16 @@ function explain(e) {
     case 422:
       if (e.body && e.body.code === 'travel_rule_rejected') return ['A instituição de destino recusou a transferência.', 'Nada foi enviado. Confira com o destinatário o nome e a conta informados. ' + d];
       if (e.body && e.body.code === 'refund_failed') return ['O estorno foi recusado.', 'O cliente não recebeu nada, e o valor voltou para o saldo do lojista. Combine com o cliente outra forma de devolver.'];
+      if (/ held, \d+ to sell/.test(d)) return ['O lojista não tem tantas na carteira.', 'Nada foi vendido. Confira as posições abaixo.'];
       if ((e.body && e.body.code === 'insufficient_funds') || /insufficient funds|holds less than/.test(d)) return ['Saldo insuficiente.', 'Nada foi cobrado. Use um valor menor ou receba antes.'];
       if (/a file is a PDF/.test(d)) return ['Este tipo de documento não serve.', 'Nada foi guardado. Mande um PDF, um JPEG ou um PNG.'];
       if (/the answer is empty/.test(d)) return ['A defesa está vazia.', 'Nada foi enviado. Explique a venda ou junte um documento.'];
-      if (/suitability|profile/.test(d)) return ['Falta o perfil de investidor.', 'Responda o questionário de perfil antes de investir.'];
+      if (e.body && e.body.code === 'unlisted_instrument') return ['Não encontramos este código.', 'Nada foi pedido. Os códigos da B3 têm quatro letras ou números e a classe, como PETR4, B3SA3 ou BOVA11.'];
       if (/ trades at least /.test(d)) return ['Quantia pequena demais.', `Nada foi cobrado. O mínimo na corretora é ${d.split(' trades at least ')[1].replace(' and ', ' e ').replace(/(\d)\.(\d)/g, '$1,$2')}.`];
       return ['Algo no pedido não confere.', d];
-    case 503: return ['Um parceiro não respondeu.', 'Nenhum dinheiro saiu. Tente de novo em instantes. ' + d];
+    case 503:
+      if (e.body && e.body.code === 'not_configured') return ['A plataforma ainda não oferece isto.', 'Nada foi feito. ' + d];
+      return ['Um parceiro não respondeu.', 'Nenhum dinheiro saiu. Tente de novo em instantes. ' + d];
     default: return ['A plataforma não concluiu o pedido.', `Tente de novo: o mesmo pedido não é feito duas vezes. ${d} (HTTP ${e.status})`];
   }
 }
@@ -142,6 +149,7 @@ const signed = (c) => (c < 0 ? '−' : c > 0 ? '+' : '') + brl(Math.abs(c));
 
 const badAmount = () => flash('error', 'Valor inválido.', 'Digite em reais com vírgula nos centavos, por exemplo 1.234,56.');
 const badQuantity = () => flash('error', 'Quantia inválida.', 'Use vírgula para os decimais, por exemplo 0,5 ou 1.234,56.');
+const badShares = () => flash('error', 'Quantidade inválida.', 'Use um número inteiro, de 1 a 1.000.000.');
 const amountFmt = (s, code) => `${s} ${code}`;
 const price = (s) => 'R$ ' + Number(s).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: Number(s) >= 100 ? 2 : 4 });
 function relDay(iso) {
@@ -993,6 +1001,27 @@ const orderBadge = (x) => (x.status === 'processing' ? badge('em processamento',
   : x.status === 'failed' ? [badge('não executada', 'bad'), h('br'), h('span', { class: 'muted small' }, FAILED[x.failure_reason] || '')]
     : [x.status === 'settled' ? badge('liquidada', 'ok') : badge(`liquida ${relDay(x.settles_on)}`, 'warn'), x.partial ? [' ', badge('parcial', 'info')] : null]);
 
+/** "03/11, 10:00", in Brasília. */
+const moment = (iso) => new Date(iso).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+/** When B3 opens next, as a sentence. */
+const opens = (at) => (at ? `Ela abre em ${moment(at)}.` : 'Tente no próximo pregão.');
+
+// The suitability questions (Resolução CVM 30) and their answers, 0 to 2. The apps ask the same (tools/check.mjs).
+const SUITABILITY = {
+  horizon: ['Por quanto tempo o dinheiro pode ficar investido?', 'Menos de 1 ano', '1 a 3 anos', 'Mais de 3 anos'],
+  tolerance: ['Quanto de perda você aceita?', 'Não aceito perder', 'Aceito alguma perda', 'Aceito grandes oscilações'],
+  experience: ['Experiência com renda variável', 'Nenhuma', 'Alguma', 'Ampla'],
+};
+
+/** What an order comes to at the last price, before anybody commits to it. */
+function estimateText(q) {
+  const e = q.estimate;
+  const about = `${q.ticker} · ${q.name}: ${price(q.last)}, preço de ${moment(q.at)}. São ${brl(e.gross)}, mais as taxas da B3 (${brl(e.fees)}): `;
+  const what = e.side === 'buy' ? `sai da conta cerca de ${brl(e.total)}. Até a corretora responder, ${brl(e.set_aside)} ficam reservados.`
+    : `entra na conta cerca de ${brl(e.total)} (${relDay(e.settles_on)}).`;
+  return `${about}${what} ${q.market_open ? 'A ordem é feita pelo preço do momento.' : `A B3 está fechada. ${opens(q.opens_at)}`}`;
+}
+
 views.investments = async () => {
   if (!S.merchant) return needMerchant();
   const prof = await api('GET', `/v1/investments/profile?merchant_id=${S.merchant.id}`).catch(() => null);
@@ -1010,34 +1039,37 @@ views.investments = async () => {
     const open = pf.orders.some((x) => x.status === 'processing');
     if (open && !poll) S.timers.push(poll = setInterval(() => loadWallet().catch(() => {}), 5000));
     if (!open) poll = clearInterval(poll);
+    return pf.available;
   };
-  await loadWallet();
-  const q = (name, opts) => {
-    const sel = select(opts.map((o, i) => [String(i), o]), { name });
+  if (!(await loadWallet())) return [card('Investimentos', h('p', { class: 'muted' }, 'A plataforma ainda não tem uma corretora: não há preços nem ordens na B3.')), wallet];
+  const answers = Object.fromEntries(Object.entries(SUITABILITY).map(([name, [, ...options]]) => {
+    const sel = select(options.map((o, i) => [String(i), o]), { name });
     sel.value = String(prof?.answers?.[name] ?? 0); // the answers on file, so a change starts from them
-    return sel;
-  };
-  const answers = { horizon: q('horizon', ['Menos de 1 ano', '1 a 3 anos', 'Mais de 3 anos']), tolerance: q('tolerance', ['Não aceito perder', 'Aceito alguma perda', 'Aceito grandes oscilações']),
-    experience: q('experience', ['Nenhuma', 'Alguma', 'Ampla']) };
+    return [name, sel];
+  }));
   const o = { ticker: input({ placeholder: 'PETR4, BOVA11, HGLG11…', autocapitalize: 'characters' }), side: select([['buy', 'Comprar'], ['sell', 'Vender']]), qty: input({ inputmode: 'numeric', value: '100' }) };
-  const quoteOut = h('div', { class: 'small muted' });
+  const quoteOut = h('div', { class: 'small muted', 'aria-live': 'polite' });
+  const asked = () => ({ ticker: o.ticker.value.trim().toUpperCase(), side: o.side.value, quantity: parseShares(o.qty.value) });
   return [
     card('Perfil de investidor', prof ? h('p', {}, 'Seu perfil: ', badge(prof.profile, prof.profile === 'conservador' ? 'warn' : 'ok')) : h('p', { class: 'muted' }, 'Responda para investir (Resolução CVM 30).'),
-      h('div', { class: 'row' }, field('Por quanto tempo o dinheiro pode ficar investido?', answers.horizon), field('Quanto de perda você aceita?', answers.tolerance), field('Experiência com renda variável', answers.experience)),
+      h('div', { class: 'row' }, Object.entries(SUITABILITY).map(([name, [question]]) => field(question, answers[name]))),
       h('div', { class: 'actions' }, h('button', { type: 'button', onclick: async (ev) => (await act(ev.target, () => api('PUT', '/v1/investments/profile', { merchant_id: S.merchant.id,
         answers: { horizon: +answers.horizon.value, tolerance: +answers.tolerance.value, experience: +answers.experience.value } }))) && rerender('success', 'Perfil salvo.') }, 'Salvar perfil'))),
-    card('Ordem na B3', h('p', { class: 'muted' }, 'Ações negociam em lotes de 100; o que sobrar vai ao mercado fracionário (ex.: PETR4F). A compra sai da conta agora; a venda entra em D+2.'),
+    card('Ordem na B3', h('p', { class: 'muted' }, 'Ações e units negociam em lotes de 100; o que sobrar vai ao mercado fracionário (ex.: PETR4F). FIIs, ETFs e BDRs negociam a partir de 1. A compra sai da conta agora; a venda entra em D+2.'),
       h('div', { class: 'row' }, field('Ticker', o.ticker), field('Operação', o.side), field('Quantidade', o.qty)), quoteOut,
       h('div', { class: 'actions' },
         h('button', { type: 'button', onclick: async (ev) => {
-          const x = await act(ev.target, () => api('GET', `/v1/investments/quotes/${encodeURIComponent(o.ticker.value.trim().toUpperCase())}`));
-          if (x) quoteOut.textContent = `${x.ticker} · ${x.name}: ${price(x.last)} (lote ${x.lot}). Estimativa para ${o.qty.value}: ${brl(Math.round(Number(x.last) * 100 * Number(o.qty.value)))} mais taxas da B3. ${x.market_open ? 'Pregão aberto.' : 'Pregão fechado.'}`;
+          const { ticker, side, quantity } = asked();
+          if (!quantity) return badShares();
+          const x = await act(ev.target, () => api('GET', `/v1/investments/quotes/${encodeURIComponent(ticker)}?side=${side}&quantity=${quantity}`));
+          if (x) quoteOut.textContent = estimateText(x);
         } }, 'Cotar'),
         h('button', { class: 'primary', type: 'button', onclick: async (ev) => {
-          const x = await act(ev.target, () => api('POST', '/v1/investments/orders', { merchant_id: S.merchant.id, ticker: o.ticker.value.trim().toUpperCase(), side: o.side.value, quantity: parseInt(o.qty.value, 10) }));
+          if (!asked().quantity) return badShares();
+          const x = await act(ev.target, () => api('POST', '/v1/investments/orders', { merchant_id: S.merchant.id, ...asked() }));
           if (!x) return;
           flash(...orderText(x));
-          o.ticker.value = '';
+          o.ticker.value = quoteOut.textContent = '';
           loadWallet().catch(() => {});
         } }, 'Enviar ordem'))),
     wallet,

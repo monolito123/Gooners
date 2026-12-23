@@ -27,11 +27,12 @@ import br.com.gooners.pay.core.api.Conversion
 import br.com.gooners.pay.core.api.ConversionRequest
 import br.com.gooners.pay.core.api.Holding
 import br.com.gooners.pay.core.api.InternationalAccount
-import br.com.gooners.pay.core.api.Portfolio
+import br.com.gooners.pay.core.api.SuitabilityAnswers
 import br.com.gooners.pay.core.checkout.CheckoutController
 import br.com.gooners.pay.core.checkout.Connection
 import br.com.gooners.pay.core.checkout.CryptoChoice
 import br.com.gooners.pay.core.checkout.watchConnection
+import br.com.gooners.pay.core.invest.Investments
 import br.com.gooners.pay.core.journal.Journal
 import br.com.gooners.pay.core.nostr.Bech32
 import br.com.gooners.pay.core.nostr.Event
@@ -97,11 +98,10 @@ data class MoneyState(
     val cashRange: CashTotal = CashTotal(),
 )
 
-/** Crypto, foreign currency and B3 (docs/09). */
+/** Crypto and foreign currency (docs/09). */
 data class AssetsState(
     val holdings: List<Holding> = emptyList(),
     val accounts: List<InternationalAccount> = emptyList(),
-    val portfolio: Portfolio = Portfolio(),
     /** A conversion quoted and waiting for confirmation; prices before commitment. */
     val quote: Conversion? = null,
     /** The last conversion confirmed, with what is known of it. */
@@ -128,6 +128,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val money: StateFlow<MoneyState> = _money.asStateFlow()
     private val _assets = MutableStateFlow(AssetsState())
     val assets: StateFlow<AssetsState> = _assets.asStateFlow()
+    /** Shares, FIIs, ETFs and BDRs: what the merchant holds, and the order on the screen. */
+    val investments = Investments(viewModelScope)
     private val _devices = MutableStateFlow(settings.deviceList)
     val devices: StateFlow<List<DeviceList.Entry>> = _devices.asStateFlow()
 
@@ -215,7 +217,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             forget()
             _message.value = "As chaves deste aparelho foram invalidadas por uma mudança no bloqueio de tela. Pareie novamente."
         } catch (e: ApiException) {
-            if (!e.updateRequired) _message.value = Wording.calm(e.status, e.problem?.detail ?: e.problem?.title) // stopped has its own screen
+            if (!e.updateRequired) _message.value = Wording.calm(e.status, e.problem?.detail ?: e.problem?.title, code = e.problem?.code) // stopped has its own screen
         } catch (e: IOException) {
             _message.value = Wording.calm(0, null)
         } catch (e: Exception) {
@@ -537,15 +539,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    // ---- crypto, foreign currency and B3 ----
+    // ---- crypto and foreign currency ----
 
     fun refreshAssets() = run {
         val a = authed ?: return@run
         // Each part stands alone: a platform without B3 still shows the crypto and the accounts.
         val holdings = runCatching { a.holdings().data }.getOrDefault(_assets.value.holdings)
         val accounts = runCatching { a.internationalAccounts().data }.getOrDefault(_assets.value.accounts)
-        val portfolio = runCatching { a.portfolio() }.getOrDefault(_assets.value.portfolio)
-        _assets.update { it.copy(holdings = holdings, accounts = accounts, portfolio = portfolio) }
+        _assets.update { it.copy(holdings = holdings, accounts = accounts) }
+        investments.refresh(a)
     }
 
     /** Buy spends reais (amount in reais); sell spends the asset (amount in the asset). */
@@ -555,7 +557,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val brl = Money.parseReais(amount) ?: error("Digite o valor em reais, por exemplo 150,00.")
             ConversionRequest(side, asset, brlAmount = brl.centavos)
         } else {
-            ConversionRequest(side, asset, amount = amount.trim().replace(',', '.'))
+            ConversionRequest(side, asset, amount = Money.parseUnits(amount) ?: error(Wording.NOT_UNITS))
         }
         _assets.update { it.copy(quote = a.quoteConversion(req), result = null) }
     }
@@ -571,7 +573,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun confirmConversion() = run {
         val a = authed()
         val q = _assets.value.quote ?: return@run
-        unlocker.confirm(UnlockReason.PAYOUT)
+        unlocker.confirm(UnlockReason.CONVERSION)
         var x = a.executeConversion(q.id)
         _assets.update { it.copy(quote = null, result = x) }
         refreshAssets()
@@ -581,6 +583,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 if (a.live) x = runCatching { a.conversion(x.id) }.getOrDefault(x)
             }
             _assets.update { if (it.result?.id == x.id) it.copy(result = x) else it }
+            refreshAssets()
+        }
+    }
+
+    // ---- B3, on the owner's phone ----
+
+    fun answerSuitability(answers: SuitabilityAnswers) = run { investments.answer(authed(), answers) }
+
+    fun reviewSuitability(on: Boolean) = investments.review(on)
+
+    fun quoteShares(side: String, ticker: String, quantity: String) = run { investments.quote(authed(), side, ticker, quantity) }
+
+    /** Places the order on the screen after a fresh biometric confirmation, as a payout. */
+    fun confirmOrder() = run { investments.confirm(authed()) { unlocker.confirm(UnlockReason.ORDER) } }
+
+    fun dismissOrder() {
+        val open = investments.state.value.draft?.standing == Investments.Standing.UNANSWERED
+        investments.dismiss()
+        if (open) {
+            _message.value = Wording.ORDER_LEFT
             refreshAssets()
         }
     }
@@ -667,6 +689,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _devices.value = emptyList()
         _money.value = MoneyState()
         _assets.value = AssetsState()
+        investments.forget()
     }
 
     private companion object {

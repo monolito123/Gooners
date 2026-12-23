@@ -79,6 +79,20 @@ value class Money(val centavos: Long) {
             val m = Regex("""^(\d{1,3}(?:\.\d{3})+|\d{1,10})(?:,(\d{1,2}))?$""").matchEntire(s.trim()) ?: return null
             return Money(m.groupValues[1].replace(".", "").toLong() * 100 + m.groupValues[2].padEnd(2, '0').toLong())
         }
+
+        /**
+         * An amount of an asset or a foreign currency, as the API takes it: "0,5" is "0.5", "1.234,56" is
+         * "1234.56" and "0.001" stays. Null when it is none, or could be two: "1.000" is a thousand to
+         * some people and one to others.
+         */
+        fun parseUnits(s: String): String? {
+            val t = s.trim()
+            Regex("""^(\d{1,3}(?:\.\d{3})*|\d+),(\d+)$""").matchEntire(t)?.let { return it.groupValues[1].replace(".", "") + "." + it.groupValues[2] }
+            if (Regex("""\d+""").matches(t)) return t
+            if (Regex("""\d{1,3}(?:\.\d{3}){2,}""").matches(t)) return t.replace(".", "")
+            val m = Regex("""^(\d+)\.(\d+)$""").matchEntire(t) ?: return null
+            return t.takeUnless { m.groupValues[2].length == 3 && m.groupValues[1] != "0" }
+        }
     }
 }
 

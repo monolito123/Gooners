@@ -8,9 +8,9 @@ Every feature the specification describes, one row each: whether it exists, and 
 
 | State | Features | What it means |
 |-------|---------:|---------------|
-| **Built** | 46 | The code exists and tests exercise it. In the sandbox it runs against simulators; the last column says what the real thing needs |
+| **Built** | 47 | The code exists and tests exercise it. In the sandbox it runs against simulators; the last column says what the real thing needs |
 | **Partly** | 2 | Part of it works. The last column names the rest |
-| **To build** | 15 | Specified, no code yet, and nobody outside the project is needed |
+| **To build** | 14 | Specified, no code yet, and nobody outside the project is needed |
 | **Waiting** | 8 | It cannot be finished here: a contract, a licence, hardware, a certificate or real data has to come first |
 | **Later** | 7 | Planned for Phases 2 and 3 of the [roadmap](08-roadmap-risks.md#1-phases) |
 | **Total** | 78 | |
@@ -133,7 +133,7 @@ Two other measures:
 | Past sales and statements kept on the phone, to read without a connection | [03 §7.2](03-nostr-layer.md#72-what-works-offline) | To build | |
 | Reading real cards: Android tap, Tap to Pay on iPhone, Bluetooth readers | [05 §2](05-mobile.md#2-android-terminal-production-spec), [§3.2](05-mobile.md#32-acceptance-modes-and-fallback) | Waiting | The suppliers in §2. The places they plug into are built, and the sandbox sells through emulators |
 | The tap target drawn over the antenna, and the four status lights | [05 §2.7](05-mobile.md#27-tap-ergonomics) | To build | |
-| Buying and selling B3 shares from the phone | [09 §1](09-digital-assets-international-b3.md#1-what-is-built) | To build | |
+| Buying and selling B3 shares from the owner's phone | [05 §2.9](05-mobile.md#29-buying-and-selling-at-b3) | Built | |
 | Safer releases: verified dependencies and a list of components with each release | [05 §4](05-mobile.md#4-release-and-security-engineering) | To build | |
 | Publishing in the stores, signed and in stages | [05 §4](05-mobile.md#4-release-and-security-engineering) | Waiting | The developer accounts and signing certificates |
 

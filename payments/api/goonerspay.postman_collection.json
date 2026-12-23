@@ -2835,9 +2835,23 @@
                   "key": "ticker",
                   "value": ""
                 }
+              ],
+              "query": [
+                {
+                  "key": "quantity",
+                  "value": "",
+                  "disabled": true,
+                  "description": "Asks for the estimate of an order for so many."
+                },
+                {
+                  "key": "side",
+                  "value": "",
+                  "disabled": true,
+                  "description": "Of the order to estimate."
+                }
               ]
             },
-            "description": "Last price of a B3 share, unit or BDR, with its lot and whether the session is open"
+            "description": "Last price of a B3 share, unit or BDR, with its lot and whether the session is open\n\nWith a quantity it also says what buying or selling so many would come to, for a person to see before they decide. A ticker B3 does not list is 422 unlisted_instrument.\n"
           }
         },
         {
@@ -2938,7 +2952,7 @@
                 "orders"
               ]
             },
-            "description": "Buy or sell at B3 through the broker, in standard lots and the fractional market\n\nA buy is paid from the wallet now; a sale's proceeds arrive at settlement (D+2). A conservative profile cannot buy variable income (409); no profile on file is 404.\n\nWhile the broker has not said what became of the order it is processing: a buy has the last price and 2% more set aside in the wallet, and a sale has its shares set aside. The outcome arrives with investment.order.executed or investment.order.failed, and in the positions. A second request with the same Idempotency-Key never trades twice.\n",
+            "description": "Buy or sell at B3 through the broker, in standard lots and the fractional market\n\nA buy is paid from the wallet now; a sale's proceeds arrive at settlement (D+2). Without a profile on file the answer is 404 investor_profile_missing. A conservative profile cannot buy variable income (409 investor_profile_unsuitable). Outside B3's session it is 409 market_closed, except in the sandbox, which trades at any hour. A ticker B3 does not list is 422 unlisted_instrument.\n\nWhile the broker has not said what became of the order it is processing: a buy has the last price and 2% more set aside in the wallet, and a sale has its shares set aside. The outcome arrives with investment.order.executed or investment.order.failed, and in the positions. A second request with the same Idempotency-Key never trades twice.\n",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"merchant_id\": \"mer_01M684RWYMZP1JMTS610WQYS3V\",\n  \"ticker\": \"PETR4\",\n  \"side\": \"buy\",\n  \"quantity\": 150\n}",

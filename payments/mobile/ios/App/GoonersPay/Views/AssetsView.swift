@@ -9,11 +9,18 @@ struct AssetsView: View {
     @State private var side = "buy"
     @State private var asset = "USDT"
     @State private var amount = ""
+    @State private var order = OrderForm()
 
     private static let assets = ["USDT", "USDC", "BTC", "ETH", "USD", "EUR", "GBP"]
 
     var body: some View {
-        let today = Wording.today()
+        ScrollViewReader { list in assets(list) }
+            .refreshable { model.refreshAssets() }
+            .onAppear { model.refreshAssets() }
+            .onChange(of: model.investments.result?.id) { _, id in if id != nil { order = OrderForm() } } // it became an order
+    }
+
+    private func assets(_ list: ScrollViewProxy) -> some View {
         List {
             Section("Cripto") {
                 let crypto = model.holdings.filter { $0.kind == "crypto" }
@@ -53,34 +60,8 @@ struct AssetsView: View {
             } footer: {
                 Text("Receba de clientes no exterior em dólar, euro ou libra. Converter para reais tem IOF de 0,38%.")
             }
-            Section("Investimentos B3") {
-                if model.portfolio.positions.isEmpty {
-                    Text("Sem posições. Compre ações, FIIs e ETFs pelo console do parceiro.").foregroundStyle(Theme.textSecondary)
-                }
-                ForEach(model.portfolio.positions) { p in
-                    HStack {
-                        VStack(alignment: .leading) {
-                            Text("\(p.ticker) · \(p.quantity)").bold()
-                            Text(p.name ?? "").font(.footnote).foregroundStyle(Theme.textSecondary)
-                        }
-                        Spacer()
-                        VStack(alignment: .trailing) {
-                            Text(p.value.map { Money($0).format() } ?? "—").monospacedDigit()
-                            if let r = p.result {
-                                Text((r >= 0 ? "+" : "") + Money(r).format()).font(.footnote).monospacedDigit()
-                                    .foregroundStyle(r >= 0 ? Theme.positive : Theme.critical)
-                            }
-                        }
-                    }
-                }
-                // Orders under way, and for a few days those that were not executed.
-                ForEach(model.portfolio.orders.filter { $0.status != "settled" && ($0.status != "failed" || Wording.upcoming($0.settlesOn, today: today)) }) { o in
-                    Text(Wording.order(o, today: today)).font(.footnote).foregroundStyle(Theme.textSecondary)
-                }
-            }
+            SharesSections(form: $order, list: list)
         }
-        .refreshable { model.refreshAssets() }
-        .onAppear { model.refreshAssets() }
     }
 
     /// Buy or sell: the price, fee and IOF before any commitment, valid for the countdown.

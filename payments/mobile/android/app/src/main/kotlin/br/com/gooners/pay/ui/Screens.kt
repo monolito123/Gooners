@@ -53,6 +53,7 @@ import br.com.gooners.pay.core.journal.Journal
 import br.com.gooners.pay.core.today.Today
 import br.com.gooners.pay.core.wording.Wording
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.Instant
@@ -76,6 +77,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -100,6 +102,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -200,10 +203,10 @@ private fun Page(content: @Composable () -> Unit) {
 private fun Title(text: String) = Text(text, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
 
 @Composable
-private fun Hint(text: String) = Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+internal fun Hint(text: String) = Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
 @Composable
-private fun PrimaryButton(text: String, enabled: Boolean = true, onClick: () -> Unit) =
+internal fun PrimaryButton(text: String, enabled: Boolean = true, onClick: () -> Unit) =
     Button(onClick, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = Tokens.TouchMin), colors = filledColors(),
         elevation = filledElevation(), border = controlBorder) { Text(text) }
 
@@ -957,14 +960,18 @@ private fun units(amount: String) = amount.replace('.', ',')
 @Composable
 private fun AssetsTab(vm: MainViewModel) {
     val a by vm.assets.collectAsStateWithLifecycle()
+    val b3 by vm.investments.state.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
+    val order = rememberSaveable(saver = OrderForm.Saver) { OrderForm() }
+    val list = rememberLazyListState()
+    val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val today = LocalDate.now(Brasilia)
     val copy = { label: String, text: String ->
         context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText(label, text))
         Unit
     }
-    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), list, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             Spacer(Modifier.height(8.dp))
             SectionTitle("Cripto")
@@ -1004,12 +1011,19 @@ private fun AssetsTab(vm: MainViewModel) {
                 }
             }
         }
+        val held = b3.portfolio
+        val orders = vm.isOwner && held?.available == true && (b3.questions || b3.profile != null)
+        val card = 3 + a.accounts.size // after the crypto, the conversion and the accounts abroad
         item {
             SectionTitle("Investimentos B3")
-            if (a.portfolio.positions.isEmpty()) Hint("Sem posições. Compre ações, FIIs e ETFs pelo console do parceiro.")
+            held?.let { Wording.shares(it, vm.isOwner) }?.let { Hint(it) }
+            if (orders) {
+                Spacer(Modifier.height(8.dp))
+                OrderCard(vm, b3, order, busy, today)
+            }
         }
-        items(a.portfolio.positions) { p ->
-            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+        items(held?.positions.orEmpty()) { p ->
+            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("${p.ticker} · ${p.quantity}", fontWeight = FontWeight.SemiBold)
                     Hint(p.name)
@@ -1021,10 +1035,18 @@ private fun AssetsTab(vm: MainViewModel) {
                             color = if (it >= 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
                     }
                 }
+                if (orders && b3.draft == null && !b3.questions) TextButton({
+                    order.side = "sell"
+                    order.ticker = p.ticker
+                    order.quantity = p.quantity.toString()
+                    scope.launch { list.animateScrollToItem(card) }
+                }, border = controlBorder) { Text("Vender", Modifier.semantics { contentDescription = "Vender ${p.ticker}" }) }
             }
         }
         // Orders under way, and for a few days those that were not executed.
-        items(a.portfolio.orders.filter { it.status != "settled" && (it.status != "failed" || it.settlesOn >= today.toString()) }) { o -> Hint(Wording.order(o, today)) }
+        val shown = held?.orders.orEmpty().filter { it.status != "settled" && (it.status != "failed" || it.settlesOn >= today.toString()) }
+        if (shown.isNotEmpty()) item { SectionTitle("Ordens") }
+        items(shown) { o -> Hint(Wording.order(o, today)) }
         item {
             TextButton(vm::refreshAssets, border = controlBorder) { Text("Atualizar") }
             Spacer(Modifier.height(16.dp))

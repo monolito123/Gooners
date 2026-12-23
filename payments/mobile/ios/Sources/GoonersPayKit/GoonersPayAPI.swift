@@ -34,6 +34,12 @@ public struct APIError: Error, Sendable, CustomStringConvertible {
     /// The platform is still working on this same request, sent before.
     public var inProgress: Bool { status == 409 && problem?.code == "idempotency_in_progress" }
 
+    /// The platform says no to the request itself: nothing was done, and the next one is another request.
+    public var refusal: Bool { (400..<500).contains(status) && !Self.noAnswer.contains(status) && !inProgress }
+
+    /// Refusals that say nothing of an earlier attempt: a session to renew, a version stopped, a wait.
+    static let noAnswer: Set<Int> = [401, 403, 408, 429]
+
     /// The platform itself answered. An error of its own says that it is there; a gateway's does not.
     var fromPlatform: Bool { status < 500 || problem != nil }
 }
@@ -125,9 +131,6 @@ public final class GoonersPayAPI: Sendable {
     /// How long the app waits for its login before it opens without one (docs/05 §2.5).
     public static let loginTime = Duration.seconds(15)
 
-    /// Refusals that say nothing of an earlier attempt: a session to renew, a version stopped, a wait.
-    private static let noAnswer: Set<Int> = [401, 403, 408, 429]
-
     /// Sends a request to the platform or, with `link`, to the terminal host.
     func send<T: Decodable>(_ method: String, _ path: String, body: Data?, headers: [String: String], via link: TerminalLink? = nil,
                             within limit: Duration? = nil) async throws -> T {
@@ -154,7 +157,10 @@ public final class GoonersPayAPI: Sendable {
             throw e
         }
         await reach?.heard(true)
-        return try Self.decoder.decode(T.self, from: data)
+        guard let out = try? Self.decoder.decode(T.self, from: data) else {
+            throw URLError(.cannotParseResponse) // it says as little as none: what was done is to be asked again
+        }
+        return out
     }
 
     /// With a limit, a request that has no answer after so long fails as one without a connection does.
@@ -177,7 +183,7 @@ public final class GoonersPayAPI: Sendable {
             let _: JSONValue = try await send("GET", "/healthz", body: nil, headers: [:], within: Self.answerTime)
             return true
         } catch {
-            return (error as? APIError)?.fromPlatform ?? (error is DecodingError) // any answer will do
+            return (error as? APIError)?.fromPlatform ?? ((error as? URLError)?.code == .cannotParseResponse) // any answer will do
         }
     }
 
@@ -323,7 +329,7 @@ public final class GoonersPayAPI: Sendable {
                 return out
             } catch let e as APIError {
                 // A refusal is an answer, unless it is about the phone or the moment and not the request.
-                answered = (400..<500).contains(e.status) && !GoonersPayAPI.noAnswer.contains(e.status) && !e.inProgress
+                answered = e.refusal
                 throw e
             }
         }
@@ -345,7 +351,7 @@ public final class GoonersPayAPI: Sendable {
             do {
                 return try await call("GET", "/v1/merchants/\(session.merchantId)/pix-code")
             } catch let e as APIError {
-                return GoonersPayAPI.noAnswer.contains(e.status) || (e.status >= 500 && e.problem?.code != "not_configured") ? kept : nil
+                return APIError.noAnswer.contains(e.status) || (e.status >= 500 && e.problem?.code != "not_configured") ? kept : nil
             } catch {
                 return kept
             }
@@ -385,6 +391,29 @@ public final class GoonersPayAPI: Sendable {
         public func internationalAccounts() async throws -> InternationalAccounts { try await call("GET", "/v1/international/accounts") }
 
         public func portfolio() async throws -> Portfolio { try await call("GET", "/v1/investments/positions") }
+
+        /// A ticker's last price, and what buying or selling so many would come to.
+        public func instrument(_ ticker: String, side: String, quantity: Int64) async throws -> InstrumentQuote {
+            try await call("GET", "/v1/investments/quotes/\(ticker)?side=\(side)&quantity=\(quantity)")
+        }
+
+        /// The merchant's investor profile; nil while nobody has answered the questions.
+        public func investorProfile() async throws -> InvestorProfile? {
+            do {
+                return try await call("GET", "/v1/investments/profile")
+            } catch let e as APIError where e.status == 404 {
+                return nil
+            }
+        }
+
+        public func answerSuitability(_ answers: SuitabilityAnswers) async throws -> InvestorProfile {
+            try await call("PUT", "/v1/investments/profile", body: encode(ProfileUpdate(answers: answers)))
+        }
+
+        /// An order at B3. Asked for again with the same key, it is the same order (docs/02 §1.4).
+        public func invest(_ order: InvestmentRequest, key: String) async throws -> InvestmentOrder {
+            try await call("POST", "/v1/investments/orders", body: encode(order), headers: [GoonersPayAPI.idempotencyKey: key])
+        }
 
         public func quoteConversion(_ req: ConversionRequest) async throws -> Conversion {
             try await call("POST", "/v1/conversions", body: encode(req))

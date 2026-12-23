@@ -2742,6 +2742,9 @@ paths:
       tags: [assets]
       operationId: quoteInstrument
       summary: Last price of a B3 share, unit or BDR, with its lot and whether the session is open
+      description: >
+        With a quantity it also says what buying or selling so many would come to, for a person to
+        see before they decide. A ticker B3 does not list is 422 unlisted_instrument.
       parameters:
         - $ref: "#/components/parameters/ApiVersion"
         - name: ticker
@@ -2749,7 +2752,21 @@ paths:
           required: true
           schema:
             type: string
-            pattern: "^[A-Z]{4}(3|4|5|6|7|8|11|31|32|33|34|35|39)$"
+            pattern: "^[A-Z0-9]{4}(3|4|5|6|7|8|11|31|32|33|34|35|39)$"
+        - name: quantity
+          in: query
+          description: Asks for the estimate of an order for so many.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000000
+        - name: side
+          in: query
+          description: Of the order to estimate.
+          schema:
+            type: string
+            enum: [buy, sell]
+            default: buy
       responses:
         "200":
           description: Quote
@@ -2817,8 +2834,11 @@ paths:
       operationId: createInvestmentOrder
       summary: Buy or sell at B3 through the broker, in standard lots and the fractional market
       description: >
-        A buy is paid from the wallet now; a sale's proceeds arrive at settlement (D+2). A
-        conservative profile cannot buy variable income (409); no profile on file is 404.
+        A buy is paid from the wallet now; a sale's proceeds arrive at settlement (D+2). Without a
+        profile on file the answer is 404 investor_profile_missing. A conservative profile cannot
+        buy variable income (409 investor_profile_unsuitable). Outside B3's session it is 409
+        market_closed, except in the sandbox, which trades at any hour. A ticker B3 does not list
+        is 422 unlisted_instrument.
 
 
         While the broker has not said what became of the order it is processing: a buy has the last
@@ -2846,6 +2866,7 @@ paths:
                 quantity:
                   type: integer
                   minimum: 1
+                  maximum: 1000000
       responses:
         "201":
           description: Executed, or processing while the broker has not said so, or failed and given back
@@ -5962,7 +5983,7 @@ components:
           enum: [share, unit, bdr]
         lot:
           type: integer
-          description: 100 for shares (the rest trades in the fractional market, ticker + "F"); 1 for units and BDRs.
+          description: 100 for shares and the units made of them (the rest trades in the fractional market, ticker + "F"); 1 for ETFs, FIIs and BDRs.
         last:
           $ref: "#/components/schemas/DecimalString"
         change:
@@ -5971,6 +5992,37 @@ components:
           $ref: "#/components/schemas/Timestamp"
         market_open:
           type: boolean
+        opens_at:
+          description: When the session opens next; only while it is closed.
+          $ref: "#/components/schemas/Timestamp"
+        estimate:
+          $ref: "#/components/schemas/OrderEstimate"
+    OrderEstimate:
+      type: object
+      description: >
+        What an order for the quantity asked about comes to at the last price. The order trades at
+        the market, so its amounts can differ.
+      required: [side, quantity, gross, fees, total, settles_on]
+      properties:
+        side:
+          type: string
+          enum: [buy, sell]
+        quantity:
+          type: integer
+        gross:
+          $ref: "#/components/schemas/MinorUnits"
+        fees:
+          description: B3's trading and settlement fees.
+          $ref: "#/components/schemas/MinorUnits"
+        total:
+          description: What a buy takes from the wallet, or what a sale's settlement credits.
+          $ref: "#/components/schemas/MinorUnits"
+        set_aside:
+          description: Buys only. What the wallet sets aside until the broker answers; the difference comes back.
+          $ref: "#/components/schemas/MinorUnits"
+        settles_on:
+          type: string
+          format: date
     SuitabilityAnswers:
       type: object
       required: [horizon, tolerance, experience]
@@ -6073,12 +6125,15 @@ components:
             - type: "null"
     Portfolio:
       type: object
-      required: [object, merchant_id, positions, orders]
+      required: [object, merchant_id, available, positions, orders]
       properties:
         object:
           const: portfolio
         merchant_id:
           $ref: "#/components/schemas/Id"
+        available:
+          type: boolean
+          description: Whether orders can be placed. Without a broker the platform has no prices and takes no orders.
         positions:
           type: array
           items:

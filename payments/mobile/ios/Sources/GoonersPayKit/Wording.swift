@@ -192,14 +192,119 @@ public enum Wording {
         }
     }
 
+    /// What stands above the shares, when that takes words: there are none, or this phone orders none.
+    public static func shares(_ held: Portfolio, owner: Bool) -> String? {
+        if held.available == false { return "A goonersPAY ainda não oferece a B3 na sua loja." }
+        if !owner { return "Comprar e vender ações, FIIs, ETFs e BDRs é no celular do dono." }
+        return held.positions.isEmpty ? "Sem ações, FIIs, ETFs ou BDRs por enquanto." : nil
+    }
+
+    /// The suitability questions (Resolução CVM 30) and their answers, 0 to 2. The console asks the same.
+    public static let suitability: [(name: String, words: [String])] = [
+        ("horizon", ["Por quanto tempo o dinheiro pode ficar investido?", "Menos de 1 ano", "1 a 3 anos", "Mais de 3 anos"]),
+        ("tolerance", ["Quanto de perda você aceita?", "Não aceito perder", "Aceito alguma perda", "Aceito grandes oscilações"]),
+        ("experience", ["Experiência com renda variável", "Nenhuma", "Alguma", "Ampla"]),
+    ]
+
+    public static let notATicker = "Não encontramos este código. Os da B3 têm quatro letras ou números e a classe, como PETR4, B3SA3 ou BOVA11."
+    public static let notAQuantity = "Digite quantas, em número inteiro: de 1 a 1.000.000."
+    public static let notUnits = "Digite a quantia com vírgula nos decimais, por exemplo 0,5 ou 1.234,56."
+    public static let conservative = "Seu perfil é conservador: ações, FIIs, ETFs e BDRs podem perder valor. Você pode vender o que tem."
+
+    /// What to know about an order before confirming it, or confirming it again.
+    public static func standing(_ s: Investments.Standing) -> String? {
+        switch s {
+        case .priced: nil
+        case .renewed: "O preço da tela tinha mais de dois minutos. Este é o novo: confira e confirme."
+        case .unanswered: "Ainda não se sabe se a ordem foi feita: a resposta não chegou. O app procura por ela. "
+            + "Se confirmar de novo, é a mesma ordem, e ela não é feita duas vezes."
+        case .notReceived: "A ordem não chegou à goonersPAY: nada foi comprado nem vendido. Confirme de novo se ainda quiser."
+        }
+    }
+
+    /// The owner gave up on an order whose answer was lost.
+    public static let orderLeft = "A ordem pode ter sido feita. Antes de pedir outra, confira em Ordens."
+
+    /// "hoje às 14:32", "28/12 às 10:00": a moment as the API sends it, by the phone's clock.
+    public static func moment(_ iso: String, now: Date, zone: TimeZone) -> String? {
+        guard let t = ISO8601DateFormatter().date(from: iso) else { return nil }
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = zone
+        let parts: Set<Calendar.Component> = [.year, .month, .day, .hour, .minute]
+        let at = cal.dateComponents(parts, from: t)
+        return day(Self.iso(at), today: cal.dateComponents(parts, from: now)) + String(format: " às %02d:%02d", at.hour ?? 0, at.minute ?? 0)
+    }
+
+    /// The price an estimate was made at, and when it was the last one.
+    public static func lastPrice(_ q: InstrumentQuote, now: Date = Date(), zone: TimeZone = .current) -> String {
+        sharePrice(q.last) + (moment(q.at, now: now, zone: zone).map { " (\($0))" } ?? "")
+    }
+
+    /// "38.5" as "R$ 38,50", and a price with more decimals with up to four of them.
+    public static func sharePrice(_ last: String) -> String {
+        let parts = last.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
+        var places = parts.count > 1 ? String(parts[1].prefix(4)) : ""
+        while places.hasSuffix("0") { places.removeLast() }
+        while places.count < 2 { places += "0" }
+        guard let centavos = Int64(parts[0] + places.prefix(2)) else { return last }
+        return Money(centavos).format() + places.dropFirst(2)
+    }
+
+    /// What an order moves, before anybody commits to it.
+    public static func orderCost(_ e: OrderEstimate, today: DateComponents) -> String {
+        e.side == "buy" ? "Sai da conta: cerca de \(Money(e.total).format())"
+            : "Entra na conta: cerca de \(Money(e.total).format()), \(on(e.settlesOn, today))"
+    }
+
+    /// What to know before ordering: when B3 opens, or that the price is not a promise.
+    public static func orderTerms(_ q: InstrumentQuote, _ e: OrderEstimate, now: Date = Date(), zone: TimeZone = .current) -> String {
+        if !q.marketOpen { return "A B3 está fechada. " + opens(q.opensAt, now, zone) }
+        let price = "A ordem é feita pelo preço do momento."
+        guard e.side == "buy" else { return price }
+        return price + " Até a corretora responder, \(Money(e.setAside ?? e.total).format()) ficam reservados, e a diferença volta."
+    }
+
+    private static func opens(_ at: String?, _ now: Date, _ zone: TimeZone) -> String {
+        guard let m = at.flatMap({ moment($0, now: now, zone: zone) }) else { return "Tente no próximo pregão." }
+        return "Ela abre \(m.first!.isNumber ? "em \(m)" : m)."
+    }
+
+    /// "amanhã", or "em 28/12".
+    private static func on(_ iso: String, _ today: DateComponents) -> String {
+        let d = day(iso, today: today)
+        return d.first?.isNumber == true ? "em \(d)" : d
+    }
+
     /// An order at B3, in a line (docs/09 §5).
     public static func order(_ o: InvestmentOrder, today: DateComponents) -> String {
-        let what = "\(o.side == "buy" ? "Compra" : "Venda") de \(o.quantity) \(o.ticker): "
-        return switch o.status {
-        case "processing": what + "em processamento"
-        case "failed": what + "não executada"
-        case "settled": what + "liquidada"
-        default: what + "liquida \(day(o.settlesOn ?? "", today: today))"
+        let now = switch o.status {
+        case "processing": "em processamento"
+        case "failed": "não executada"
+        case "settled": "liquidada"
+        default: "liquida \(day(o.settlesOn ?? "", today: today))"
+        }
+        return "\(o.side == "buy" ? "Compra" : "Venda") de \(o.quantity) \(o.ticker): \(now)" + (o.partial == true ? " (só uma parte)" : "")
+    }
+
+    /// What became of an order at B3, to the person who placed it.
+    public static func orderDone(_ o: InvestmentOrder, today: DateComponents) -> String {
+        let buy = o.side == "buy", total = Money(o.total).format()
+        switch o.status {
+        case "processing":
+            return "Em processamento: a resposta da corretora ainda não chegou. " + (buy ? "O valor fica reservado" : "As ações ficam reservadas")
+                + ", e o app avisa aqui. Não peça de novo."
+        case "failed":
+            let why = switch o.failureReason {
+            case "refused": "A corretora não aceitou o pedido. "
+            case "not_received": "O pedido não chegou à corretora. "
+            case "canceled": "A operação da goonersPAY encerrou o pedido. "
+            default: ""
+            }
+            return (buy ? "A compra não foi feita. " : "A venda não foi feita. ") + why + (buy ? "O valor voltou para o saldo." : "As ações continuam na carteira.")
+        default:
+            let done = buy ? "Comprado: \(o.quantity) \(o.ticker) por \(total)."
+                : "Vendido: \(o.quantity) \(o.ticker). O dinheiro, \(total), \(o.status == "settled" ? "já está na conta" : "entra na conta \(on(o.settlesOn ?? "", today))")."
+            return done + (o.partial == true ? " Só esta parte foi negociada; o resto \(buy ? "voltou para o saldo" : "continua na carteira")." : "")
         }
     }
 
@@ -232,8 +337,18 @@ public enum Wording {
     }
 
     /// An API failure as a calm sentence.
-    public static func calm(status: Int, detail: String?, zone: TimeZone = .current) -> String {
+    public static func calm(status: Int, detail: String?, zone: TimeZone = .current, code: String? = nil, now: Date = Date()) -> String {
         let d = detail ?? ""
+        switch code {
+        case "market_closed":
+            let at = d.range(of: " at ", options: .backwards).map { String(d[$0.upperBound...]) }
+            return "A B3 está fechada. Nada foi pedido. " + opens(at, now, zone)
+        case "unlisted_instrument": return notATicker
+        case "investor_profile_missing": return "Falta o perfil de investidor. Nada foi pedido. O dono responde três perguntas em Ativos."
+        case "investor_profile_unsuitable": return conservative + " Se isso mudou, responda as perguntas de novo."
+        case "not_configured": return "A goonersPAY ainda não oferece isto na sua loja. Nada foi feito."
+        default: break
+        }
         if d.contains("payouts are frozen") { return frozen(d, zone) }
         if status == 409, d.contains("root key") {
             return "A chave da loja está sendo trocada. Até lá, só entram aparelhos com o código que o suporte entrega ao dono."
@@ -248,6 +363,7 @@ public enum Wording {
         if d.contains("within the merchant's limit") {
             return "O valor passa do que pode ser antecipado agora. Nada foi cobrado. Use um valor menor ou espere a data das vendas."
         }
+        if d.contains(" held, ") { return "Você não tem tantas na carteira. Nada foi vendido." }
         if d.contains("insufficient funds") || d.contains("holds less than") { return "Saldo insuficiente. Nada foi cobrado. Use um valor menor." }
         if let r = d.range(of: " trades at least ") {
             let least = d[r.upperBound...].replacingOccurrences(of: " and ", with: " e ").replacingOccurrences(of: #"(\d)\.(\d)"#, with: "$1,$2", options: .regularExpression)

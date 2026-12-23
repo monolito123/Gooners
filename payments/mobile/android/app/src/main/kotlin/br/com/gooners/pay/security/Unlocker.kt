@@ -11,8 +11,13 @@ import kotlinx.coroutines.sync.withLock
 /** The user dismissed the biometric prompt. */
 class UnlockCancelled : Exception("Autenticação cancelada")
 
-/** Why the app asks the user to authenticate. */
-enum class UnlockReason { KEYS, PAYOUT }
+/** Why the app asks the user to authenticate, in the prompt's words. */
+enum class UnlockReason(val title: String, val why: String) {
+    KEYS("Desbloquear goonersPAY", "Confirme que é você para continuar vendendo"),
+    PAYOUT("Confirmar saque", "Confirme que é você para enviar o dinheiro"),
+    CONVERSION("Confirmar conversão", "Confirme que é você para trocar o dinheiro"),
+    ORDER("Confirmar ordem na B3", "Confirme que é você para comprar ou vender"),
+}
 
 /**
  * Bridges code that needs the user's biometrics (a key unwrap, a payout) and the activity that

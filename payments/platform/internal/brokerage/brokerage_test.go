@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,7 +14,8 @@ import (
 )
 
 func TestTickersAndLots(t *testing.T) {
-	for ticker, kind := range map[string]string{"PETR4": "share", "vale3": "share", "BOVA11": "unit", "HGLG11": "unit", "AAPL34": "bdr", "PETR4F": "share"} {
+	for ticker, kind := range map[string]string{"PETR4": "share", "vale3": "share", "BOVA11": "unit", "HGLG11": "unit", "AAPL34": "bdr", "PETR4F": "share",
+		"B3SA3": "share", "M1TA34": "bdr", "B5P211": "unit", "KLBN11F": "unit"} {
 		in, err := Parse(ticker)
 		if err != nil || in.Kind != kind {
 			t.Errorf("%s: %+v %v", ticker, in, err)
@@ -33,8 +35,23 @@ func TestTickersAndLots(t *testing.T) {
 		t.Fatalf("fractional only %+v", l)
 	}
 	bova, _ := Parse("BOVA11")
-	if l := bova.Legs(3); len(l) != 1 || l[0].Ticker != "BOVA11" || l[0].Quantity != 3 {
-		t.Fatalf("units %+v", l)
+	if l := bova.Legs(130); len(l) != 1 || l[0] != (Order{Ticker: "BOVA11", Quantity: 130}) {
+		t.Fatalf("a fund's %+v", l)
+	}
+	klbn, _ := Parse("KLBN11")
+	if l := klbn.Legs(130); len(l) != 2 || l[0] != (Order{Ticker: "KLBN11", Quantity: 100}) || l[1] != (Order{Ticker: "KLBN11F", Quantity: 30}) {
+		t.Fatalf("a unit's %+v", l)
+	}
+	// The sandbox's broker takes what B3 would.
+	m := NewMemory()
+	for i, x := range []struct {
+		ticker   string
+		quantity int64
+		ok       bool
+	}{{"KLBN11", 100, true}, {"KLBN11", 130, false}, {"KLBN11F", 30, true}, {"KLBN11F", 100, false}, {"KLBN11", 30, false}, {"BOVA11", 130, true}, {"BOVA11F", 1, false}} {
+		if _, err := m.Place(t.Context(), Order{ClientID: fmt.Sprint(i), Ticker: x.ticker, Side: "buy", Quantity: x.quantity}); (err == nil) != x.ok {
+			t.Errorf("%d %s: %v", x.quantity, x.ticker, err)
+		}
 	}
 }
 
@@ -52,6 +69,13 @@ func TestCalendar(t *testing.T) {
 	}
 	if DefaultSession.IsOpen(at("2026-10-31 12:00")) || DefaultSession.IsOpen(at("2026-12-24 12:00")) || DefaultSession.IsOpen(at("2026-11-20 12:00")) {
 		t.Fatal("Saturday, 24 December and Consciência Negra are closed")
+	}
+	// The next session: later today, tomorrow once it has begun, and after what is closed.
+	for when, opens := range map[string]string{"2026-10-30 09:59": "2026-10-30 10:00", "2026-10-30 10:00": "2026-11-03 10:00", "2026-10-31 12:00": "2026-11-03 10:00",
+		"2026-11-03 18:00": "2026-11-04 10:00", "2026-12-23 20:00": "2026-12-28 10:00", "2026-12-30 23:59": "2027-01-04 10:00"} {
+		if got := DefaultSession.Opens(at(when).UTC()); !got.Equal(at(opens)) {
+			t.Errorf("after %s it opens at %s, want %s", when, got, opens)
+		}
 	}
 	// Thursday 29 October 2026 settles on Monday 2 November? No: 2 November is a holiday, so Tuesday 3.
 	if s := Settlement(at("2026-10-29 11:00")).Format("2006-01-02"); s != "2026-11-03" {
@@ -75,8 +99,8 @@ func TestMemoryAndHTTP(t *testing.T) {
 	if again, _ := m.Place(ctx, Order{ClientID: "o1", Ticker: "VALE3", Quantity: 1}); again != e {
 		t.Fatal("idempotent")
 	}
-	if _, err := m.Quote(ctx, "ZZZZ3"); err == nil {
-		t.Fatal("an unknown ticker")
+	if _, err := m.Quote(ctx, "ZZZZ3"); !errors.Is(err, ErrUnlisted) {
+		t.Fatalf("an unknown ticker: %v", err)
 	}
 	if _, err := m.Place(ctx, Order{ClientID: "o2", Ticker: "ZZZZ3", Side: "buy", Quantity: 1}); !errors.Is(err, ErrRefused) {
 		t.Fatalf("an order for one is refused: %v", err)
@@ -126,6 +150,53 @@ func TestMemoryAndHTTP(t *testing.T) {
 	}
 	if _, err := (&Brapi{BaseURL: srv.URL}).Quote(ctx, "PETR4"); err == nil {
 		t.Fatal("brapi without a token")
+	}
+}
+
+// What brapi.dev answers (as seen on 2026-12-23, and as its OpenAPI documents), as a quote.
+func TestBrapi(t *testing.T) {
+	status, body := 200, ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+	b := &Brapi{BaseURL: srv.URL, Token: "tk"}
+	petr := func(price, change, more string) string {
+		return `{"results":[{"symbol":"PETR4","shortName":"PETR4","longName":"Petroleo Brasileiro SA Pfd","currency":"BRL","regularMarketPrice":` + price +
+			`,"regularMarketChangePercent":` + change + `,"regularMarketTime":"2026-12-22T21:00:00.000Z"` + more + `}]}`
+	}
+	at := time.Date(2026, 12, 22, 21, 0, 0, 0, time.UTC)
+	for _, x := range []struct {
+		status int
+		body   string
+		want   Quote
+		err    error // nil with an empty want: any other error
+	}{
+		{200, petr("40.8", "-1.85", ""), Quote{"PETR4", "Petroleo Brasileiro SA Pfd", "40.80", "-1.85", at}, nil}, // the short name is only the ticker
+		{200, petr("0.123456", "-1e-7", `,"shortName":"PETROBRAS PN"`), Quote{"PETR4", "PETROBRAS PN", "0.1235", "0.00", at}, nil},
+		{200, petr("41", "null", ""), Quote{"PETR4", "Petroleo Brasileiro SA Pfd", "41.00", "", at}, nil},
+		{200, petr("null", "null", ""), Quote{}, nil}, // it has not traded
+		{200, petr("7.5", "0", `,"currency":"USD"`), Quote{}, nil},
+		{200, `{"results":[{"symbol":"PETR4","longName":"Petroleo Brasileiro SA Pfd","currency":"BRL","regularMarketPrice":7.5,"regularMarketTime":null}]}`, Quote{}, nil}, // a price of nobody knows when
+		{200, `{"results":[]}`, Quote{}, ErrUnlisted},
+		{404, `{"error":true,"message":"Recurso não encontrado","code":"NOT_FOUND"}`, Quote{}, ErrUnlisted},
+		{401, `{"error":true,"message":"Token de autenticação não fornecido.","code":"MISSING_TOKEN"}`, Quote{}, nil},
+		{429, `{"error":true,"message":"Limite de requisições excedido","code":"RATE_LIMIT"}`, Quote{}, nil},
+	} {
+		status, body = x.status, x.body
+		got, err := b.Quote(t.Context(), "petr4f")
+		if got != x.want || (err == nil) != (x.want != Quote{}) || errors.Is(err, ErrUnlisted) != (x.err != nil) {
+			t.Errorf("%d %s:\n%+v %v", x.status, x.body, got, err)
+		}
+	}
+	status, body = 404, `{"error":"unknown"}`
+	if _, err := (&Client{BaseURL: srv.URL}).Quote(t.Context(), "ZZZZ3"); !errors.Is(err, ErrUnlisted) {
+		t.Errorf("a broker that does not know it: %v", err)
+	}
+	status = 500
+	if _, err := (&Client{BaseURL: srv.URL}).Quote(t.Context(), "PETR4"); err == nil || errors.Is(err, ErrUnlisted) {
+		t.Errorf("a broker in trouble: %v", err)
 	}
 }
 

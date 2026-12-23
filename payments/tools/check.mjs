@@ -576,6 +576,9 @@ if (existsSync(consoleFormat)) {
   const qty = { '0,5': '0.5', '1.234,56': '1234.56', '0.001': '0.001', '1.5': '1.5', '100.00': '100.00', '1.000.000': '1000000' };
   check(Object.entries(qty).every(([k, v]) => f.parseQuantity(k) === v) && ['1.000', '12.345', '', '-1', '1,2,3'].every((k) => f.parseQuantity(k) === null),
     'parseQuantity refuses an amount that could be a thousand or one ("1.000")');
+  const shares = { '150': 150, ' 1 ': 1, '1.000': 1000, '1.000.000': 1000000 };
+  check(Object.entries(shares).every(([k, v]) => f.parseShares(k) === v) && ['', '0', '-1', '1,5', '1.5', '10.00', '1.000.001', '99999999999999999999', 'dez'].every((k) => f.parseShares(k) === null),
+    'parseShares takes "1.000" for a thousand, since nobody buys a part of a share, and refuses what is no whole number');
   const compact = { 0: 'R$ 0', 90000: 'R$ 900', 99950: 'R$ 1 mil', 149999: 'R$ 1,5 mil', 250000: 'R$ 2,5 mil', 1000000: 'R$ 10 mil', 1234000: 'R$ 12 mil',
     99999999: 'R$ 1 mi', 125000000: 'R$ 1,3 mi', 1500000000: 'R$ 15 mi' };
   check(Object.entries(compact).every(([k, v]) => f.compact(Number(k)) === v), 'compact axis labels match the app cores');
@@ -602,6 +605,19 @@ if (existsSync(consoleFormat)) {
     check(same(w, k) && same(w, s) && same(Object.keys(w), types), 'the console and both apps have the same words for every adjustment a statement can list');
     const claim = words('platform/internal/console/static/claim/claim.js', /const CHANGES = \{([\s\S]*?)\n\};/, /(\w+): '([^']*)'/g);
     check(same(Object.keys(claim), types) && same([...content('kind-7712.adjustment.schema.json').type.enum].sort(), types), 'each of them has a signed note (kind 7712), and the receipt page has words for it');
+  }
+  {
+    // The three suitability questions: each line is a name, the question and its three answers.
+    const questions = (file, block) => (readFileSync(join(root, ...file.split('/')), 'utf8').match(block)?.[1] ?? '').trim().split('\n')
+      .map((line) => [line.match(/\w+/)?.[0], [...line.matchAll(/(["'])(.*?)\1/g)].map((m) => m[2]).filter((w) => !/^[a-z]+$/.test(w))]);
+    const [w, k, s] = [
+      questions('platform/internal/console/static/app.js', /const SUITABILITY = \{([\s\S]*?)\n\};/),
+      questions('mobile/android/core/src/main/kotlin/br/com/gooners/pay/core/wording/Wording.kt', /val suitability = listOf\(([\s\S]*?)\n {4}\)/),
+      questions('mobile/ios/Sources/GoonersPayKit/Wording.swift', /let suitability: [^=]*= \[([\s\S]*?)\n {4}\]/),
+    ];
+    const asked = Object.keys(openapi.components.schemas.SuitabilityAnswers.properties);
+    check(same(w, k) && same(w, s) && same(w.map(([name]) => name).sort(), asked.sort()) && w.every(([, words]) => words.length === 4),
+      'the console and both apps ask the same three suitability questions, those of the API, with the same answers');
   }
   check(same(f.ticks(0), [0, 10000]) && same(f.ticks(50), [0, 100]) && same(f.ticks(12000), [0, 5000, 10000, 15000]) && same(f.ticks(1000000), [0, 500000, 1000000])
     && same(f.ticks(1200000), [0, 500000, 1000000, 1500000]) && same(f.axis(24), [0, 6, 12, 18, 23]) && same(f.axis(7), [0, 1, 2, 3, 4, 5, 6]) && same(f.axis(30), [0, 6, 12, 18, 24, 29]),

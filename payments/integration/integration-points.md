@@ -397,7 +397,7 @@ The exchanges' settings:
 **32. B3.** `internal/brokerage.Client` speaks a contract:
 
 ```
-GET  {BROKER_URL}/quotes/{ticker}  → Quote
+GET  {BROKER_URL}/quotes/{ticker}  → Quote       (404 when B3 does not list it)
 POST {BROKER_URL}/orders           → Execution   (the same client_id trades once; 422 refused)
 GET  {BROKER_URL}/orders/{client_id} → Execution (404 never received, 409 still open, 422 refused)
 ```
