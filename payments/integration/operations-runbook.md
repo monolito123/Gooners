@@ -16,7 +16,7 @@ Who ran it comes from the company's identity provider. Run `platform login` once
 
 | When | What | How |
 |------|------|-----|
-| Every minute | Payments, cancellations and refunds a stopped server left halfway (§4.17), Pix whose notification never came (§4.8), Pix charges nobody paid in time and Pix that arrived too late (§4.18), crypto deposits and the sale of crypto payments, payouts, trades and transfers whose outcome nobody told (§4.19), scheduled receivable releases, receipts the signer owes, dispute deadlines and their two reminders (§4.6), recovery of what merchants owe (from their wallets, then their reserves), reserves past their 90 days | `platform serve`. One replica runs them at a time (lease in `job_leases`) |
+| Every minute | Payments, cancellations and refunds a stopped server left halfway (§4.17), Pix whose notification never came (§4.8), Pix charges nobody paid in time and Pix no sale was waiting for (§4.18), crypto deposits and the sale of crypto payments, payouts, trades and transfers whose outcome nobody told (§4.19), scheduled receivable releases, receipts the signer owes, dispute deadlines and their two reminders (§4.6), recovery of what merchants owe (from their wallets, then their reserves), reserves past their 90 days | `platform serve`. One replica runs them at a time (lease in `job_leases`) |
 | Every hour | The audit trail: its new rows to write-once storage, and its head signed and published (§6) | Automatic. `platform audit-verify` compares the trail with what was published; so does the job, every night |
 | 06:00 | Pix reconciliation of the previous day against `GET /pix`, and a look at every Pix of the last 100 days with a return, for returns nobody told the platform about | Automatic. Re-run the first with `platform recon-pix -tenant … -date YYYY-MM-DD` |
 | When the sponsor's settlement report arrives | Card settlement reconciliation | `platform recon-card -tenant … -report <report id> -date … -file report.csv` |
@@ -348,9 +348,9 @@ If a customer still sees the charge after a week, take the authorization's RRN t
 
 **`goonerspay_payments_interrupted` or `processing_error` is rising.** Servers stop in the middle of sales. Look for restarts and for a deploy that kills a server before its requests end (it needs 15 seconds after `SIGTERM`), and for database errors under `capture`.
 
-### 4.18 Pix that arrived after their payment had ended
+### 4.18 Pix that no sale was waiting for
 
-A customer can pay a Pix charge in the same second the merchant cancels it, or pay it twice. The platform never gives that money to the merchant: it sends it back to the payer by itself, tells the partner (`payment_intent.late_payment`) and shows it on the payment (`late_payments`). **Do not refund it by hand**, or the customer is paid twice.
+**After its payment had ended.** A customer can pay a Pix charge in the same second the merchant cancels it, or pay it twice. The platform never gives that money to the merchant: it sends it back to the payer by itself, tells the partner (`payment_intent.late_payment`) and shows it on the payment (`late_payments`). **Do not refund it by hand**, or the customer is paid twice.
 
 - **"I paid and the shop says it was canceled."** Open the payment. `pending`: the bank is returning it. `returned`: it is in the account it came from; the customer's bank shows it as a *devolução*. An empty `late_payments` means that no Pix arrived for this payment: ask the customer for the receipt's end-to-end ID and look for it at the PSP.
 - **`goonerspay_pix_returns_unanswered`.** The PSP does not end the devolução. The platform asks again every minute under the same ID. Read the reason in the logs (`send Pix back`) and open a ticket with the PSP.
@@ -358,6 +358,25 @@ A customer can pay a Pix charge in the same second the merchant cancels it, or p
   - The customer took the goods: give the money to the merchant with `platform recon-allocate -tenant T -amount N -to liability.merchant_wallet.mer_… -reason "…"`.
   - Otherwise pay the customer back another way, to an account in the same name and tax ID as the payer's, and allocate the amount to `asset.settlement_bank`.
 - **`goonerspay_pix_charges_overdue`.** The PSP did not say whether a charge whose time is over was paid. Until it does, the payment stays `requires_action`. Read the reason in the logs (`end unpaid Pix charges`); it is usually the PSP's API, or a missing `cob.write` scope.
+
+**With nobody's name on it** (`unidentified_pix`, platform tenant). A Pix says which charge or which shop's static code it pays in its `txid`. One whose `txid` is missing or unknown, that paid a closed shop's code, or that is above the most one payment may be, is no sale yet. Its money waits in the platform's own books. The exception says why, and what the payer wrote.
+
+1. Look the Pix up at the PSP by its end-to-end ID, the exception's `reference`: who paid, from which bank, and when. A shop that misses a payment finds the same ID on its customer's receipt.
+2. Record whose it is, which also closes the exception:
+
+```bash
+# Its payer's: the platform asks the PSP to pay it back
+platform pix-decide -id E18236120202610291812s0a7f3c9b21 -as returned -reason "sent to the key by mistake, ticket 911" -actor ana@goonerspay.example
+# A shop's: it becomes a sale, with its fee, its receipt and the partner's webhook
+platform pix-decide -id E18236120202610291812s0a7f3c9b21 -as credited -merchant mer_… -reason "for order 7, the shop and the payer agree, ticket 911" -actor ana@goonerspay.example
+# The platform's own, moved between its accounts
+platform pix-decide -id E18236120202610291812s0a7f3c9b21 -as own -reason "reais for payouts" -actor ana@goonerspay.example
+```
+
+- **Credit it only when the shop and the payer say the same**, and never on the word of somebody who sent you a receipt: the money leaves for good with the shop's next payout. Otherwise return it.
+- **Do not return it on the PSP's own screens.** `returned` uses one ID per Pix, so it never pays twice. A return made there anyway, or by the payer's bank (MED), is booked by itself, and closes the exception once nothing is left.
+- **It comes back to the queue** when the payer's bank refuses the return. Ask the payer for another account in the same name and tax ID, pay it from there, and close it as `own` with that in the reason.
+- **A shop's customer paid its static code twice, or the wrong amount.** That money is the shop's, and only the shop returns it, with a refund. The platform never does it by itself: anybody can make a second code with the same `txid`, pay it one centavo and wait for the money of a real sale.
 
 ### 4.19 Something without an outcome
 
@@ -438,7 +457,7 @@ platform recon-resolve -tenant T -id 17 -resolution "allocated to the merchant, 
 | `unmatched_chargeback` | A chargeback settled before its notice arrived | Import the notice, then allocate the suspense to `liability.scheme_payable.<brand>` |
 | `unexpected_reversal` | The scheme reversed a chargeback the platform has not seen won | Import the `won` notice, then allocate to `asset.scheme_receivable.<brand>` |
 | `unsettled_capture` | A capture two to seven days old is in no report | Ask the sponsor. Usually a late batch; it clears when the report arrives |
-| `unidentified_pix` | A Pix arrived without a known `txid` (a transfer to the key, a static QR) | Return it with a devolução, or allocate it to the right merchant |
+| `unidentified_pix` | A Pix arrived that names no charge and no shop, or that may not be a sale (platform tenant) | §4.18: return it, or credit the shop it was meant for, with `pix-decide`, which closes this. Closed by hand, its money stays in suspense and nothing asks about it again |
 | `not_at_psp` | The ledger credited a Pix the PSP does not know | A P1 with the PSP: the merchant was paid for money nobody can find |
 | `pix_not_returned` | A Pix arrived after its payment had ended, and could not be returned to the payer | §4.18: its money is in suspense |
 | `replay_failed` | Replaying a Pix through the normal path failed | Read the detail; fix and re-run `recon-pix` |

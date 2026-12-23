@@ -112,8 +112,7 @@ func (s *Service) OnPix(ctx context.Context, hint apipix.Pix) error {
 	var tenantID, id string
 	err = s.pool.QueryRow(ctx, `SELECT tenant_id::text, id FROM payment_intents WHERE pix_txid = $1`, p.TxID).Scan(&tenantID, &id)
 	if errors.Is(err, pgx.ErrNoRows) {
-		s.log.Warn("pix for unknown txid", "txid", p.TxID, "e2e", p.EndToEndID)
-		return nil // not ours; acknowledge so the PSP stops retrying
+		return s.placePix(ctx, p) // it paid a static code, or nothing the platform knows
 	}
 	if err != nil {
 		return err // the PSP sends it again
@@ -190,8 +189,12 @@ func (s *Service) receivePix(ctx context.Context, pi *Intent, p *apipix.Pix) err
 // applyDevolucoes settles Pix refunds whose final status arrived with the webhook, and
 // applies returns the payer's PSP made under the MED.
 func (s *Service) applyDevolucoes(ctx context.Context, pi *Intent, p *apipix.Pix) error {
+	before, err := s.returnedBefore(ctx, pi, p)
+	if err != nil {
+		return err
+	}
 	for _, d := range p.Devolucoes {
-		if d.Status != apipix.DevolucaoDevolvido && d.Status != apipix.DevolucaoNaoRealizado {
+		if before[d.ID] || d.Status != apipix.DevolucaoDevolvido && d.Status != apipix.DevolucaoNaoRealizado {
 			continue
 		}
 		if isMED(d) {
@@ -327,13 +330,14 @@ func (s *Service) bookLostPix(ctx context.Context, from, end time.Time) (int, er
 	}
 	// Of two Pix for one payment the first is the sale, and the second goes back.
 	slices.SortStableFunc(list, func(a, b apipix.Pix) int { return strings.Compare(a.Horario, b.Horario) })
-	txids, e2es := make([]string, len(list)), make([]string, len(list))
+	e2es := make([]string, len(list))
 	for i, p := range list {
-		txids[i], e2es[i] = p.TxID, p.EndToEndID
+		e2es[i] = p.EndToEndID
 	}
-	// Pix for a payment of ours that were neither credited nor sent back.
-	rows, err := s.pool.Query(ctx, `SELECT x.e2e FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS x (txid, e2e, n) JOIN payment_intents p ON p.pix_txid = x.txid
-		WHERE p.pix_e2e IS DISTINCT FROM x.e2e AND NOT EXISTS (SELECT 1 FROM pix_returns r WHERE r.end_to_end_id = x.e2e) ORDER BY x.n`, txids, e2es)
+	// Those that were neither credited nor sent back, and do not wait for operations.
+	rows, err := s.pool.Query(ctx, `SELECT x.e2e FROM unnest($1::text[]) WITH ORDINALITY AS x (e2e, n)
+		WHERE NOT EXISTS (SELECT 1 FROM payment_intents p WHERE p.pix_e2e = x.e2e) AND NOT EXISTS (SELECT 1 FROM pix_returns r WHERE r.end_to_end_id = x.e2e)
+			AND NOT EXISTS (SELECT 1 FROM unidentified_pix u WHERE u.end_to_end_id = x.e2e) ORDER BY x.n`, e2es)
 	if err != nil {
 		return 0, err
 	}
@@ -407,6 +411,9 @@ func (s *Service) FindLostReturns(ctx context.Context, now time.Time) (int, erro
 		return 0, err
 	}
 	for _, r := range left {
+		if r.paymentIntent == "" {
+			continue // OnPix books what comes back of a Pix that waits for operations
+		}
 		if err := s.unmatchedReturn(ctx, r); err != nil {
 			return 0, err
 		}
@@ -414,7 +421,8 @@ func (s *Service) FindLostReturns(ctx context.Context, now time.Time) (int, erro
 	return len(open), nil
 }
 
-// A returnedPix is a devolução the PSP paid, for a Pix of tenant's payment.
+// A returnedPix is a devolução the PSP paid, for a Pix of tenant's payment. A Pix that waits for
+// operations has no payment.
 type returnedPix struct {
 	tenant, paymentIntent, txid, e2e, devolucao string
 	amount                                      int64
@@ -424,18 +432,23 @@ func unmatchedReturnKey(e2e, devolucaoID string) string {
 	return "pix-unmatched-return:" + e2e + ":" + devolucaoID
 }
 
-// unbookedReturns are those of the returns that belong to a payment and that no journal, refund
-// or pix_returns row accounts for.
+// unbookedReturns are those of the returns that belong to a payment, or to a Pix that waits for
+// operations or for the return they asked for, and that no journal, refund or pix_returns row
+// accounts for.
 func (s *Service) unbookedReturns(ctx context.Context, rs []returnedPix) ([]returnedPix, error) {
 	txids, e2es, ids, amounts := make([]string, len(rs)), make([]string, len(rs)), make([]string, len(rs)), make([]int64, len(rs))
 	for i, r := range rs {
 		txids[i], e2es[i], ids[i], amounts[i] = r.txid, r.e2e, r.devolucao, r.amount
 	}
-	rows, err := s.pool.Query(ctx, `SELECT p.tenant_id::text, p.id, x.txid, x.e2e, x.id, x.amount
-		FROM unnest($1::text[], $2::text[], $3::text[], $4::bigint[]) AS x (txid, e2e, id, amount) JOIN payment_intents p ON p.pix_txid = x.txid
-		WHERE NOT EXISTS (SELECT 1 FROM journals j WHERE j.tenant_id = p.tenant_id AND j.idempotency_key IN ('med:' || x.e2e || ':' || x.id, 'pix-unmatched-return:' || x.e2e || ':' || x.id))
-			AND NOT EXISTS (SELECT 1 FROM refunds r WHERE r.payment_intent_id = p.id AND r.devolucao_id = x.id AND r.status <> 'pending')
-			AND NOT EXISTS (SELECT 1 FROM pix_returns r WHERE r.end_to_end_id = x.e2e AND r.devolucao_id = x.id AND r.status <> 'pending')`, txids, e2es, ids, amounts)
+	rows, err := s.pool.Query(ctx, `WITH x AS (SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::bigint[]) AS x (txid, e2e, id, amount)),
+		ours AS (
+			SELECT p.tenant_id, p.id AS payment, x.* FROM x JOIN payment_intents p ON p.pix_e2e = x.e2e OR p.pix_txid = x.txid
+			UNION ALL SELECT $5::uuid, '', x.* FROM x JOIN unidentified_pix u ON u.end_to_end_id = x.e2e
+				WHERE u.outcome IS NULL OR EXISTS (SELECT 1 FROM pix_returns r WHERE r.end_to_end_id = x.e2e AND r.devolucao_id = x.id))
+		SELECT tenant_id::text, payment, txid, e2e, id, amount FROM ours x
+		WHERE NOT EXISTS (SELECT 1 FROM journals j WHERE j.tenant_id IN (x.tenant_id, $5::uuid) AND j.idempotency_key IN ('med:' || x.e2e || ':' || x.id, 'pix-unmatched-return:' || x.e2e || ':' || x.id))
+			AND NOT EXISTS (SELECT 1 FROM refunds r WHERE r.payment_intent_id = x.payment AND r.devolucao_id = x.id AND r.status <> 'pending')
+			AND NOT EXISTS (SELECT 1 FROM pix_returns r WHERE r.end_to_end_id = x.e2e AND r.devolucao_id = x.id AND r.status <> 'pending')`, txids, e2es, ids, amounts, PlatformTenant)
 	if err != nil {
 		return nil, err
 	}
@@ -594,7 +607,7 @@ func (s *Service) closeDue(ctx context.Context, tenantID, id string) error {
 
 // ---------------------------------------------------------------- Pix nobody was waiting for
 
-// A pixReturn is a Pix on its way back to its payer.
+// A pixReturn is a Pix on its way back to its payer. One that operations send back has no payment.
 type pixReturn struct {
 	id, tenant, paymentIntent, e2e, devolucaoID, status string
 	amount                                              int64
@@ -662,7 +675,7 @@ func (s *Service) returnPix(ctx context.Context, pi *Intent, p *apipix.Pix) erro
 
 func (s *Service) pixReturn(ctx context.Context, id string) (*pixReturn, error) {
 	r := &pixReturn{id: id}
-	return r, s.pool.QueryRow(ctx, `SELECT tenant_id::text, payment_intent_id, end_to_end_id, devolucao_id, status, amount FROM pix_returns WHERE id = $1`, id).
+	return r, s.pool.QueryRow(ctx, `SELECT tenant_id::text, COALESCE(payment_intent_id, ''), end_to_end_id, devolucao_id, status, amount FROM pix_returns WHERE id = $1`, id).
 		Scan(&r.tenant, &r.paymentIntent, &r.e2e, &r.devolucaoID, &r.status, &r.amount)
 }
 
@@ -698,6 +711,12 @@ func (s *Service) failPixReturn(ctx context.Context, r *pixReturn, why string) e
 		tag, err := tx.Exec(ctx, `UPDATE pix_returns SET status = 'failed', failure_reason = $2, updated_at = now() WHERE id = $1 AND status = 'pending'`, r.id, why)
 		if err != nil || tag.RowsAffected() == 0 {
 			return err
+		}
+		if r.paymentIntent == "" { // operations wanted it returned, and now decide again
+			if _, err := tx.Exec(ctx, `UPDATE unidentified_pix SET outcome = NULL, decided_at = NULL WHERE end_to_end_id = $1`, r.e2e); err != nil {
+				return err
+			}
+			return s.raisePix(ctx, tx, r.tenant, r.e2e, ReconItem{Kind: kindUnidentified, Reference: r.e2e, Actual: i64(r.amount), Detail: "it could not be returned to its payer (" + why + ")"})
 		}
 		return s.raisePix(ctx, tx, r.tenant, r.e2e, ReconItem{Kind: "pix_not_returned", Reference: r.paymentIntent, Actual: i64(r.amount),
 			Detail: "Pix " + r.e2e + " arrived for a payment that was canceled or paid already, and could not be returned (" + why + ")"})

@@ -41,6 +41,7 @@ These are the scenarios card hosts and PSPs ask an acquirer or receiving user to
 | P8 | Payout | Idempotent transfer; failed destination returns the money to the wallet; a lost answer is found out, and nothing is paid twice | `TestTransfers`, `TestPayoutWithoutAnAnswer`, `TestEndToEnd` | payout record, journals |
 | P9 | Daily reconciliation | `GET /pix` for the day, paged; a Pix whose webhook was lost is credited once | `TestOperations` (Pix) | recon run |
 | P10 | MED return | A devolução with `natureza` `MED_FRAUDE` debits the merchant once and marks the payment refunded | `TestOperations` (MED) | journal, webhook |
+| P11 | Static code | A Pix to a shop's static code is credited to that shop once, with the code's `txid` in the notification or in `GET /pix`; one without a `txid` waits for operations, and comes back when they return it | `TestStaticPixCodes`, `TestUnidentifiedPix` | BR Code, pix JSON, journals |
 
 ## Platform-wide
 

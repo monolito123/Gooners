@@ -305,6 +305,14 @@ paths:
           schema:
             type: string
             enum: [credit, debit, prepaid, card, pix, crypto]
+        - name: txid
+          in: query
+          description: |
+            The payment of the Pix charge with this identifier, or every payment to the static
+            code with it: how a phone follows a code it made without a connection.
+          schema:
+            type: string
+            pattern: "^[A-Za-z0-9]{1,35}$"
         - name: from
           in: query
           description: Created on or after this Brasília day.
@@ -1549,6 +1557,37 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/PeriodSummary"
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /v1/merchants/{id}/pix-code:
+    get:
+      tags: [merchants]
+      operationId: getPixCode
+      summary: The shop's static Pix code, and what its codes are made of (payments:read, or the merchant's own app session)
+      description: |
+        A static code is made without the bank, so it works where there is no connection: printed
+        for the counter (`br_code`, the customer types the amount), or by a phone for one sale,
+        with the amount in it. Each code names the platform's Pix key and starts its txid with
+        `txid_prefix`, which is how the platform knows whose Pix it is. A phone adds up to 13
+        characters of its own, so that it can tell one sale from another. A phone keeps this
+        answer for when it is offline.
+
+        Every Pix to one of these codes becomes a payment intent, `captured` from the start, and
+        the merchant's money, whatever its amount (docs/02 §4.4). 409 while the merchant may not
+        take payments; 503 when the platform has no Pix.
+      parameters:
+        - $ref: "#/components/parameters/ApiVersion"
+        - $ref: "#/components/parameters/PathId"
+      responses:
+        "200":
+          description: The code for the counter, and the parts of each other code
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PixCode"
+        "4XX":
+          $ref: "#/components/responses/Problem"
         default:
           $ref: "#/components/responses/Problem"
 
@@ -2839,6 +2878,45 @@ paths:
         default:
           $ref: "#/components/responses/Problem"
 
+  /v1/sandbox/pix/payments:
+    post:
+      tags: [payments]
+      operationId: sandboxPixToCode
+      summary: Sandbox only. A customer reads a shop's static Pix code and pays it
+      description: |
+        The PSP simulator sends the Pix as a bank app would. The answer waits up to five seconds
+        for the payment it becomes. Each call is another customer, and another payment.
+      servers:
+        - url: https://api.sandbox.goonerspay.example
+      parameters:
+        - $ref: "#/components/parameters/ApiVersion"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [br_code]
+              properties:
+                br_code:
+                  type: string
+                  description: The static code, as the QR holds it. A charge's code is paid at `/v1/sandbox/pix/payments/{id}`.
+                amount:
+                  type: integer
+                  minimum: 1
+                  description: What the customer types, in centavos, when the code names no amount.
+      responses:
+        "200":
+          description: The payment intent the Pix became
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentIntent"
+        "4XX":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+
   /v1/sandbox/pix/payments/{id}:
     post:
       tags: [payments]
@@ -3537,7 +3615,15 @@ components:
               $ref: "#/components/schemas/Timestamp"
         txid:
           type: string
-          description: Pix, the charge's identifier. Crypto, the customer's transaction, once it is seen.
+          description: >
+            Pix, the identifier of the charge, or of the static code. Absent when operations gave
+            the merchant a Pix that named no code of its own. Crypto, the customer's transaction,
+            once it is seen.
+        static_code:
+          type: boolean
+          description: >
+            Pix paid to a static code (printed, or made by a phone without a connection), so the
+            payment began when the money arrived. Only ever true.
         end_to_end_id:
           type: string
           description: Pix, the payment's identifier at the Banco Central, once it is paid.
@@ -3661,6 +3747,43 @@ components:
           enum: [pending, returned, failed]
         received_at:
           $ref: "#/components/schemas/Timestamp"
+
+    PixCode:
+      type: object
+      required: [object, merchant_id, key, description, merchant_name, merchant_city, txid_prefix, max_amount, br_code]
+      properties:
+        object:
+          const: pix_code
+        merchant_id:
+          $ref: "#/components/schemas/Id"
+        key:
+          type: string
+          description: The Pix key of every code, the platform's. The payer's bank shows the name it is registered to.
+        description:
+          type: string
+          maxLength: 72
+          description: What tells the payer which shop it is (field 26-02 of each code).
+        merchant_name:
+          type: string
+          minLength: 1
+          maxLength: 25
+        merchant_city:
+          type: string
+          minLength: 1
+          maxLength: 15
+        txid_prefix:
+          type: string
+          pattern: "^GP[0-9A-HJKMNP-TV-Z]{10}$"
+          description: >
+            The txid of the counter's code, and the start of every other one's. A code for one sale
+            adds letters and digits of its own, up to 25 characters in all.
+        max_amount:
+          type: integer
+          minimum: 1
+          description: The most one payment may be, in centavos. A larger Pix waits for operations.
+        br_code:
+          type: string
+          description: The code for the counter, ready to be shown as a QR. The customer types the amount.
 
     TerminalAuthorizationRequest:
       type: object
@@ -4626,9 +4749,22 @@ components:
         plan:
           $ref: "#/components/schemas/Plan"
 
+    CashTotal:
+      type: object
+      description: >
+        Sales the shop's phones wrote down as paid in cash, by their clocks, without those taken
+        back. The platform never holds this money, and no other figure counts it.
+      required: [sales, gross]
+      properties:
+        sales:
+          type: integer
+          minimum: 0
+        gross:
+          $ref: "#/components/schemas/MinorUnits"
+
     DaySummary:
       type: object
-      required: [object, merchant_id, date, sales, gross, refunded, fees, net, average_ticket, by_method, hourly, last_week, waiting, recent]
+      required: [object, merchant_id, date, sales, gross, refunded, fees, net, average_ticket, by_method, cash, hourly, last_week, waiting, recent]
       properties:
         object:
           const: day_summary
@@ -4663,6 +4799,8 @@ components:
                 type: integer
               gross:
                 $ref: "#/components/schemas/MinorUnits"
+        cash:
+          $ref: "#/components/schemas/CashTotal"
         hourly:
           type: array
           minItems: 24
@@ -4718,7 +4856,7 @@ components:
                 format: date-time
     PeriodSummary:
       type: object
-      required: [object, merchant_id, from, to, days, sales, gross, refunded, fees, net, average_ticket, by_method, daily, previous]
+      required: [object, merchant_id, from, to, days, sales, gross, refunded, fees, net, average_ticket, by_method, cash, daily, previous]
       properties:
         object:
           const: period_summary
@@ -4758,6 +4896,8 @@ components:
                 type: integer
               gross:
                 $ref: "#/components/schemas/MinorUnits"
+        cash:
+          $ref: "#/components/schemas/CashTotal"
         daily:
           type: array
           description: One entry per day of the period, days without sales included.

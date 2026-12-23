@@ -512,6 +512,8 @@ if (existsSync(vecFile)) {
       verifyEventStrict(e.event).length === 0 && e.event.kind === 7714 && e.event.content === canonicalJson(e.fields) &&
       JSON.parse(e.event.content).prev === (i === 0 ? null : entries[i - 1].event.id) && e.event.pubkey === testKey(vec.journal.device_role).pk);
     check(chained, 'kind 7714 journal vector: canonical content, signatures and the prev chain');
+    const wrong = entries.map((e) => eventProblems(e.event)).filter((p) => p.length);
+    check(!wrong.length, `its ${entries.length} entries fit the journal's schema` + wrong.map((p) => `\n  ${p.join('; ')}`).join(''));
   }
   const j = vec.jwk_thumbprint.jwk;
   check(Buffer.from(sha256(utf8ToBytes(`{"crv":"${j.crv}","kty":"${j.kty}","x":"${j.x}","y":"${j.y}"}`))).toString('base64url') === vec.jwk_thumbprint.thumbprint, 'JWK thumbprint (RFC 7638)');
@@ -522,6 +524,14 @@ if (existsSync(vecFile)) {
   dc.setAuthTag(blob.subarray(blob.length - 16));
   check(Buffer.concat([dc.update(blob.subarray(12, blob.length - 16)), dc.final()]).toString() === vec.dev_card.plaintext, 'sandbox card blob decrypts');
   check(vec.brcode.every((b) => crc16(b.code.slice(0, -4)) === b.code.slice(-4)), 'BR Code CRCs');
+  // A static code from its parts, a third time (the phones make them without a connection).
+  const field = (id, value) => id + String(value.length).padStart(2, '0') + value;
+  const staticCode = (c) => {
+    const head = field('00', '01') + field('26', field('00', 'br.gov.bcb.pix') + field('01', c.key) + (c.description && field('02', c.description))) + field('52', '0000') + field('53', '986')
+      + (c.centavos ? field('54', (c.centavos / 100).toFixed(2)) : '') + field('58', 'BR') + field('59', c.merchant_name) + field('60', c.merchant_city) + field('62', field('05', c.txid)) + '6304';
+    return head + crc16(head);
+  };
+  check(vec.static_codes.every((c) => staticCode(c) === c.code), `${vec.static_codes.length} static Pix codes, the Banco Central's own example among them, rebuild from their parts`);
   // The on-device fraud model (07 §3.3), a third time: heaviest signals first, a noisy OR in
   // integer thousandths truncated at every step.
   const dr = vec.device_risk;
@@ -607,6 +617,9 @@ if (existsSync(consoleFormat)) {
   check(period.title === 'Últimos 7 dias' && period.range === '31/10 a 06/11' && period.change === '+12,4%' && period.versus === 'vs. os 7 dias anteriores até agora'
     && period.spoken[0] === 'sábado, 31/10' && same(period.byMethod.map((m) => m.method), ['credit', 'debit', 'pix']) && period.shares.reduce((a, b) => a + b, 0) === 100
     && same(period.ticks, [0, 50000, 100000, 150000]) && period.compare.length === 7, 'the period example draws as both apps draw it');
+  const { cash: _, ...older } = ex('day_summary');
+  check(same(day.cash, { sales: 3, gross: 4250 }) && same(period.cash, { sales: 9, gross: 13400 }) && same(f.dayView(older, true).cash, { sales: 0, gross: 0 }) && f.salesCount(1) === '1 venda' && f.salesCount(3) === '3 vendas',
+    'cash is read apart from the totals, and is none from a platform that does not count it');
 }
 
 // ---------------------------------------------------------------- 6c. Web console verifier

@@ -144,15 +144,25 @@ func main() {
 	}
 	v["canonical_json"] = canon
 
-	// A terminal journal (kind 7714): two hash-chained entries signed by the device key.
+	// A terminal journal (kind 7714): hash-chained entries signed by the device key. The last
+	// three are written without a connection: a Pix code of the phone's own, a cash sale, and the
+	// same sale undone.
 	var chain []map[string]any
 	prev := any(nil)
+	brl := func(centavos int64) map[string]any {
+		return map[string]any{"value": centavos, "currency": "BRL", "exponent": 2}
+	}
 	for i, f := range []map[string]any{
-		{"v": 1, "seq": 1, "type": "session_start", "local_time": "2026-10-29T14:30:00-03:00", "app": map[string]any{"version": "0.1.0"}},
-		{"v": 1, "seq": 2, "type": "tap_started", "payment_intent_id": "pi_01JBK3Z9Y8X7W6V5T4S3R2Q1P0", "terminal_id": "TP000418",
-			"amount": map[string]any{"value": 12990, "currency": "BRL", "exponent": 2}, "local_time": "2026-10-29T14:42:09-03:00", "app": map[string]any{"version": "0.1.0"}},
+		{"type": "session_start", "local_time": "2026-10-29T14:30:00-03:00"},
+		{"type": "tap_started", "payment_intent_id": "pi_01JBK3Z9Y8X7W6V5T4S3R2Q1P0", "terminal_id": "TP000418", "amount": brl(12990), "local_time": "2026-10-29T14:42:09-03:00"},
+		{"type": "pix_static_shown", "txid": "GPA43WG9TM7C7K3M9QZ2AB", "amount": brl(4500), "local_time": "2026-10-29T14:51:30-03:00"},
+		{"type": "cash_sale", "amount": brl(1250), "local_time": "2026-10-29T14:53:02-03:00"},
+		{"type": "cash_sale_voided", "local_time": "2026-10-29T14:53:09-03:00"},
 	} {
-		f["prev"] = prev
+		f["v"], f["seq"], f["prev"], f["app"] = 1, i+1, prev, map[string]any{"version": "0.1.0"}
+		if f["type"] == "cash_sale_voided" {
+			f["voids"] = prev
+		}
 		content, err := nostr.CanonicalJSON(f)
 		must(err)
 		ev := &nostr.Event{CreatedAt: int64(1793295000 + 60*i), Kind: 7714, Tags: [][]string{{"merchant", root.PubHex}}, Content: content}
@@ -250,6 +260,31 @@ func main() {
 			"merchant_name": p.MerchantName, "merchant_city": p.MerchantCity})
 	}
 	v["brcode"] = codes
+
+	// Static codes the phones make themselves, from GET /v1/merchants/{id}/pix-code. The first is
+	// the example of the Banco Central's manual (Manual de Padrões para Iniciação do Pix, 2.11.0).
+	const shopKey = "5f84a4c5-c5cb-4599-9f13-7eb4d419dacc"
+	var static []map[string]any
+	for _, c := range []struct {
+		key, description, name, city, txid string
+		centavos                           int64 // 0: the customer types it
+	}{
+		{"123e4567-e12b-12d1-a456-426655440000", "", "Fulano de Tal", "BRASILIA", "***", 0},
+		{shopKey, "Cafe Aurora", "Cafe Aurora", "Sao Paulo", "GPA43WG9TM7C", 0},
+		{shopKey, "Cafe Aurora", "Cafe Aurora", "Sao Paulo", "GPA43WG9TM7C7K3M9QZ2AB", 4500},
+		{shopKey, "Mercearia e Padaria Sao Judas Tadeu L", "Mercearia e Padaria Sao J", "Pindamonhangaba", "GPQ7Z2M0C1XKABCDEFGHJKMNP", 123456789},
+		{"12345678000195", "", "LOJA", "BRASIL", "GPQ7Z2M0C1XK0", 5},
+	} {
+		p := brcode.Payload{Key: c.key, Description: c.description, MerchantName: c.name, MerchantCity: c.city, TxID: c.txid}
+		if c.centavos > 0 {
+			p.Amount = fmt.Sprintf("%d.%02d", c.centavos/100, c.centavos%100)
+		}
+		code, err := brcode.Encode(p)
+		must(err)
+		static = append(static, map[string]any{"key": c.key, "description": c.description, "merchant_name": c.name, "merchant_city": c.city,
+			"txid": c.txid, "centavos": c.centavos, "code": code})
+	}
+	v["static_codes"] = static
 
 	// Money: centavos to the display form both apps use (no locale data: NBSP after R$,
 	// "." for thousands, "," for cents, a minus sign before R$).

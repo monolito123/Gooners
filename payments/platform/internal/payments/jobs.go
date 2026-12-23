@@ -311,7 +311,7 @@ var (
 	mAuthorizations = metrics.Default.Counter("goonerspay_card_authorizations_total", "Card-present authorizations by outcome.", "outcome")
 	mPixReceived    = metrics.Default.Counter("goonerspay_pix_received_total", "Pix payments credited to merchants.")
 	mPixFound       = metrics.Default.Counter("goonerspay_pix_found_total", "Pix whose notification never came, found in the PSP's list.")
-	mPixReturned    = metrics.Default.Counter("goonerspay_pix_late_total", "Pix sent back because their payment had ended, by cause (canceled, paid_twice).", "cause")
+	mPixReturned    = metrics.Default.Counter("goonerspay_pix_late_total", "Pix sent back to their payers, by cause: their payment had ended (canceled, paid_twice), or operations could place them nowhere (unidentified).", "cause")
 	mDisputes       = metrics.Default.Counter("goonerspay_disputes_opened_total", "Chargebacks received.", "scheme")
 	mMED            = metrics.Default.Counter("goonerspay_pix_med_returns_total", "Pix returned under the MED.", "natureza")
 	mGivenUp        = metrics.Default.Counter("goonerspay_payments_given_up_total", "Approved cards that did not become a sale and were reversed, by reason.", "reason")
@@ -356,7 +356,7 @@ func (s *Service) RegisterMetrics(r *metrics.Registry) {
 	count("goonerspay_terminals_frozen", "Terminals the fraud shield froze, pending review.", `SELECT count(*) FROM terminals WHERE status = 'frozen'`)
 	grouped("goonerspay_refunds_unanswered", "Refunds the network or the PSP has not answered for over 30 minutes, by method. The merchant's money is set aside meanwhile.", "method",
 		`SELECT method, count(*) FROM refunds WHERE status = 'pending' AND created_at < now() - interval '30 minutes' GROUP BY method`)
-	count("goonerspay_pix_returns_unanswered", "Late Pix whose return the PSP has not ended for over 30 minutes.",
+	count("goonerspay_pix_returns_unanswered", "Pix on their way back to their payers whose return the PSP has not ended for over 30 minutes.",
 		`SELECT count(*) FROM pix_returns WHERE status = 'pending' AND created_at < now() - interval '30 minutes'`)
 	count("goonerspay_pix_charges_overdue", "Pix charges that expired over 10 minutes ago and that the PSP has not ended.",
 		`SELECT count(*) FROM payment_intents WHERE pix_open AND pix_expires_at < now() - interval '10 minutes'`)

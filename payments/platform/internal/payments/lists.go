@@ -7,6 +7,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/monolito123/Gooners/payments/platform/pkg/apipix"
+	"github.com/monolito123/Gooners/payments/platform/pkg/brcode"
 )
 
 // What an integrator needs to see its side without keeping its own copy (docs/02): payments,
@@ -15,6 +18,7 @@ import (
 // IntentFilter narrows GET /v1/payment-intents. Dates are Brasília days, inclusive.
 type IntentFilter struct {
 	MerchantID, Status, Method string
+	TxID                       string // of a Pix charge, or of a static code
 	From, To                   string // YYYY-MM-DD
 	StartingAfter              string
 	Limit                      int
@@ -53,11 +57,16 @@ func (s *Service) ListIntents(ctx context.Context, tenantID string, f IntentFilt
 		t = t.AddDate(0, 0, d.add)
 		*d.out = &t
 	}
+	args := []any{tenantID, f.MerchantID, f.Status, f.Method, from, to, f.StartingAfter, f.Limit + 1}
+	byTxID := ""
+	if f.TxID != "" { // a statement of its own: phones ask again and again, and it has its own indexes
+		byTxID, args = ` AND (pix_code_txid = upper($9) OR pix_txid = $9)`, append(args, f.TxID)
+	}
 	rows, err := s.pool.Query(ctx, `SELECT `+intentCols+` FROM payment_intents
 		WHERE tenant_id = $1 AND ($2 = '' OR merchant_id = $2) AND ($3 = '' OR status = $3) AND ($4 = '' OR `+methodSQL+` = $4)
 		  AND ($5::timestamptz IS NULL OR created_at >= $5) AND ($6::timestamptz IS NULL OR created_at < $6)
-		  AND ($7 = '' OR (created_at, id) < (SELECT created_at, id FROM payment_intents WHERE tenant_id = $1 AND id = $7))
-		ORDER BY created_at DESC, id DESC LIMIT $8`, tenantID, f.MerchantID, f.Status, f.Method, from, to, f.StartingAfter, f.Limit+1)
+		  AND ($7 = '' OR (created_at, id) < (SELECT created_at, id FROM payment_intents WHERE tenant_id = $1 AND id = $7))`+byTxID+`
+		ORDER BY created_at DESC, id DESC LIMIT $8`, args...)
 	if err != nil {
 		return nil, false, err
 	}
@@ -207,8 +216,13 @@ func (s *Service) SimulatePixPayment(ctx context.Context, tenantID, id string) (
 	if err := s.pix.SimulatePayment(ctx, pi.txid); err != nil {
 		return nil, err
 	}
+	return s.awaitPix(ctx, func() (*Intent, error) { return s.GetIntent(ctx, tenantID, id) })
+}
+
+// awaitPix waits a moment for the PSP's webhook, and answers with what look finds last.
+func (s *Service) awaitPix(ctx context.Context, look func() (*Intent, error)) (*Intent, error) {
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
-		if cur, err := s.GetIntent(ctx, tenantID, id); err == nil && cur.Status != StatusRequiresAction {
+		if cur, err := look(); err == nil && cur.Status != StatusRequiresAction {
 			return cur, nil
 		}
 		select {
@@ -217,5 +231,39 @@ func (s *Service) SimulatePixPayment(ctx context.Context, tenantID, id string) (
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
-	return s.GetIntent(ctx, tenantID, id)
+	return look()
+}
+
+// SimulatePixToCode, outside production, has a customer read a shop's static code and pay it: the
+// amount in the code or, when it has none, the amount the customer types. merchantID limits it to
+// one merchant's codes, if set.
+func (s *Service) SimulatePixToCode(ctx context.Context, tenantID, merchantID, code string, amount int64) (*Intent, error) {
+	if s.cfg.Env == "production" || s.pix == nil {
+		return nil, fmt.Errorf("%w: no sandbox PSP", ErrDisabled)
+	}
+	c, err := brcode.Decode(code)
+	if err != nil {
+		return nil, invalid("br_code: %v", err)
+	}
+	if c.Dynamic || c.Key != s.cfg.PixKey {
+		return nil, invalid("br_code is not a static code of this platform's key; a charge is paid at /v1/sandbox/pix/payments/{id}")
+	}
+	valor := c.Amount
+	switch {
+	case valor == "" && amount <= 0:
+		return nil, invalid("the code has no amount: say how much the customer pays, in centavos")
+	case valor == "":
+		valor = apipix.FormatValor(amount)
+	case amount != 0 && apipix.FormatValor(amount) != valor:
+		return nil, invalid("the code asks for R$ %s, and a customer cannot change that", valor)
+	}
+	var shop string
+	if err := s.pool.QueryRow(ctx, `SELECT id FROM merchants WHERE tenant_id = $1 AND pix_code = left(upper($2), $3) AND ($4 = '' OR id = $4)`, tenantID, c.TxID, pixCodeLen, merchantID).Scan(&shop); err != nil {
+		return nil, fmt.Errorf("%w: the code's txid is none of your merchants'", ErrNotFound)
+	}
+	paid, err := s.pix.SimulatePix(ctx, apipix.Pix{Chave: c.Key, TxID: c.TxID, Valor: valor})
+	if err != nil {
+		return nil, err
+	}
+	return s.awaitPix(ctx, func() (*Intent, error) { return s.paidWith(ctx, paid.EndToEndID) })
 }

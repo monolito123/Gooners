@@ -23,7 +23,7 @@ func (s *Server) listIntents(w http.ResponseWriter, r *http.Request) {
 	p := from(r.Context())
 	q := r.URL.Query()
 	limit, _ := strconv.Atoi(q.Get("limit"))
-	f := payments.IntentFilter{MerchantID: q.Get("merchant_id"), Status: q.Get("status"), Method: q.Get("method"), From: q.Get("from"), To: q.Get("to"),
+	f := payments.IntentFilter{MerchantID: q.Get("merchant_id"), Status: q.Get("status"), Method: q.Get("method"), TxID: q.Get("txid"), From: q.Get("from"), To: q.Get("to"),
 		StartingAfter: q.Get("starting_after"), Limit: limit}
 	if p.merchantID != "" {
 		if f.MerchantID != "" && f.MerchantID != p.merchantID {
@@ -78,6 +78,38 @@ func (s *Server) sandboxPixPayment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, pi)
+}
+
+// sandboxPixToCode: POST /v1/sandbox/pix/payments, a customer reads a shop's static code and pays it.
+func (s *Server) sandboxPixToCode(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		BRCode string `json:"br_code"`
+		Amount int64  `json:"amount"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	p := from(r.Context())
+	pi, err := s.svc.SimulatePixToCode(r.Context(), p.tenantID, p.merchantID, in.BRCode, in.Amount)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, pi)
+}
+
+// pixCode: GET /v1/merchants/{id}/pix-code, what the shop's phones make static codes of.
+func (s *Server) pixCode(w http.ResponseWriter, r *http.Request) {
+	if !owns(from(r.Context()), r.PathValue("id")) {
+		notYours(w, r)
+		return
+	}
+	code, err := s.svc.PixCode(r.Context(), from(r.Context()).tenantID, r.PathValue("id"))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, code)
 }
 
 func (s *Server) listWebhooks(w http.ResponseWriter, r *http.Request) {

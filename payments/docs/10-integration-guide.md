@@ -123,6 +123,7 @@ Both are run by `npm run check` against the signed test vector of [02 §10.1](02
 | Lists | `?limit=` (up to 100) and `?starting_after=` the last `next_cursor`, newest first ([02 §8.7](02-api-reference.md#87-lists)) |
 | Versions | Send `Api-Version: 2026-10-01`; each response names the version that answered it ([02 §1.3](02-api-reference.md#13-versioning)) |
 | Rate limits | Read `RateLimit` (what is left) and slow down before a `429` ([02 §1.6](02-api-reference.md#16-common-formats)) |
+| Payments you did not create | A Pix to a shop's static code, on its counter or on a phone without a connection, becomes a payment by itself ([02 §4.4](02-api-reference.md#44-pix)). When `payment_intent.captured` names one you do not know, read it and add it |
 | Money and time | Centavos as integers; times in RFC 3339 UTC; the summaries' days are Brasília days |
 | Scopes | Give each integration the scopes it uses: a reporting job needs `payments:read`, `accounts:read` and `settlements:read`, never `payouts:write` |
 | Support | Quote the `Request-Id` of the call in question |
@@ -135,7 +136,7 @@ Reconcile every day: `GET /v1/settlements` gives each merchant's signed daily st
 
 The OpenAPI file is the contract, and CI holds the platform to it on every change:
 
-- **Every route the platform serves is in the contract, and every operation the contract offers is served** (`npm run check`). Operations that are designed but not built yet are marked `x-goonerspay-availability: planned` and answer nothing: the OAuth 2.0 token exchange (API keys today), card tokenization in the vault, sub-ledger accounts and transfers.
+- **Every route the platform serves is in the contract, and every operation the contract offers is served** (`npm run check`). Operations that are designed but not built yet are marked `x-goonerspay-availability: planned` and answer nothing: stored cards (`/v1/payment-methods`) and sub-ledger accounts (`/v1/accounts`).
 - **Every response of the end-to-end suite is validated against its schema**, and every request the platform accepted against its request schema; every operation offered must be exercised (`check-responses.mjs --strict`, in the platform workflow). A success status the contract does not list fails the build.
 - **The reference's examples validate against the contract**, and the summaries' figures add up as the platform computes them.
 - **The Postman collection is generated** from the contract (`npm run postman`), and the check fails when it is stale.

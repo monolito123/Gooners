@@ -7,7 +7,7 @@ import * as verify from './verify.js';
 import { icon } from './icons.js';
 import { salesChart, methodMix } from './chart.js';
 import * as dispute from './evidence.js';
-import { chartFamily, dayView, methodName, parseQuantity, parseReais, periodView, statusOf } from './format.js';
+import { chartFamily, dayView, methodName, parseQuantity, parseReais, periodView, salesCount, statusOf } from './format.js';
 
 // ---------------------------------------------------------------- state and API
 
@@ -307,6 +307,8 @@ function salesSection(m, day) {
           h('div', {}, h('div', { class: 'overline' }, unit === 'hora' ? 'Por hora' : 'Por dia'), salesChart(view, { brl, unit })),
           view.sales ? h('div', {}, h('div', { class: 'overline' }, 'Como pagaram'), methodMix(view, { brl, methodName, family: chartFamily })) : null)
         : h('p', { class: 'muted' }, view.empty),
+      view.cash.sales ? h('p', { class: 'cash' }, icon('money', 20), h('span', {}, h('strong', { class: 'money' }, brl(view.cash.gross)), ` em dinheiro (${salesCount(view.cash.sales)}), `,
+        h('span', { class: 'muted' }, 'pelo que os celulares anotaram. Fora dos totais acima.'))) : null,
       view.waitingCount ? h('a', { class: 'waiting', href: '#/payments' }, icon('clock', 20),
         h('span', {}, h('strong', {}, `${view.waitingCount} ${view.waitingCount === 1 ? 'cobrança aguardando' : 'cobranças aguardando'}`), ` · ${brl(view.waitingAmount)}`)) : null,
     ].filter(Boolean));
@@ -461,8 +463,24 @@ views.devices = async () => {
   ];
 };
 
+/** The code for a shop's counter: any customer pays it, and types the amount. */
+function counterCode(c) {
+  const print = () => {
+    const page = document.documentElement;
+    page.classList.add('poster-only');
+    addEventListener('afterprint', () => page.classList.remove('poster-only'), { once: true });
+    globalThis.print();
+  };
+  return card('Código Pix do balcão',
+    h('p', { class: 'muted' }, 'Imprima e deixe no caixa. O cliente digita o valor no app do banco, e cada Pix vira uma venda, aqui e nos celulares. Confira o valor antes de entregar: quem paga escolhe quanto.'),
+    h('div', { class: 'poster' }, h('div', { class: 'poster-shop' }, S.merchant.trade_name), h('div', { class: 'poster-how' }, 'Pague com Pix'), qr(c.br_code),
+      h('div', { class: 'poster-how' }, 'Leia o código no app do seu banco e digite o valor.')),
+    h('div', { class: 'actions' }, h('button', { type: 'button', onclick: print }, 'Imprimir'), copyButton(c.br_code, 'Copiar Pix copia e cola')));
+}
+
 views.charge = async () => {
   if (!S.merchant) return needMerchant();
+  const counter = await api('GET', `/v1/merchants/${S.merchant.id}/pix-code`).catch(() => null); // no Pix here, or a shop that cannot sell
   const amount = input({ inputmode: 'decimal', placeholder: '129,90', autofocus: true });
   const method = select([['pix', 'Pix'], ['USDT/tron', 'USDT (Tron)'], ['USDT/ethereum', 'USDT (Ethereum)'], ['USDC/polygon', 'USDC (Polygon)'], ['BTC/bitcoin', 'Bitcoin'], ['ETH/ethereum', 'Ether']]);
   // Cripto: who pays, when the customer agrees to say (the travel rule's originator; docs/09 §6.6).
@@ -490,7 +508,7 @@ views.charge = async () => {
         save('gp.did.charge', true);
         showCharge(out, pi);
       }
-    } }, 'Cobrar')), out)];
+    } }, 'Cobrar')), out), counter && counterCode(counter)];
 };
 
 // Why a payment was canceled: the reason of whoever did it, or the platform's own.
@@ -605,7 +623,7 @@ views.payments = async () => {
     const cancelable = ['requires_payment_method', 'requires_action', 'captured'].includes(pi.status);
     out.replaceChildren(card(`Pagamento ${pi.id}`,
       kv([['Situação', statusOf(pi.status)[0]], ['Valor', brl(pi.amount)], ['Capturado', brl(pi.amount_captured)], ['Estornado', brl(pi.amount_refunded)], ['Forma', how(pi)],
-        ['Pagamento em cripto', pi.channel === 'crypto' ? CRYPTO_STATE[pi.latest_attempt?.status] : null], ['Motivo do cancelamento', CANCELED[pi.cancellation_reason]], ['Pix fora de hora', pi.late_payments?.map(lateText).join('; ')],
+        ['Pagamento em cripto', pi.channel === 'crypto' ? CRYPTO_STATE[pi.latest_attempt?.status] : null], ['Motivo do cancelamento', CANCELED[pi.cancellation_reason]], ['Código Pix', pi.latest_attempt?.static_code ? `do balcão ou feito sem conexão: ${pi.latest_attempt.txid}` : null], ['Pix fora de hora', pi.late_payments?.map(lateText).join('; ')],
         ['Lojista', pi.merchant_id], ['Criado', when(pi.created_at)], ['Recibo (Nostr)', pi.receipt?.nostr_event_id]]),
       h('details', {}, h('summary', {}, 'Detalhes técnicos'), h('pre', { class: 'mono small' }, JSON.stringify(pi, null, 2))),
       refundable && h('div', { class: 'row' }, field('Estornar (R$)', refund)),

@@ -1,6 +1,7 @@
 package payments
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base32"
@@ -82,6 +83,7 @@ type Intent struct {
 
 	splits                                                []storedSplit
 	tenantID, authID, panToken, txid, e2e, brand, funding string
+	codeTxid                                              string // the static code's it was paid with
 	installments                                          int
 	installmentType                                       string
 	descriptor, recipient                                 string
@@ -94,7 +96,7 @@ const intentCols = `id, tenant_id::text, merchant_id, status, amount, amount_cap
 	COALESCE(card_last4, ''), COALESCE(card_funding, ''), COALESCE(pan_token, ''), COALESCE(pix_txid, ''), COALESCE(pix_e2e, ''),
 	COALESCE(pix_copia_e_cola, ''), COALESCE(decline_code, ''), COALESCE(receipt_event_id, ''), COALESCE(receipt_claim_url, ''), created_at, updated_at,
 	COALESCE(statement_descriptor, ''), COALESCE(receipt_recipient, ''), COALESCE(splits, 'null'::jsonb), COALESCE(split_reversal, ''), captured_at,
-	COALESCE(cancellation_reason, ''), pix_open, pix_expires_at`
+	COALESCE(cancellation_reason, ''), pix_open, pix_expires_at, COALESCE(pix_code_txid, '')`
 
 func scanIntent(row pgx.Row) (*Intent, error) {
 	in := &Intent{Object: "payment_intent", CaptureMethod: "automatic"}
@@ -105,7 +107,7 @@ func scanIntent(row pgx.Row) (*Intent, error) {
 	err := row.Scan(&in.ID, &in.tenantID, &in.MerchantID, &in.Status, &in.Amount, &in.AmountCaptured, &in.AmountRefunded, &in.Currency, &in.Channel,
 		&in.CaptureMethod, &in.installments, &in.installmentType, &in.Description, &meta, &in.authID, &in.brand, &last4, &in.funding,
 		&in.panToken, &in.txid, &in.e2e, &copia, &decline, &receiptID, &claim, &created, &updated, &in.descriptor, &in.recipient, &splits, &in.SplitReversal, &captured,
-		&in.CancellationReason, &in.pixOpen, &expires)
+		&in.CancellationReason, &in.pixOpen, &expires, &in.codeTxid)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -136,8 +138,14 @@ func scanIntent(row pgx.Row) (*Intent, error) {
 		}
 		in.LatestAttempt = att
 	}
-	if in.txid != "" {
-		att := map[string]any{"type": "pix", "txid": in.txid}
+	if in.txid != "" || in.e2e != "" {
+		att := map[string]any{"type": "pix"}
+		if txid := cmp.Or(in.txid, in.codeTxid); txid != "" {
+			att["txid"] = txid
+		}
+		if in.codeTxid != "" {
+			att["static_code"] = true
+		}
 		if in.e2e != "" {
 			att["end_to_end_id"] = in.e2e
 		}

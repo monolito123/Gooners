@@ -383,7 +383,8 @@ func (s *Service) unsettledCaptures(ctx context.Context, tenantID string, day ti
 // ReconcilePix compares the Pix the PSP received on a business day (Brasília time) with the
 // ledger. A Pix neither the webhook nor FindLostPix brought is healed by replaying it through
 // OnPix, which re-reads it from the PSP and is idempotent; MED returns and refunds listed on
-// each Pix are applied the same way. What cannot be healed becomes an exception.
+// each Pix are applied the same way. What cannot be healed becomes an exception. A Pix nobody can
+// place is no tenant's: OnPix keeps it in the platform's own books, and the summary counts it.
 func (s *Service) ReconcilePix(ctx context.Context, tenantID string, day time.Time) (*ReconRun, error) {
 	if s.pix == nil {
 		return nil, fmt.Errorf("%w: Pix PSP", ErrDisabled)
@@ -403,30 +404,40 @@ func (s *Service) ReconcilePix(ctx context.Context, tenantID string, day time.Ti
 		if err != nil {
 			return nil, err
 		}
-		var piTenant, piID string
-		var expected int64
-		err = s.pool.QueryRow(ctx, `SELECT tenant_id::text, id, amount FROM payment_intents WHERE pix_txid = $1`, p.TxID).Scan(&piTenant, &piID, &expected)
-		if p.TxID == "" || errors.Is(err, pgx.ErrNoRows) {
-			unidentified++
-			run.Exceptions = append(run.Exceptions, ReconItem{Kind: "unidentified_pix", Reference: p.EndToEndID, Actual: i64(amount),
-				Detail: "received without a known txid: return it with a devolução or allocate it"})
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		if piTenant != tenantID {
-			continue // another tenant shares the PSP account; its own run covers it
-		}
-		seen[p.EndToEndID] = true
-		pspTotal += amount
 		known, _, err := s.pixBooked(ctx, tenantID, p.EndToEndID)
 		if err != nil {
 			return nil, err
 		}
+		piTenant, piID, expected, err := s.pixPayment(ctx, p)
+		placed := err == nil
+		if !placed && !errors.Is(err, ErrNotFound) {
+			return nil, err
+		}
+		if placed && piTenant != tenantID {
+			continue // another tenant shares the PSP account; its own run covers it
+		}
+		if placed {
+			seen[p.EndToEndID] = true
+			pspTotal += amount
+		}
 		if err := s.OnPix(ctx, p); err != nil {
 			run.Exceptions = append(run.Exceptions, ReconItem{Kind: "replay_failed", Reference: p.EndToEndID, Actual: i64(amount), Detail: err.Error()})
 			continue
+		}
+		if !placed { // it paid no charge, and OnPix gave it to its shop or to operations
+			piTenant, piID, expected, err = s.pixPayment(ctx, p)
+			if errors.Is(err, ErrNotFound) {
+				unidentified++
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			if piTenant != tenantID {
+				continue
+			}
+			seen[p.EndToEndID] = true
+			pspTotal += amount
 		}
 		credited, sentBack, err := s.pixBooked(ctx, tenantID, p.EndToEndID)
 		if err != nil {
@@ -441,8 +452,8 @@ func (s *Service) ReconcilePix(ctx context.Context, tenantID string, day time.Ti
 			healed++
 			healedTotal += amount
 		}
-		if amount != expected {
-			run.Exceptions = append(run.Exceptions, ReconItem{Kind: "amount_mismatch", Reference: piID, Expected: i64(expected), Actual: i64(amount), Detail: "paid amount differs from the charge"})
+		if expected != nil && amount != *expected {
+			run.Exceptions = append(run.Exceptions, ReconItem{Kind: "amount_mismatch", Reference: piID, Expected: expected, Actual: i64(amount), Detail: "paid amount differs from the charge"})
 		}
 	}
 	// Credited in the ledger that day but not listed by the PSP.
@@ -471,6 +482,17 @@ func (s *Service) ReconcilePix(ctx context.Context, tenantID string, day time.Ti
 	}
 	run.Summary = map[string]any{"psp_pix": len(list), "psp_total": pspTotal, "healed": healed, "healed_total": healedTotal, "returned": returned, "returned_total": returnedTotal, "unidentified": unidentified}
 	return run, s.saveRun(ctx, tenantID, run, start)
+}
+
+// pixPayment finds the payment a Pix belongs to: the one whose charge it was for, with the amount
+// that charge asked, or the sale it became without a charge.
+func (s *Service) pixPayment(ctx context.Context, p apipix.Pix) (tenantID, id string, asked *int64, err error) {
+	err = s.pool.QueryRow(ctx, `SELECT tenant_id::text, id, CASE WHEN pix_txid IS NOT NULL THEN amount END FROM payment_intents WHERE pix_txid = $1 OR pix_e2e = $2`, p.TxID, p.EndToEndID).
+		Scan(&tenantID, &id, &asked)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = ErrNotFound
+	}
+	return tenantID, id, asked, err
 }
 
 // pixBooked says what became of a Pix here: credited to a merchant, or sent back to its payer.

@@ -392,22 +392,40 @@ func (c *Client) Token(ctx context.Context) (string, error) { return c.accessTok
 // SimulatePayment asks a sandbox PSP to pay a charge as a customer would (the simulator's
 // POST /sim/pagar/{txid}, beside its API). A real PSP has no such route: a sandbox only.
 func (c *Client) SimulatePayment(ctx context.Context, txid string) error {
+	_, err := c.simulate(ctx, "/sim/pagar/"+url.PathEscape(txid), nil)
+	return err
+}
+
+// SimulatePix asks a sandbox PSP to receive a Pix without a charge: somebody read a static code, or
+// typed the key (the simulator's POST /sim/pix). It answers the Pix as the PSP has it.
+func (c *Client) SimulatePix(ctx context.Context, p Pix) (*Pix, error) {
+	return c.simulate(ctx, "/sim/pix", p)
+}
+
+func (c *Client) simulate(ctx context.Context, path string, in any) (*Pix, error) {
 	u, err := url.Parse(c.cfg.BaseURL)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	u.Path, u.RawQuery = "/sim/pagar/"+url.PathEscape(txid), ""
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), nil)
+	u.Path, u.RawQuery = path, ""
+	var body bytes.Buffer
+	if in != nil {
+		if err := json.NewEncoder(&body).Encode(in); err != nil {
+			return nil, err
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), &body)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	resp, err := c.http.Do(req) // #nosec G704 -- the operator's configured PSP base URL
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("apipix: simulated payment: HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("apipix: simulated payment: HTTP %d", resp.StatusCode)
 	}
-	return nil
+	out := &Pix{}
+	return out, json.NewDecoder(resp.Body).Decode(out)
 }

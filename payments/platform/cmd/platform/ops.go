@@ -59,6 +59,7 @@ var opsCommands = map[string]func(context.Context, []string) error{
 	"outcome-decide":      outcomeDecide,
 	"deposit-decide":      depositDecide,
 	"credit-decide":       creditDecide,
+	"pix-decide":          pixDecide,
 	"decripto":            deCripto,
 	"decripto-filed":      deCriptoFiled,
 	"compliance-cases":    complianceCases,
@@ -754,7 +755,7 @@ func withPlatform(ctx context.Context, f func(*payments.Service) error) error {
 		if err != nil {
 			return err
 		}
-		return f(payments.New(payments.Config{Env: c.Env, PlatformDocument: c.PlatformDocument, ReportingName: c.ReportingName, ReportingURL: c.ReportingURL},
+		return f(payments.New(payments.Config{Env: c.Env, PlatformDocument: c.PlatformDocument, ReportingName: c.ReportingName, ReportingURL: c.ReportingURL, SignsElsewhere: c.SignerURL != "" || len(c.ReceiptsSecret) > 0},
 			payments.Deps{Pool: pool, Ledger: ledger.New(pool, log), Exchanges: ex, FX: currencyProvider(c), Logger: log}))
 	})
 }
@@ -882,6 +883,25 @@ func decideArrival(ctx context.Context, name string, args []string, decide func(
 	}
 	return withPlatform(ctx, func(svc *payments.Service) error {
 		return decide(svc, ctx, venue, id, as, merchant, *o.reason, "ops:"+*o.actor)
+	})
+}
+
+// pixDecide ends a Pix nobody could be credited with (runbook §4.18).
+func pixDecide(ctx context.Context, args []string) error {
+	var id, as, merchant string
+	o, err := newPlatformOps("pix-decide", args, func(fs *flag.FlagSet) {
+		fs.StringVar(&id, "id", "", "the Pix's end-to-end ID, the reference of its reconciliation exception")
+		fs.StringVar(&as, "as", "", "returned (paid back to its payer), credited (a sale of a merchant) or own (the platform's own money, moved between its accounts)")
+		fs.StringVar(&merchant, "merchant", "", "credited: the merchant it was meant for")
+	})
+	if err != nil {
+		return err
+	}
+	if err := o.requireActor(ctx); err != nil {
+		return err
+	}
+	return withPlatform(ctx, func(svc *payments.Service) error {
+		return svc.DecidePix(ctx, id, as, merchant, *o.reason, "ops:"+*o.actor)
 	})
 }
 

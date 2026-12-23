@@ -191,6 +191,20 @@ details summary { cursor: pointer; color: var(--info-text); min-height: 32px; }
 .login { max-width: 440px; margin: 10vh auto; padding: 0 var(--space-lg); }
 .login .brand { font-size: 28px; font-weight: 700; margin-bottom: var(--space-sm); }
 
+/* the counter's code: on the screen a preview, on paper a page of its own */
+.cash { display: flex; align-items: center; gap: var(--space-sm); margin: var(--space-lg) 0 0; }
+.poster { display: grid; justify-items: center; gap: var(--space-sm); text-align: center; padding: var(--space-lg) 0; }
+.poster-shop { font-size: 20px; font-weight: 700; }
+@media print {
+  .poster-only body { background: #fff; }
+  .poster-only body * { visibility: hidden; }
+  .poster-only .poster, .poster-only .poster * { visibility: visible; color: #000; }
+  .poster-only .poster { position: fixed; inset: 0; align-content: center; gap: 24px; }
+  .poster-only .poster-shop { font-size: 40px; line-height: 1.2; }
+  .poster-only .poster-how { font-size: 24px; }
+  .poster-only .poster .qr { width: 120mm; max-width: 80vw; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }

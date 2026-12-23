@@ -400,6 +400,99 @@
           "type": "tap_started",
           "v": 1
         }
+      },
+      {
+        "aux": "f99bfa8ec730db77d7d4ed69837e7f2c0a6efcbe7e4089355414f6742542085d",
+        "event": {
+          "id": "f3b9ee6cfc604eb126c256613905cd6c6061fbbcc3bf90a7ab94ef9c8510cdd8",
+          "pubkey": "6a22e43cc9bdbefad7f47cfa31d2b4daa4a1762445b644305b8d9a90fb7edfe2",
+          "created_at": 1793295120,
+          "kind": 7714,
+          "tags": [
+            [
+              "merchant",
+              "f8a0ec16b67563d55336c381b5703960ef8b379c1e1a6ad2824efd26f1cfbfb0"
+            ]
+          ],
+          "content": "{\"amount\":{\"currency\":\"BRL\",\"exponent\":2,\"value\":4500},\"app\":{\"version\":\"0.1.0\"},\"local_time\":\"2026-10-29T14:51:30-03:00\",\"prev\":\"bc9d7a8570b5060a5453d08d76bd2b4f47815d81c6534451acf9052e78854f0f\",\"seq\":3,\"txid\":\"GPA43WG9TM7C7K3M9QZ2AB\",\"type\":\"pix_static_shown\",\"v\":1}",
+          "sig": "55e276313692e00b2b89d41b683830da2b3835a1f652f1d2de97eac3b35d2594788db24a6c96f497ba5a12bd6ff4b45cf5064a11f2e959cafd6ca65932c9607d"
+        },
+        "fields": {
+          "amount": {
+            "currency": "BRL",
+            "exponent": 2,
+            "value": 4500
+          },
+          "app": {
+            "version": "0.1.0"
+          },
+          "local_time": "2026-10-29T14:51:30-03:00",
+          "prev": "bc9d7a8570b5060a5453d08d76bd2b4f47815d81c6534451acf9052e78854f0f",
+          "seq": 3,
+          "txid": "GPA43WG9TM7C7K3M9QZ2AB",
+          "type": "pix_static_shown",
+          "v": 1
+        }
+      },
+      {
+        "aux": "ae64c5f5a3fb12da97e12fc74e9f3802e0bd74b423cc1e6ee1a67806db537ed4",
+        "event": {
+          "id": "44d6d4fca0084b2fe4f77e5d2e8bc649f78f69da053d696866199a4990ac6635",
+          "pubkey": "6a22e43cc9bdbefad7f47cfa31d2b4daa4a1762445b644305b8d9a90fb7edfe2",
+          "created_at": 1793295180,
+          "kind": 7714,
+          "tags": [
+            [
+              "merchant",
+              "f8a0ec16b67563d55336c381b5703960ef8b379c1e1a6ad2824efd26f1cfbfb0"
+            ]
+          ],
+          "content": "{\"amount\":{\"currency\":\"BRL\",\"exponent\":2,\"value\":1250},\"app\":{\"version\":\"0.1.0\"},\"local_time\":\"2026-10-29T14:53:02-03:00\",\"prev\":\"f3b9ee6cfc604eb126c256613905cd6c6061fbbcc3bf90a7ab94ef9c8510cdd8\",\"seq\":4,\"type\":\"cash_sale\",\"v\":1}",
+          "sig": "8045af90fbc591224535ff2df21995769e2007f2aa2388e43b83ebe33667c44670bd6b950caa7312cae8f87272fa50fdc3a51f3c2480bebeba63377cd2ca24d0"
+        },
+        "fields": {
+          "amount": {
+            "currency": "BRL",
+            "exponent": 2,
+            "value": 1250
+          },
+          "app": {
+            "version": "0.1.0"
+          },
+          "local_time": "2026-10-29T14:53:02-03:00",
+          "prev": "f3b9ee6cfc604eb126c256613905cd6c6061fbbcc3bf90a7ab94ef9c8510cdd8",
+          "seq": 4,
+          "type": "cash_sale",
+          "v": 1
+        }
+      },
+      {
+        "aux": "876b349c9002aa6ad33a3a014cb3c687b5cfc586bb316b17e31ef6ef5bfa611b",
+        "event": {
+          "id": "f3b62a09b221f159b1de6539e9be7bec559549cd25e6e5badb66cc5504042812",
+          "pubkey": "6a22e43cc9bdbefad7f47cfa31d2b4daa4a1762445b644305b8d9a90fb7edfe2",
+          "created_at": 1793295240,
+          "kind": 7714,
+          "tags": [
+            [
+              "merchant",
+              "f8a0ec16b67563d55336c381b5703960ef8b379c1e1a6ad2824efd26f1cfbfb0"
+            ]
+          ],
+          "content": "{\"app\":{\"version\":\"0.1.0\"},\"local_time\":\"2026-10-29T14:53:09-03:00\",\"prev\":\"44d6d4fca0084b2fe4f77e5d2e8bc649f78f69da053d696866199a4990ac6635\",\"seq\":5,\"type\":\"cash_sale_voided\",\"v\":1,\"voids\":\"44d6d4fca0084b2fe4f77e5d2e8bc649f78f69da053d696866199a4990ac6635\"}",
+          "sig": "0f8dc70b41f4aa79096af6e42d167334267940982cd1fa5ff660ab86d51927021e9029f1e5961e8b5d993aaeba76a51646ffe803418cf5d98d302c16d427b57f"
+        },
+        "fields": {
+          "app": {
+            "version": "0.1.0"
+          },
+          "local_time": "2026-10-29T14:53:09-03:00",
+          "prev": "44d6d4fca0084b2fe4f77e5d2e8bc649f78f69da053d696866199a4990ac6635",
+          "seq": 5,
+          "type": "cash_sale_voided",
+          "v": 1,
+          "voids": "44d6d4fca0084b2fe4f77e5d2e8bc649f78f69da053d696866199a4990ac6635"
+        }
       }
     ],
     "root_role": "merchant-root"
@@ -506,6 +599,53 @@
       "external": "3082010a0282010100c0174c0d956c7dbb0ce5f995bf4f18d2e9c6276657358107e525a9396a4eae8886893dc39d373af9808a49cdbe403ef44f864af33f979ee958d45f498257351f8fe9883ed06b9195d864e0af7cce0c50c313feaf0267495c36b70605a9cb99b6fa5a65442562b6473f9216783ad3b91ea040fb0ea8bcf042625443fb8ca66122cb8377c0dd034b067d54cc32a8b587e4fdb2c7e52ee105ad6fd8f568836ce093e08c244b7173198aef81a5caf118df5c4b054e867647fbcd056fb756eb3b2cd4ba71ec7868e20c712ab39c54324d86bddaa9b498add8c9cf2339ab8b3d837dbec8765ad6baeb54f4b1ec2d454262d10ee1ee897a6b78b5dd5a5b7796da6affa50203010001",
       "pin": "sha256/4r6RmPNPhO2D5PK9sO5pHTxZgca/svMzsHg9HYcMlYk=",
       "type": "rsa"
+    }
+  ],
+  "static_codes": [
+    {
+      "centavos": 0,
+      "code": "00020126580014br.gov.bcb.pix0136123e4567-e12b-12d1-a456-4266554400005204000053039865802BR5913Fulano de Tal6008BRASILIA62070503***63041D3D",
+      "description": "",
+      "key": "123e4567-e12b-12d1-a456-426655440000",
+      "merchant_city": "BRASILIA",
+      "merchant_name": "Fulano de Tal",
+      "txid": "***"
+    },
+    {
+      "centavos": 0,
+      "code": "00020126730014br.gov.bcb.pix01365f84a4c5-c5cb-4599-9f13-7eb4d419dacc0211Cafe Aurora5204000053039865802BR5911Cafe Aurora6009Sao Paulo62160512GPA43WG9TM7C6304C10F",
+      "description": "Cafe Aurora",
+      "key": "5f84a4c5-c5cb-4599-9f13-7eb4d419dacc",
+      "merchant_city": "Sao Paulo",
+      "merchant_name": "Cafe Aurora",
+      "txid": "GPA43WG9TM7C"
+    },
+    {
+      "centavos": 4500,
+      "code": "00020126730014br.gov.bcb.pix01365f84a4c5-c5cb-4599-9f13-7eb4d419dacc0211Cafe Aurora520400005303986540545.005802BR5911Cafe Aurora6009Sao Paulo62260522GPA43WG9TM7C7K3M9QZ2AB6304C1DC",
+      "description": "Cafe Aurora",
+      "key": "5f84a4c5-c5cb-4599-9f13-7eb4d419dacc",
+      "merchant_city": "Sao Paulo",
+      "merchant_name": "Cafe Aurora",
+      "txid": "GPA43WG9TM7C7K3M9QZ2AB"
+    },
+    {
+      "centavos": 123456789,
+      "code": "00020126990014br.gov.bcb.pix01365f84a4c5-c5cb-4599-9f13-7eb4d419dacc0237Mercearia e Padaria Sao Judas Tadeu L52040000530398654101234567.895802BR5925Mercearia e Padaria Sao J6015Pindamonhangaba62290525GPQ7Z2M0C1XKABCDEFGHJKMNP63040EBB",
+      "description": "Mercearia e Padaria Sao Judas Tadeu L",
+      "key": "5f84a4c5-c5cb-4599-9f13-7eb4d419dacc",
+      "merchant_city": "Pindamonhangaba",
+      "merchant_name": "Mercearia e Padaria Sao J",
+      "txid": "GPQ7Z2M0C1XKABCDEFGHJKMNP"
+    },
+    {
+      "centavos": 5,
+      "code": "00020126360014br.gov.bcb.pix01141234567800019552040000530398654040.055802BR5904LOJA6006BRASIL62170513GPQ7Z2M0C1XK063048787",
+      "description": "",
+      "key": "12345678000195",
+      "merchant_city": "BRASIL",
+      "merchant_name": "LOJA",
+      "txid": "GPQ7Z2M0C1XK0"
     }
   ],
   "test_keys": [

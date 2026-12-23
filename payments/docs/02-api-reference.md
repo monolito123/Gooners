@@ -439,6 +439,31 @@ The `br_code` above has a valid CRC16 (checked by `npm run check`, §12). Paymen
 
 `cause` is `canceled` or `paid_twice`. `status` is `pending`, `returned` or `failed`. Do not refund it again: the money is already on its way. If the bank cannot return it, for instance because the payer's account was closed, operations settles it with you.
 
+**A Pix to a static code makes its own payment.** A shop can also be paid to a *static code*, which is made without the bank: printed for its counter, or drawn by a phone that has no connection ([§8.9](#89-get-v1merchantsidpix-code)). No payment intent exists until a customer pays the code. Then the platform creates one, `captured` from the start, and sends `payment_intent.captured`. **So expect events about payments you did not create.** Such a payment costs, settles, is refunded and appears in lists, summaries and statements like any other Pix:
+
+```json
+{
+  "id": "pi_01JBK4Z7N8P9Q0R1S2T3V4W5X6",
+  "object": "payment_intent",
+  "status": "captured",
+  "amount": 4500,
+  "amount_captured": 4500,
+  "currency": "BRL",
+  "merchant_id": "mer_01M69K0V3GC8TSECSX0HV48PR3",
+  "channel": "pix",
+  "latest_attempt": {
+    "type": "pix",
+    "txid": "GPA43WG9TM7C7K3M9QZ2AB",
+    "static_code": true,
+    "end_to_end_id": "E18236120202610291902s1b8c4d0e73"
+  }
+}
+```
+
+- **Check the amount before handing over the goods.** The payer types it when the code names none, and anybody can make another code with the same `txid`. So the platform credits every Pix to a shop's code, whatever its amount, and never sends one back by itself. To give the money back, refund the payment.
+- **To follow a code**, read `GET /v1/payment-intents?txid=…`. An empty list means that nothing has arrived yet.
+- **A Pix that names no shop** (sent to the platform's key without a code, or with one somebody made up) waits for operations, as does one above the most a payment may be. They send it back, or give it to the merchant it was meant for, as a payment like the one above.
+
 ### 4.5 `POST /v1/terminal/authorizations` (card-present, CDE)
 
 Sent by the MPoC SDK inside the merchant app to `terminal.goonerspay.example` over the terminal's mTLS certificate. Card data and PIN are encrypted on the device under DUKPT keys and are opaque to the app itself.
@@ -1082,6 +1107,7 @@ The merchant's day at a glance, in Brasília time (`?date=YYYY-MM-DD`; today by 
 
 - `sales`, `gross`, `refunded`, `fees`, `net`, `average_ticket`: the payments captured that day and not canceled. `refunded` is what went back of them since, by refund or under the MED.
 - `by_method`: how customers paid (`credit`, `debit`, `card` when the funding is unknown, `pix`, `crypto`), largest first.
+- `cash`: what the shop's phones wrote down as sold for cash ([03 §7.2](03-nostr-layer.md#72-what-works-offline)), without the sales taken back. The platform never holds this money, so no other figure counts it. A phone that has been offline adds its part when it is back.
 - `hourly`: the gross captured in each of the 24 hours.
 - `last_week`: the same weekday a week before, up to the same time of day when the date is today, and `change_pct` against it (null when it sold nothing). Its `hourly` is that whole day by hour, for the comparison line in the charts: what the rest of today looked like a week ago.
 - `waiting`: charges shown and not yet paid (a Pix QR, a crypto transfer), and crypto payments the network is confirming or compliance is checking.
@@ -1099,6 +1125,7 @@ The merchant's day at a glance, in Brasília time (`?date=YYYY-MM-DD`; today by 
   "net": 11617,
   "average_ticket": 6000,
   "by_method": [{ "method": "credit", "sales": 2, "gross": 12000 }],
+  "cash": { "sales": 3, "gross": 4250 },
   "hourly": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2000, 10000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
   "last_week": {
     "date": "2026-10-30", "sales": 1, "gross": 8000, "change_pct": 50,
@@ -1134,6 +1161,7 @@ Sales by day from one Brasília day to another (`?from=&to=`, both included, at 
     { "method": "pix", "sales": 15, "gross": 161140 },
     { "method": "debit", "sales": 4, "gross": 50000 }
   ],
+  "cash": { "sales": 9, "gross": 13400 },
   "daily": [
     { "date": "2026-10-31", "sales": 8, "gross": 102000 },
     { "date": "2026-11-01", "sales": 3, "gross": 40100 },
@@ -1160,7 +1188,7 @@ Every list answers `{ "object": "list", "data": [...], "has_more": true, "next_c
 
 | List | Filters |
 |------|---------|
-| `GET /v1/payment-intents` | `merchant_id` (an app session sees its own merchant's only), `status`, `method` (`credit`, `debit`, `prepaid`, `card`, `pix`, `crypto`), `from` and `to` (Brasília days the payment was created) |
+| `GET /v1/payment-intents` | `merchant_id` (an app session sees its own merchant's only), `status`, `method` (`credit`, `debit`, `prepaid`, `card`, `pix`, `crypto`), `txid` (of a Pix charge, or of a static code), `from` and `to` (Brasília days the payment was created) |
 | `GET /v1/merchants` | `status` |
 | `GET /v1/accounts/{id}/entries` | the cursor is the last entry's `id` (`jr_….2`: its journal and place in it) |
 | `GET /v1/webhook-endpoints` | none; never shows secrets. `DELETE /v1/webhook-endpoints/{id}` stops an endpoint for good: it stays listed, `disabled`, with its history |
@@ -1193,6 +1221,36 @@ Has the merchant told, at its own Nostr address, what happens to its money, its 
 - The address gets a first message at once. When the address changes or `DELETE` stops the messages (`204`), the one before is told. The same settings again change nothing.
 - `GET /v1/merchants/{id}` shows the settings as `nostr_notices`.
 - An npub that is no public key, a relay that is not `wss://` on the public internet, or an event a merchant cannot be told about answers `422`. A platform without an inbox key or relays answers `503`.
+
+### 8.9 `GET /v1/merchants/{id}/pix-code`
+
+The code for the shop's counter, and what its other static codes are made of ([§4.4](#44-pix)). Scope `payments:read`, or the merchant's own app session.
+
+```json
+{
+  "object": "pix_code",
+  "merchant_id": "mer_01M69K0V3GC8TSECSX0HV48PR3",
+  "key": "5f84a4c5-c5cb-4599-9f13-7eb4d419dacc",
+  "description": "Cafe Aurora",
+  "merchant_name": "Cafe Aurora",
+  "merchant_city": "Sao Paulo",
+  "txid_prefix": "GPA43WG9TM7C",
+  "max_amount": 100000000,
+  "br_code": "00020126730014br.gov.bcb.pix01365f84a4c5-c5cb-4599-9f13-7eb4d419dacc0211Cafe Aurora5204000053039865802BR5911Cafe Aurora6009Sao Paulo62160512GPA43WG9TM7C6304C10F"
+}
+```
+
+- `br_code` is the counter's: print it once, and each customer types the amount. The web console prints it (*Cobrar*).
+- A code for one sale names its amount, and has a `txid` of its own: `txid_prefix`, then up to 13 letters and digits. Here is one for R$ 45,00 with the `txid` `GPA43WG9TM7C7K3M9QZ2AB`: `00020126730014br.gov.bcb.pix01365f84a4c5-c5cb-4599-9f13-7eb4d419dacc0211Cafe Aurora520400005303986540545.005802BR5911Cafe Aurora6009Sao Paulo62260522GPA43WG9TM7C7K3M9QZ2AB6304C1DC`
+- The payer's bank shows the name the platform's key is registered to. `description` is what tells the customer which shop it is.
+- The answer changes only when the shop's name or city, or the platform's key, does. A phone keeps it for when it is offline.
+- A merchant that may not take payments gets `409 merchant_not_active`; a platform without Pix answers `503`.
+
+In the sandbox, `POST /v1/sandbox/pix/payments` has a customer pay a static code. `amount` is what they type, when the code names none:
+
+```json
+{ "br_code": "00020126730014br.gov.bcb.pix01365f84a4c5-c5cb-4599-9f13-7eb4d419dacc0211Cafe Aurora5204000053039865802BR5911Cafe Aurora6009Sao Paulo62160512GPA43WG9TM7C6304C10F", "amount": 4500 }
+```
 
 ## 9. Settlements and proofs
 
@@ -1312,7 +1370,7 @@ Receivers must reject timestamps more than 5 minutes old, compare signatures in 
 | Event | When |
 |-------|------|
 | `payment_intent.requires_action` | 3DS challenge, Pix QR shown |
-| `payment_intent.authorized` / `.captured` / `.failed` / `.canceled` | State transitions (§4.1). `.canceled` carries the `reason`, when there is one: the caller's, `expired` or `compliance` |
+| `payment_intent.authorized` / `.captured` / `.failed` / `.canceled` | State transitions (§4.1). `.captured` is also the first you hear of a Pix to a static code (§4.4). `.canceled` carries the `reason`, when there is one: the caller's, `expired` or `compliance` |
 | `payment_intent.late_payment` | A Pix arrived after its payment had ended, and goes back to the payer: `amount`, `end_to_end_id` and `cause` (`canceled`, `paid_twice`) (§4.4) |
 | `refund.succeeded` / `.failed` | Refund outcome |
 | `dispute.opened` / `.won` / `.lost` | A chargeback arrived; how it ended ([01 §7](01-acquiring-engine.md#7-disputes-and-chargebacks)). `.opened` carries the `status`: `represented` when the platform has already answered it, because the money had gone back |
@@ -1751,7 +1809,7 @@ An invalid payload or an address that is not the platform's answers `{"status": 
 | POST | `/oauth2/token` | api | the client's certificate (mTLS) | — | Client credentials; a 5-minute token bound to the certificate |
 | POST | `/v1/auth/nostr` | api | — | — | NIP-98 + DPoP |
 | POST | `/v1/payment-intents` | api | `payments:write` | Key | |
-| GET | `/v1/payment-intents` | api | `payments:read` or the merchant's session | Yes | Filters: merchant, status, method, dates ([§8.7](#87-lists)) |
+| GET | `/v1/payment-intents` | api | `payments:read` or the merchant's session | Yes | Filters: merchant, status, method, txid, dates ([§8.7](#87-lists)) |
 | GET | `/v1/payment-intents/{id}` | api | `payments:read` | Yes | |
 | POST | `/v1/payment-intents/{id}/confirm` | api | `payments:write` | Key | 3DS, Pix, crypto |
 | POST | `/v1/payment-intents/{id}/capture` | api | `payments:write` | Key | |
@@ -1782,6 +1840,7 @@ An invalid payload or an address that is not the platform's answers `{"status": 
 | GET · POST | `/v1/enrollment` | api | enrollment code | — | The phone enrolls itself |
 | GET | `/v1/merchants/{id}/summary` | api | `payments:read` or the merchant's session | Yes | The day at a glance |
 | GET | `/v1/merchants/{id}/summary/period` | api | `payments:read` or the merchant's session | Yes | By day, against the period before |
+| GET | `/v1/merchants/{id}/pix-code` | api | `payments:read` or the merchant's session | Yes | The counter's Pix code, and what codes made offline need ([§8.9](#89-get-v1merchantsidpix-code)) |
 | POST | `/v1/terminals` | api | `merchants:write` | Key | Issues the mTLS certificate |
 | POST | `/v1/terminals/{id}/revoke` | api | `merchants:write` | Key | Audited |
 | GET | `/v1/settlements` · `/{id}` · `/{id}/statement` · `/{id}/proofs/{receipt_event_id}` | api | `settlements:read` | Yes | App sessions see their own merchant |
@@ -1811,4 +1870,4 @@ An invalid payload or an address that is not the platform's answers `{"status": 
 | GET · PUT | `/v1/investments/profile` | api | `assets:read` · `assets:write` | Yes | Suitability (CVM Resolution 30) |
 | POST | `/v1/investments/orders` | api | `assets:write` | Key | Through the broker; D+2 |
 | GET | `/v1/investments/positions` | api | `assets:read` | Yes | |
-| POST | `/v1/sandbox/pix/payments/{id}` · `/v1/sandbox/crypto/payments/{id}` · `/v1/sandbox/international/credits` | sandbox | `payments:write` | — | Sandbox only: the customer pays the Pix charge, the crypto transfer arrives, a credit comes from abroad |
+| POST | `/v1/sandbox/pix/payments/{id}` · `/v1/sandbox/pix/payments` · `/v1/sandbox/crypto/payments/{id}` · `/v1/sandbox/international/credits` | sandbox | `payments:write` | — | Sandbox only: the customer pays the Pix charge, or a static code; the crypto transfer arrives; a credit comes from abroad |

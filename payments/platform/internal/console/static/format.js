@@ -122,6 +122,11 @@ const ddMM = (iso) => {
   const p = iso.slice(0, 10).split('-');
   return p.length === 3 ? `${p[2]}/${p[1]}` : iso;
 };
+// Sold for cash, by the phones' own records: apart from everything the platform holds. An older
+// platform does not say.
+const cashOf = (s) => ({ sales: s.cash?.sales || 0, gross: s.cash?.gross || 0 });
+/** "1 venda", "4 vendas". */
+export const salesCount = (n) => `${n} ${n === 1 ? 'venda' : 'vendas'}`;
 const signOf = (pct) => (pct === null || pct === undefined || pct === 0 ? 0 : pct > 0 ? 1 : -1);
 const maxOf = (...lists) => Math.max(0, ...lists.flat());
 
@@ -140,7 +145,7 @@ export function dayView(d, today) {
     buckets, compare, labels: buckets.map((_, i) => `${i}h`), spoken: buckets.map((_, i) => `${i}h às ${(i + 1) % 24}h`),
     axis: axis(buckets.length), ticks: ticks(maxOf(buckets, compare)),
     byMethod: parts, shares: shares(parts.map((m) => m.gross)),
-    waitingCount: d.waiting?.count || 0, waitingAmount: d.waiting?.amount || 0,
+    waitingCount: d.waiting?.count || 0, waitingAmount: d.waiting?.amount || 0, cash: cashOf(d),
     empty: today ? 'Nenhuma venda ainda hoje. A primeira aparece aqui na hora.' : 'Nenhuma venda neste dia.',
   };
 }
@@ -160,6 +165,6 @@ export function periodView(p, today) {
     buckets, compare, labels: p.daily.map((d) => ddMM(d.date)), spoken: p.daily.map((d) => `${weekdayOf(d.date)}, ${ddMM(d.date)}`),
     axis: axis(buckets.length), ticks: ticks(maxOf(buckets, compare)),
     byMethod: parts, shares: shares(parts.map((m) => m.gross)),
-    waitingCount: 0, waitingAmount: 0, empty: `Nenhuma venda nestes ${p.days} dias.`,
+    waitingCount: 0, waitingAmount: 0, cash: cashOf(p), empty: `Nenhuma venda nestes ${p.days} dias.`,
   };
 }

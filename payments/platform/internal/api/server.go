@@ -178,6 +178,7 @@ func (s *Server) Handler() http.Handler {
 	route("DELETE /v1/merchants/{id}/nostr-notices", "merchants:write", false, s.stopNostrNotices)
 	route("GET /v1/merchants/{id}/summary", "payments:read", false, s.merchantSummary)
 	route("GET /v1/merchants/{id}/summary/period", "payments:read", false, s.periodSummary)
+	route("GET /v1/merchants/{id}/pix-code", "payments:read", false, s.pixCode)
 	route("POST /v1/terminals", "merchants:write", true, s.registerTerminal)
 	route("POST /v1/terminals/{id}/revoke", "merchants:write", true, s.revokeTerminal)
 	route("POST /v1/terminals/{id}/certificate", scopeTerminalCertificate, true, s.certifyTerminal)
@@ -227,6 +228,7 @@ func (s *Server) Handler() http.Handler {
 	if s.cfg.Env != "production" {
 		route("POST /v1/sandbox/crypto/payments/{id}", "payments:write", false, s.sandboxCryptoPayment)
 		route("POST /v1/sandbox/pix/payments/{id}", "payments:write", false, s.sandboxPixPayment)
+		route("POST /v1/sandbox/pix/payments", "payments:write", false, s.sandboxPixToCode)
 		route("POST /v1/sandbox/international/credits", "payments:write", false, s.sandboxInternationalCredit)
 	}
 	route("GET /v1/compliance/cases", "compliance:read", false, s.listCases)
@@ -323,6 +325,7 @@ var sessionRoutes = map[string]bool{
 	"GET /v1/merchants/{id}":                             true,
 	"GET /v1/merchants/{id}/summary":                     true, // the apps' home screen
 	"GET /v1/merchants/{id}/summary/period":              true, // its 7- and 30-day charts
+	"GET /v1/merchants/{id}/pix-code":                    true, // static Pix codes, for when there is no connection
 	"GET /v1/payment-intents":                            true, // the merchant's own payments
 	"POST /v1/merchants/{id}/devices":                    true,
 	"POST /v1/merchants/{id}/enrollment-codes":           true,
@@ -362,6 +365,7 @@ var sessionRoutes = map[string]bool{
 	"GET /v1/investments/positions":                      true,
 	"POST /v1/sandbox/crypto/payments/{id}":              true,
 	"POST /v1/sandbox/pix/payments/{id}":                 true,
+	"POST /v1/sandbox/pix/payments":                      true,
 }
 
 // PixWebhookHandler serves the PSP's notifications at {webhookUrl}/pix. Mount it on a

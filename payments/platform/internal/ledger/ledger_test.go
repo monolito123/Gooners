@@ -336,6 +336,57 @@ func TestAlso(t *testing.T) {
 }
 
 // A journal is taken back by posting its own postings the other way round.
+// Journals of two books post together or not at all.
+func TestPostAfter(t *testing.T) {
+	l := setup(t)
+	ctx := context.Background()
+	const ours = "00000000-0000-0000-0000-000000000000"
+	if err := l.BootstrapTenant(ctx, ours, "BRL"); err != nil {
+		t.Fatal(err)
+	}
+	move := func(tenant, id string, from, to string, n int64) ledger.Journal {
+		return ledger.NewJournal(tenant, "jr_"+id, id, "move", "", []ledger.Posting{{from, ledger.Debit, n}, {to, ledger.Credit, n}})
+	}
+	if _, err := l.Post(ctx, move(ours, "arrived", ledger.AccSettlementBank, ledger.AccReconSuspense, 700)); err != nil {
+		t.Fatal(err)
+	}
+	books := func(step string, suspense, bank int64) {
+		t.Helper()
+		b, err := l.Balance(ctx, ours, ledger.AccReconSuspense)
+		if err != nil || b != suspense || balance(t, l, ledger.AccSettlementBank) != bank {
+			t.Fatalf("%s: suspense %d (%v), bank %d", step, b, err, balance(t, l, ledger.AccSettlementBank))
+		}
+		assertInvariants(t, l)
+	}
+	out := move(ours, "placed", ledger.AccReconSuspense, ledger.AccSettlementBank, 700)
+	in := move(tenant, "placed", ledger.AccSettlementBank, ledger.AccEquityCapital, 700)
+
+	stop := errors.New("stop")
+	in.Also = func(context.Context, pgx.Tx) error { return stop }
+	if _, err := l.PostAfter(ctx, []ledger.Journal{out}, in); !errors.Is(err, stop) {
+		t.Fatal(err)
+	}
+	books("the second one failed", 700, 0)
+	unbalanced := out
+	unbalanced.Postings = []ledger.Posting{{ledger.AccReconSuspense, ledger.Debit, 700}, {ledger.AccSettlementBank, ledger.Credit, 699}}
+	if _, err := l.PostAfter(ctx, []ledger.Journal{unbalanced}, in); !errors.Is(err, ledger.ErrUnbalanced) {
+		t.Fatal(err)
+	}
+
+	order := ""
+	out.Also = func(context.Context, pgx.Tx) error { order += "out "; return nil }
+	in.Also = func(context.Context, pgx.Tx) error { order += "in "; return nil }
+	res, err := l.PostAfter(ctx, []ledger.Journal{out}, in)
+	if err != nil || res.Replayed || res.JournalID != "jr_placed" || order != "out in " {
+		t.Fatalf("%+v %v, order %q", res, err, order)
+	}
+	books("both", 0, 700)
+	if res, err := l.PostAfter(ctx, []ledger.Journal{out}, in); err != nil || !res.Replayed || order != "out in " {
+		t.Fatalf("again: %+v %v, order %q", res, err, order)
+	}
+	books("again", 0, 700)
+}
+
 func TestReverseWhatWasPosted(t *testing.T) {
 	l := setup(t)
 	ctx := context.Background()

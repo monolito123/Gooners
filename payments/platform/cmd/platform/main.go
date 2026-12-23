@@ -46,6 +46,7 @@
 //	platform outcome-decide -id ID [-part N] -as done|failed [-ref R] [-txid T] [-executed AMOUNT] [-reais CENTS] [-fee AMOUNT] [-fee-asset CODE] -reason R -actor A
 //	platform deposit-decide -id VENUE/ID -as returned|credited [-merchant ID] -reason R -actor A   coins nobody waited for
 //	platform credit-decide -id PROVIDER/ID -as returned|credited [-merchant ID] -reason R -actor A   money from abroad that names no merchant
+//	platform pix-decide -id E2EID -as returned|credited|own [-merchant ID] -reason R -actor A   a Pix nobody could be credited with
 //	platform decripto [-month YYYY-MM] [-out FILE]   write a month's DeCripto for filing
 //	platform decripto-filed -month YYYY-MM -sha256 H -receipt N -actor A
 //	platform compliance-cases -tenant T [-status open|all]   held deposits and travel-rule reviews
@@ -113,7 +114,7 @@ var log = slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: sl
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: platform serve|migrate|apikey|integrations|login|whoami|verify-ledger|release-due|settle|close-day|merchant-status|merchant-risk|merchant-tier|downgrades|downgrade-clear|root-rebinds|root-rebind|root-rebind-decide|root-rebind-code|app-versions|app-block|app-unblock|terminal-revoke|apikey-list|apikey-revoke|oauth-client|kyb|kyb-recheck|disputes-import|disputes-list|dispute-show|dispute-filed|write-off|recon-card|recon-pix|recon-exceptions|recon-resolve|recon-allocate|recon-custody|nostr-republish|outcomes|outcome-decide|deposit-decide|credit-decide|decripto|decripto-filed|compliance-cases|compliance-decide|audit-verify|audit-accept")
+		fmt.Fprintln(os.Stderr, "usage: platform serve|migrate|apikey|integrations|login|whoami|verify-ledger|release-due|settle|close-day|merchant-status|merchant-risk|merchant-tier|downgrades|downgrade-clear|root-rebinds|root-rebind|root-rebind-decide|root-rebind-code|app-versions|app-block|app-unblock|terminal-revoke|apikey-list|apikey-revoke|oauth-client|kyb|kyb-recheck|disputes-import|disputes-list|dispute-show|dispute-filed|write-off|recon-card|recon-pix|recon-exceptions|recon-resolve|recon-allocate|recon-custody|nostr-republish|outcomes|outcome-decide|deposit-decide|credit-decide|pix-decide|decripto|decripto-filed|compliance-cases|compliance-decide|audit-verify|audit-accept")
 		os.Exit(2)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

@@ -7,6 +7,7 @@
 //
 //	POST /sim/pagar/{txid}                    a payer pays an ATIVA charge → webhook
 //	POST /sim/pagar/{txid}?tarde=true         the same for a charge that was removed, expired or paid already
+//	POST /sim/pix                             a payer pays a static code, or the key itself: {"valor", "txid", "infoPagador", "chave"} → webhook
 //	POST /sim/devolucao/{e2eid}/{id}/liquidar settle a devolução → webhook
 //	POST /sim/devolucao/{e2eid}/{id}/recusar  the payer's PSP refuses a devolução → webhook
 //	POST /sim/med/{e2eid}                     the payer's PSP takes a Pix back (MED) → webhook
@@ -112,6 +113,7 @@ func (s *Sim) Handler() http.Handler {
 	api("POST /api/v2/pagamentos/pix", s.postTransfer)
 	api("GET /api/v2/pagamentos/pix/{id}", s.getTransfer)
 	mux.HandleFunc("POST /sim/pagar/{txid}", s.simPay)
+	mux.HandleFunc("POST /sim/pix", s.simPix)
 	mux.HandleFunc("POST /sim/devolucao/{e2eid}/{id}/liquidar", s.simEndDevolucao(apipix.DevolucaoDevolvido, ""))
 	mux.HandleFunc("POST /sim/devolucao/{e2eid}/{id}/recusar", s.simEndDevolucao(apipix.DevolucaoNaoRealizado, "Conta do pagador encerrada"))
 	mux.HandleFunc("POST /sim/med/{e2eid}", s.simMED)
@@ -499,12 +501,40 @@ func (s *Sim) simPay(w http.ResponseWriter, r *http.Request) {
 	hook := s.hook(r, cob.Chave)
 	pc := *p
 	s.mu.Unlock()
+	s.received(w, r, hook, pc)
+}
+
+// simPix receives a Pix nobody made a charge for.
+func (s *Sim) simPix(w http.ResponseWriter, r *http.Request) {
+	var in apipix.Pix
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if in.Chave == "" && len(s.cfg.Keys) > 0 {
+		in.Chave = s.cfg.Keys[0]
+	}
+	if _, err := apipix.ParseValor(in.Valor); err != nil || !s.ownsKey(in.Chave) {
+		http.Error(w, "valor like 129.90 and a chave of the receiving user are required", http.StatusUnprocessableEntity)
+		return
+	}
+	s.mu.Lock()
+	p := &apipix.Pix{EndToEndID: s.e2e("E"), TxID: in.TxID, Valor: in.Valor, Chave: in.Chave, Horario: s.cfg.Now().UTC().Format(time.RFC3339), InfoPagador: in.InfoPagador}
+	s.pix[p.EndToEndID] = p
+	hook := s.hook(r, p.Chave)
+	pc := *p
+	s.mu.Unlock()
+	s.received(w, r, hook, pc)
+}
+
+// received notifies the user of a Pix and answers with it.
+func (s *Sim) received(w http.ResponseWriter, r *http.Request, hook string, p apipix.Pix) {
 	if hook != "" {
-		if err := s.deliver(r.Context(), hook, pc); err != nil {
+		if err := s.deliver(r.Context(), hook, p); err != nil {
 			s.cfg.Logger.Warn("pixsim webhook failed", "err", err)
 		}
 	}
-	writeJSON(w, http.StatusOK, pc)
+	writeJSON(w, http.StatusOK, p)
 }
 
 // simEndDevolucao ends a devolução with status, as the payer's PSP decides, and calls the webhook.

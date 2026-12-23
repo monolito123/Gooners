@@ -22,10 +22,21 @@ const KindJournal = 7714
 // MaxJournalBatch caps one upload; a device that was offline longer sends several.
 const MaxJournalBatch = 500
 
-var journalTypes = map[string]bool{"session_start": true, "tap_started": true, "auth_result": true, "receipt_shown": true,
-	"pix_static_shown": true, "cash_sale": true, "config_change": true, "attestation": true, "session_end": true}
+// Journal entries the platform reads more of than their signature: a static Pix code a phone made
+// (evidence of the sale it was paid for), a sale paid in cash, and one taken back.
+const (
+	entryStaticPix  = "pix_static_shown"
+	entryCash       = "cash_sale"
+	entryCashVoided = "cash_sale_voided"
+)
 
-var hex32 = regexp.MustCompile(`^[0-9a-f]{64}$`)
+var journalTypes = map[string]bool{"session_start": true, "tap_started": true, "auth_result": true, "receipt_shown": true,
+	entryStaticPix: true, entryCash: true, entryCashVoided: true, "config_change": true, "attestation": true, "session_end": true}
+
+var (
+	hex32      = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	staticTxID = regexp.MustCompile(`^[A-Za-z0-9]{1,25}$`)
+)
 
 // JournalHead is the last entry the platform holds for a device.
 type JournalHead struct {
@@ -55,6 +66,43 @@ type journalContent struct {
 	App             *struct {
 		Version string `json:"version"`
 	} `json:"app"`
+	Amount *struct {
+		Value    int64  `json:"value"`
+		Currency string `json:"currency"`
+		Exponent int    `json:"exponent"`
+	} `json:"amount"`
+	TxID  string `json:"txid"`  // of a static Pix code
+	Voids string `json:"voids"` // the event ID of the cash sale taken back
+}
+
+// amount is how much an entry is about, in centavos, if it says so.
+func (c *journalContent) amount() *int64 {
+	if c.Amount == nil || c.Amount.Currency != "BRL" || c.Amount.Exponent != 2 || c.Amount.Value <= 0 || c.Amount.Value > MaxAmount {
+		return nil
+	}
+	return &c.Amount.Value
+}
+
+// refersTo is what an entry is about besides a payment.
+func (c *journalContent) refersTo() string {
+	switch c.Type {
+	case entryStaticPix:
+		return strings.ToUpper(c.TxID)
+	case entryCashVoided:
+		return c.Voids
+	}
+	return ""
+}
+
+// happenedAt is when the entry's event took place, by the phone's clock. It was signed at once, or
+// once the phone had its key again; a time after that, or before the phone was paired, is a clock
+// that was wrong.
+func (e *journalEntry) happenedAt(paired time.Time) time.Time {
+	signed := time.Unix(e.ev.CreatedAt, 0)
+	if t, err := time.Parse(time.RFC3339, e.c.LocalTime); err == nil && t.Before(signed) && t.After(paired) {
+		return t
+	}
+	return signed
 }
 
 type journalEntry struct {
@@ -101,6 +149,12 @@ func checkJournalEntry(ev nostr.Event, devicePub string, roots []string, now tim
 		return nil, invalid("entry %s: only the first entry may have no prev", ev.ID)
 	case c.Prev != nil && !hex32.MatchString(*c.Prev):
 		return nil, invalid("entry %s: prev must be an event id", ev.ID)
+	case c.Type == entryCash && c.amount() == nil:
+		return nil, invalid("entry %s: a cash sale needs its amount in centavos of BRL", ev.ID)
+	case c.Type == entryCashVoided && !hex32.MatchString(c.Voids):
+		return nil, invalid("entry %s: voids must be the event id of the cash sale taken back", ev.ID)
+	case c.Type == entryStaticPix && !staticTxID.MatchString(c.TxID):
+		return nil, invalid("entry %s: a static code's txid has 1 to 25 letters and digits", ev.ID)
 	}
 	payload, _ := json.Marshal(ev)
 	return &journalEntry{ev: ev, c: c, payload: payload}, nil
@@ -115,8 +169,9 @@ func (s *Service) IngestJournal(ctx context.Context, tenantID, merchantID, devic
 	}
 	var devicePub, merchantRoot string
 	var terminal *string
-	if err := s.pool.QueryRow(ctx, `SELECT d.pubkey, COALESCE(m.root_pubkey, ''), d.terminal_id FROM devices d JOIN merchants m ON m.id = d.merchant_id
-		WHERE d.tenant_id = $1 AND d.id = $2 AND d.merchant_id = $3`, tenantID, deviceID, merchantID).Scan(&devicePub, &merchantRoot, &terminal); err != nil {
+	var paired time.Time
+	if err := s.pool.QueryRow(ctx, `SELECT d.pubkey, COALESCE(m.root_pubkey, ''), d.terminal_id, d.created_at FROM devices d JOIN merchants m ON m.id = d.merchant_id
+		WHERE d.tenant_id = $1 AND d.id = $2 AND d.merchant_id = $3`, tenantID, deviceID, merchantID).Scan(&devicePub, &merchantRoot, &terminal, &paired); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -155,9 +210,9 @@ func (s *Service) IngestJournal(ctx context.Context, tenantID, merchantID, devic
 			if e.c.PaymentIntentID != "" {
 				pi = &e.c.PaymentIntentID
 			}
-			tag, err := tx.Exec(ctx, `INSERT INTO terminal_journal (device_id, seq, event_id, prev_event_id, type, payment_intent_id, tenant_id, merchant_id, event)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT DO NOTHING`,
-				deviceID, seq, e.ev.ID, e.c.Prev, e.c.Type, pi, tenantID, merchantID, e.payload)
+			tag, err := tx.Exec(ctx, `INSERT INTO terminal_journal (device_id, seq, event_id, prev_event_id, type, payment_intent_id, tenant_id, merchant_id, event, amount, happened_at, refers_to)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NULLIF($12, '')) ON CONFLICT DO NOTHING`,
+				deviceID, seq, e.ev.ID, e.c.Prev, e.c.Type, pi, tenantID, merchantID, e.payload, e.c.amount(), e.happenedAt(paired), e.c.refersTo())
 			if err != nil {
 				return err
 			}
@@ -287,10 +342,13 @@ func (s *Service) journalStatus(ctx context.Context, deviceID string) (*JournalS
 	return st, nil
 }
 
-// IntentJournal returns the devices' signed journal entries about a payment: dispute
-// evidence independent of the platform's own logs (docs/03 §7.1).
+// IntentJournal returns the devices' signed journal entries about a payment, or about the static
+// code it was paid with: evidence independent of the platform's own logs (docs/03 §7.1).
 func (s *Service) IntentJournal(ctx context.Context, tenantID, intentID string) ([]nostr.Event, error) {
-	rows, err := s.pool.Query(ctx, `SELECT event FROM terminal_journal WHERE tenant_id = $1 AND payment_intent_id = $2 ORDER BY device_id, seq`, tenantID, intentID)
+	rows, err := s.pool.Query(ctx, `SELECT event FROM (
+			SELECT device_id, seq, event FROM terminal_journal WHERE tenant_id = $1 AND payment_intent_id = $2
+			UNION ALL SELECT j.device_id, j.seq, j.event FROM payment_intents p JOIN terminal_journal j ON j.refers_to = p.pix_code_txid AND j.merchant_id = p.merchant_id AND j.type = $3
+				WHERE p.tenant_id = $1 AND p.id = $2) x ORDER BY device_id, seq`, tenantID, intentID, entryStaticPix)
 	if err != nil {
 		return nil, err
 	}

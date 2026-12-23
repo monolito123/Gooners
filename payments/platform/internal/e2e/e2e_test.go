@@ -318,9 +318,13 @@ func (st *stack) callAs(key, method, path string, body any, want int) (int, map[
 	return resp.StatusCode, out
 }
 
-func (st *stack) pspControl(path string) map[string]any {
+func (st *stack) pspControl(path string, in ...map[string]any) map[string]any {
 	st.t.Helper()
-	resp, err := st.pspHTTP.Post(st.psp+path, "application/json", nil)
+	var body bytes.Buffer
+	for _, v := range in {
+		_ = json.NewEncoder(&body).Encode(v)
+	}
+	resp, err := st.pspHTTP.Post(st.psp+path, "application/json", &body)
 	if err != nil {
 		st.t.Fatal(err)
 	}

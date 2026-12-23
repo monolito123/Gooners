@@ -23,6 +23,9 @@ type DaySummary struct {
 	// ByMethod splits the day by how customers paid: credit, debit, card (funding unknown),
 	// pix or crypto.
 	ByMethod []MethodTotal `json:"by_method"`
+	// Cash is what the shop's phones wrote down as sold for cash. The platform never held it, so no
+	// other total counts it.
+	Cash CashTotal `json:"cash"`
 	// Hourly is the gross captured in each hour of the day (0 to 23).
 	Hourly []int64 `json:"hourly"`
 	// LastWeek is the same weekday a week before, up to the same time of day when the date is
@@ -40,6 +43,12 @@ type MethodTotal struct {
 	Method string `json:"method"`
 	Sales  int64  `json:"sales"`
 	Gross  int64  `json:"gross"`
+}
+
+// CashTotal are the sales paid in cash, without those taken back.
+type CashTotal struct {
+	Sales int64 `json:"sales"`
+	Gross int64 `json:"gross"`
 }
 
 // LastWeek is the comparison day.
@@ -92,6 +101,13 @@ func (s *Service) totals(ctx context.Context, tenantID, merchantID string, start
 		sales, gross, refunded, fees = sales+m.Sales, gross+m.Gross, refunded+r, fees+f
 	}
 	return byMethod, sales, gross, refunded, fees, rows.Err()
+}
+
+// cash sums what a merchant's phones sold for cash in [start, end), by their clocks.
+func (s *Service) cash(ctx context.Context, tenantID, merchantID string, start, end time.Time) (c CashTotal, err error) {
+	return c, s.pool.QueryRow(ctx, `SELECT count(*), COALESCE(sum(amount), 0)::bigint FROM terminal_journal j WHERE tenant_id = $1 AND merchant_id = $2 AND type = $5 AND happened_at >= $3 AND happened_at < $4
+		AND NOT EXISTS (SELECT 1 FROM terminal_journal v WHERE v.refers_to = j.event_id AND v.type = $6 AND v.merchant_id = j.merchant_id)`, tenantID, merchantID, start, end, entryCash, entryCashVoided).
+		Scan(&c.Sales, &c.Gross)
 }
 
 // buckets sums a merchant's sales in [start, end) by Brasília hour of the day ("hour") or
@@ -175,6 +191,9 @@ func (s *Service) DaySummary(ctx context.Context, tenantID, merchantID, date str
 	if out.Hourly, err = s.hourly(ctx, tenantID, merchantID, day, end); err != nil {
 		return nil, err
 	}
+	if out.Cash, err = s.cash(ctx, tenantID, merchantID, day, end); err != nil {
+		return nil, err
+	}
 
 	// The same weekday a week before, up to the same time of day when looking at today.
 	lwStart, lwEnd := day.AddDate(0, 0, -7), end.AddDate(0, 0, -7)
@@ -243,6 +262,8 @@ type PeriodSummary struct {
 	Net           int64         `json:"net"`
 	AverageTicket int64         `json:"average_ticket"`
 	ByMethod      []MethodTotal `json:"by_method"`
+	// Cash is what the shop's phones wrote down as sold for cash, which no other total counts.
+	Cash CashTotal `json:"cash"`
 	// Daily has one entry per day, from the first to the last, days without sales included.
 	Daily    []DayTotal `json:"daily"`
 	Previous Previous   `json:"previous"`
@@ -319,6 +340,9 @@ func (s *Service) PeriodSummary(ctx context.Context, tenantID, merchantID, from,
 	out.Net = out.Gross - out.Refunded - out.Fees
 	if out.Sales > 0 {
 		out.AverageTicket = out.Gross / out.Sales
+	}
+	if out.Cash, err = s.cash(ctx, tenantID, merchantID, first, end); err != nil {
+		return nil, err
 	}
 	if err := s.buckets(ctx, tenantID, merchantID, "day", first, end, func(k string, sales, gross int64) {
 		if i, ok := index[k]; ok {

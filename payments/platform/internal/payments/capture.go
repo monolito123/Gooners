@@ -376,7 +376,7 @@ type receiptInput struct {
 
 // receiptJSON is in as stored with the payment, or nil when nothing signs receipts here.
 func (s *Service) receiptJSON(in receiptInput) []byte {
-	if s.receipts == nil {
+	if s.receipts == nil && !s.cfg.SignsElsewhere {
 		return nil
 	}
 	b, _ := json.Marshal(in)

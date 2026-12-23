@@ -463,6 +463,37 @@
           }
         },
         {
+          "name": "The shop's static Pix code, and what its codes are made of (payments:read, or the merchant's own app session)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Api-Version",
+                "value": "2026-10-01"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/merchants/:id/pix-code",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "merchants",
+                ":id",
+                "pix-code"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": ""
+                }
+              ]
+            },
+            "description": "The shop's static Pix code, and what its codes are made of (payments:read, or the merchant's own app session)\n\nA static code is made without the bank, so it works where there is no connection: printed\nfor the counter (`br_code`, the customer types the amount), or by a phone for one sale,\nwith the amount in it. Each code names the platform's Pix key and starts its txid with\n`txid_prefix`, which is how the platform knows whose Pix it is. A phone adds up to 13\ncharacters of its own, so that it can tell one sale from another. A phone keeps this\nanswer for when it is offline.\n\nEvery Pix to one of these codes becomes a payment intent, `captured` from the start, and\nthe merchant's money, whatever its amount (docs/02 §4.4). 409 while the merchant may not\ntake payments; 503 when the platform has no Pix.\n"
+          }
+        },
+        {
           "name": "Bind a device key authorized by the merchant root key",
           "request": {
             "method": "POST",
@@ -729,6 +760,12 @@
                   "value": "",
                   "disabled": true,
                   "description": "How the customer paid, as the summaries name it."
+                },
+                {
+                  "key": "txid",
+                  "value": "",
+                  "disabled": true,
+                  "description": "The payment of the Pix charge with this identifier, or every payment to the static\ncode with it: how a phone follows a code it made without a connection.\n"
                 },
                 {
                   "key": "from",
@@ -1100,6 +1137,44 @@
               ]
             },
             "description": "Retrieve a refund"
+          }
+        },
+        {
+          "name": "Sandbox only. A customer reads a shop's static Pix code and pays it",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Api-Version",
+                "value": "2026-10-01"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/sandbox/pix/payments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "sandbox",
+                "pix",
+                "payments"
+              ]
+            },
+            "description": "Sandbox only. A customer reads a shop's static Pix code and pays it\n\nThe PSP simulator sends the Pix as a bank app would. The answer waits up to five seconds\nfor the payment it becomes. Each call is another customer, and another payment.\n",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"br_code\": \"00020126730014br.gov.bcb.pix01365f84a4c5-c5cb-4599-9f13-7eb4d419dacc0211Cafe Aurora5204000053039865802BR5911Cafe Aurora6009Sao Paulo62160512GPA43WG9TM7C6304C10F\",\n  \"amount\": 4500\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
           }
         },
         {

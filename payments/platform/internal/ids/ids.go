@@ -14,14 +14,19 @@ func ULID() string { return ULIDAt(time.Now()) }
 
 // ULIDAt returns a ULID for a given time (48-bit milliseconds + 80 random bits).
 func ULIDAt(t time.Time) string {
-	var b [16]byte
+	var r [10]byte
+	_, _ = rand.Read(r[:])
+	return encode(ulid(t, r[:]))
+}
+
+func ulid(t time.Time, rest []byte) (b [16]byte) {
 	ms := uint64(t.UnixMilli())
 	for i := 5; i >= 0; i-- {
 		b[i] = byte(ms)
 		ms >>= 8
 	}
-	_, _ = rand.Read(b[6:])
-	return encode(b)
+	copy(b[6:], rest)
+	return b
 }
 
 // FromSeed returns prefix_ID where the ID is the first 128 bits of SHA-256(seed), in the
@@ -33,6 +38,13 @@ func FromSeed(prefix string, seed []byte) string {
 	var b [16]byte
 	copy(b[:], sum[:16])
 	return prefix + "_" + encode(b)
+}
+
+// FromSeedAt is FromSeed for an ID that sorts by its time like New's: the first 80 bits of
+// SHA-256(seed) stand where a ULID is random.
+func FromSeedAt(prefix string, t time.Time, seed []byte) string {
+	sum := sha256.Sum256(seed)
+	return prefix + "_" + encode(ulid(t, sum[:10]))
 }
 
 // encode writes 128 bits as 26 base32 characters (the first carries 3 bits).

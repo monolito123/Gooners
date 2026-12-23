@@ -166,7 +166,7 @@ func (s *Service) openRefund(ctx context.Context, tenantID, id string, in Refund
 	shares := reversalShares(pi.MerchantID, pi.splits, pi.SplitReversal, pi.Amount, amount)
 	var method, typ, auth, devolucao string
 	var ps []ledger.Posting
-	if pi.txid != "" {
+	if pi.Channel == "pix" {
 		method, typ, devolucao = "pix_return", "pix_refund_send", strings.ToLower(id[3:]) // 26 alphanumerics
 		ps = append(walletDebits(shares), ledger.Posting{Account: ledger.AccPixInTransit, Direction: ledger.Credit, Amount: amount})
 	} else {

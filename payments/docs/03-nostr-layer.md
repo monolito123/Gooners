@@ -464,11 +464,13 @@ A stamp dates a root's content, not its signature, so stamps alone would not sho
 
 ### 7.1 Hash-chained journal
 
-Every terminal keeps an append-only journal of security-relevant events (session start, tap started, authorization result, receipt shown, static Pix QR shown, cash sale recorded, configuration change, attestation refresh). Each entry is a kind 7714 event signed by the device key, with `seq` (monotonic) and `prev` (the previous entry's event ID) inside the encrypted content. Entries travel gift-wrapped to the platform inbox key and to the merchant root key, or, as the apps built so far do it, straight to the platform inside the phone's session (`POST /v1/terminal/journal`, [05 §2.5](05-mobile.md#25-offline-first-queue-and-nostr-sync)).
+Every terminal keeps an append-only journal of security-relevant events (session start, tap started, authorization result, receipt shown, static Pix QR shown, cash sale recorded or taken back, configuration change, attestation refresh). Each entry is a kind 7714 event signed by the device key, with `seq` (monotonic) and `prev` (the previous entry's event ID) inside the encrypted content. Entries travel gift-wrapped to the platform inbox key and to the merchant root key, or, as the apps built so far do it, straight to the platform inside the phone's session (`POST /v1/terminal/journal`, [05 §2.5](05-mobile.md#25-offline-first-queue-and-nostr-sync)).
 
 The example in [`nostr/examples/7714-terminal-journal.json`](../nostr/examples/7714-terminal-journal.json) is entry 412, the `auth_result` for the receipt in §3.3. The receipt's `e` tag points to it.
 
 An `auth_result` says `approved`, `declined`, `timeout`, `canceled` (nobody was charged: the card never reached the platform, or a QR code was taken away) or `under_review` (a crypto payment held for a check). When the answer to a sale was lost, or a crypto payment waits for its network, the entry is written once the platform has said what became of it, so the journal records no guess.
+
+Three entries carry sales the platform hears of only afterwards. `pix_static_shown` has the `txid` of a static code the phone drew, and the `amount` it asks for. `cash_sale` has the `amount` the cashier took. `cash_sale_voided` takes one back: `voids` is the ID of its entry. The platform refuses a cash sale without an amount in centavos of BRL, a code without a `txid` and a voided sale without `voids`; the [schema](../nostr/schemas/kind-7714.terminal-journal.schema.json) says the same.
 
 What this gives:
 
@@ -481,8 +483,8 @@ What this gives:
 | Action | Offline? | How |
 |--------|----------|-----|
 | Card authorization (tap) | **No** | Tap-to-phone authorizes online, and the platform offers no offline card acceptance (no floor limits, no deferred authorization). The app says so plainly and offers the alternatives below |
-| Static Pix QR (merchant key, amount typed in by the payer, or a fixed amount) | Yes | The QR is generated on the device. Payment confirmation arrives when connectivity returns, and is matched to the journal entry |
-| Cash sale recording | Yes | Journal entry. Not a ledger movement until synced, and never touches the e-money balance |
+| Static Pix QR for a fixed amount, or for the counter, where the payer types it | Yes | The phone draws it from what it keeps of [`GET /v1/merchants/{id}/pix-code`](02-api-reference.md#89-get-v1merchantsidpix-code): the platform's key and the shop's part of the `txid`. The customer pays with their own connection. The platform credits the Pix to the shop by the `txid`, whether or not the phone ever comes back, and the phone finds the payment by it later |
+| Cash sale | Yes | A journal entry. The day's and the period's summaries show cash beside the other figures. It is never a ledger movement: the money is in the shop's till |
 | Showing past receipts and statements | Yes | Local encrypted store |
 | Sending the journal | Deferred | Kept in an app-private file, sent in `seq` order at the next login ([05 §2.5](05-mobile.md#25-offline-first-queue-and-nostr-sync)) |
 

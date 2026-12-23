@@ -110,6 +110,9 @@ type Config struct {
 	// without it an operator activates it. KYBPolicy tunes the check.
 	RequireKYB, KYBAutoApprove bool
 	KYBPolicy                  kyb.Policy
+	// SignsElsewhere is an operator's command: it holds no signing key, and the running platform
+	// signs the receipts of the sales it books.
+	SignsElsewhere bool
 	// AuditExportPrefix is put before the audit copies' keys in the WORM store ("prod/").
 	AuditExportPrefix string
 }
@@ -594,9 +597,14 @@ func (s *Service) post(ctx context.Context, tenantID, key, typ, ref string, ps [
 // postAlso posts a journal together with what also writes, in one transaction: both or neither
 // (ledger.Journal.Also). It reports false when the journal had been posted before.
 func (s *Service) postAlso(ctx context.Context, tenantID, key, typ, ref string, ps []ledger.Posting, also func(context.Context, pgx.Tx) error) (bool, error) {
+	return s.postAfter(ctx, nil, tenantID, key, typ, ref, ps, also)
+}
+
+// postAfter is postAlso for a journal that posts together with those before it, in other books.
+func (s *Service) postAfter(ctx context.Context, before []ledger.Journal, tenantID, key, typ, ref string, ps []ledger.Posting, also func(context.Context, pgx.Tx) error) (bool, error) {
 	j := ledger.NewJournal(tenantID, ids.New("jr"), key, typ, ref, ps)
 	j.EffectiveDate, j.Also = s.cfg.Now(), also
-	res, err := s.ledger.Post(ctx, j)
+	res, err := s.ledger.PostAfter(ctx, before, j)
 	var ife *ledger.InsufficientFundsError
 	if errors.As(err, &ife) {
 		return false, fmt.Errorf("%w: %v", ErrFunds, err)
