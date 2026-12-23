@@ -8,18 +8,18 @@ Every feature the specification describes, one row each: whether it exists, and 
 
 | State | Features | What it means |
 |-------|---------:|---------------|
-| **Built** | 47 | The code exists and tests exercise it. In the sandbox it runs against simulators; the last column says what the real thing needs |
+| **Built** | 48 | The code exists and tests exercise it. In the sandbox it runs against simulators; the last column says what the real thing needs |
 | **Partly** | 2 | Part of it works. The last column names the rest |
 | **To build** | 14 | Specified, no code yet, and nobody outside the project is needed |
 | **Waiting** | 8 | It cannot be finished here: a contract, a licence, hardware, a certificate or real data has to come first |
 | **Later** | 7 | Planned for Phases 2 and 3 of the [roadmap](08-roadmap-risks.md#1-phases) |
-| **Total** | 78 | |
+| **Total** | 79 | |
 
 A row is a feature, not an amount of work: "Built" counts the ledger and a sound effect alike.
 
 Two other measures:
 
-- **The API.** The contract has 90 operations. 87 are built and exercised by tests; 3 are marked planned (two for stored cards, one for sub-ledger accounts).
+- **The API.** The contract has 92 operations. 89 are built and exercised by tests; 3 are marked planned (two for stored cards, one for sub-ledger accounts).
 - **Connections to the outside world.** Of the 35 [integration points](../integration/integration-points.md#1-at-a-glance), 21 are fully built, 7 partly, 4 speak a contract that needs a translator to the chosen provider, 2 are files people move, and 1 (online card payments) is missing.
 
 **Nothing here has touched real money.** No sponsor, bank, card network or store has been connected yet. Before a first real sale come the contracts and credentials in the last column, the deployment, the certification tests and an independent penetration test ([08 §2](08-roadmap-risks.md#2-certification-and-licensing), [security assessment §4](../integration/security-assessment.md#4-residual-risks-and-next-steps)).
@@ -101,7 +101,7 @@ Two other measures:
 | Pairing phones with the owner's key; login without a password | [03 §4](03-nostr-layer.md#4-merchant-identity-and-authentication) | Built | |
 | Proof that a phone and the app on it are genuine | [05 §2.4](05-mobile.md#24-attestation-and-device-integrity), [§3.6](05-mobile.md#36-keys-and-integrity-on-ios) | Built | The release certificates and the Play Console link |
 | Replacing a lost or stolen root key, with two operators | [03 §4.4](03-nostr-layer.md#44-recovery-compromise-and-rebinding) | Built | |
-| Removing a phone from another phone, without the owner's key | [03 §4.2](03-nostr-layer.md#42-device-authorization) | To build | |
+| Stopping a lost phone from another phone, by the partner or by operations, without the owner's key | [02 §8.10](02-api-reference.md#810-stopping-a-phone), [03 §4.2](03-nostr-layer.md#42-device-authorization) | Built | |
 | An encrypted copy of the owner's key (NIP-49), and signing in the web console with the phone (NIP-46) | [03 §4.1](03-nostr-layer.md#41-key-hierarchy) | To build | |
 | Sanctions screening, the travel rule and compliance cases | [09 §6](09-digital-assets-international-b3.md#6-rules-and-authorizations) | Built | A travel-rule network |
 | Monthly crypto report to the Receita (DeCripto) | [09 §6.3](09-digital-assets-international-b3.md#63-reporting-crypto-to-the-receita-federal) | Built | The company's certificate, to file it |
@@ -142,6 +142,7 @@ Two other measures:
 | Feature | Spec | State | What is left |
 |---------|------|-------|--------------|
 | Partner API: idempotency, versions, errors, rate limits, tokens bound to a certificate | [02 §1–3](02-api-reference.md#1-conventions) | Built | |
+| Payouts signed by the partner's own server, so that a leaked API key moves no money | [02 §1.2](02-api-reference.md#12-authentication) | To build | |
 | Signed webhooks with retries and replay | [02 §10](02-api-reference.md#10-webhooks) | Built | |
 | Web console, integration guide, Postman collection | [10](10-integration-guide.md) | Built | |
 | Card vault, reader keys in a payment HSM, receipt keys in a separate signer | [04 §4.2](04-serverless-backend.md#42-key-management) | Built | The key ceremonies |

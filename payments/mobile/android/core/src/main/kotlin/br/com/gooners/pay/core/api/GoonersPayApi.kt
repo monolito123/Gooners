@@ -205,11 +205,12 @@ class GoonersPayApi(
         }
 
         private suspend fun <T> call(
-            method: String, path: String, body: String?, out: KSerializer<T>, extra: Map<String, String> = emptyMap(), within: Long? = null,
+            method: String, path: String, body: String?, out: KSerializer<T>, extra: Map<String, String> = emptyMap(), within: Long? = null, present: Boolean = false,
         ): T {
             suspend fun attempt(s: Session): T {
+                val signed = if (present) mapOf(STEP_UP to stepUp(method, path, body, extra.getValue(IDEMPOTENCY_KEY))) else emptyMap()
                 val proof = Dpop.proof(dpop, method, baseUrl + path, s.token, clock.now())
-                return send(method, path, body, extra + mapOf("Authorization" to "DPoP ${s.token}", "DPoP" to proof), out, within = within)
+                return send(method, path, body, extra + signed + mapOf("Authorization" to "DPoP ${s.token}", "DPoP" to proof), out, within = within)
             }
             return try {
                 attempt(current(within))
@@ -220,18 +221,32 @@ class GoonersPayApi(
             }
         }
 
+        /**
+         * Shows the platform that somebody is at the phone: the device key, which a finger has just
+         * unlocked, signs this very request (docs/02 §3.2). Good for a minute, so signed anew each time.
+         */
+        private suspend fun stepUp(method: String, path: String, body: String?, idempotencyKey: String): String {
+            val key = deviceKey()
+            return try {
+                Nip98.header(Nip98.event(key, method, baseUrl + path, body.orEmpty().toByteArray(Charsets.UTF_8), clock.now(), idempotencyKey = idempotencyKey))
+            } finally {
+                key.wipe()
+            }
+        }
+
         /** The key of each [once] that has no answer yet, by its path and body. */
         private val unanswered = ConcurrentHashMap<String, String>()
 
         /**
          * A POST that moves money. While its answer is missing, asking again is the same request
-         * to the platform, under the same Idempotency-Key: it is done once (docs/02 §1.4).
+         * to the platform, under the same Idempotency-Key: it is done once (docs/02 §1.4). With
+         * [present], somebody has just confirmed it and the phone says so ([stepUp]).
          */
-        private suspend fun <T> once(path: String, body: String?, out: KSerializer<T>, within: Long? = null): T {
+        private suspend fun <T> once(path: String, body: String?, out: KSerializer<T>, within: Long? = null, present: Boolean = false): T {
             val request = path + "\n" + body.orEmpty()
             val key = unanswered.computeIfAbsent(request) { UUID.randomUUID().toString() }
             return try {
-                call("POST", path, body, out, mapOf(IDEMPOTENCY_KEY to key), within)
+                call("POST", path, body, out, mapOf(IDEMPOTENCY_KEY to key), within, present)
             } catch (e: ApiException) {
                 // A refusal is an answer, unless it is about the phone or the moment and not the request.
                 if (e.refusal) unanswered.remove(request, key)
@@ -347,7 +362,9 @@ class GoonersPayApi(
         suspend fun quote(amount: Long, destination: PixDestination): Quote =
             call("POST", "/v1/payouts/quotes", json.encodeToString(QuoteRequest.serializer(), QuoteRequest(session.accountId, amount, destination = destination)), Quote.serializer())
 
-        suspend fun payout(quoteId: String): Payout = once("/v1/payouts", json.encodeToString(PayoutRequest.serializer(), PayoutRequest(quoteId)), Payout.serializer())
+        /** Sends the quoted payout, once somebody confirmed it on the phone. */
+        suspend fun payout(quoteId: String): Payout =
+            once("/v1/payouts", json.encodeToString(PayoutRequest.serializer(), PayoutRequest(quoteId)), Payout.serializer(), present = true)
 
         /** What became of a payout. */
         suspend fun payoutNow(id: String): Payout = call("GET", "/v1/payouts/$id", null, Payout.serializer())
@@ -385,10 +402,23 @@ class GoonersPayApi(
 
         suspend fun registerDevice(body: DeviceCreate): Device =
             call("POST", "/v1/merchants/${session.merchantId}/devices", json.encodeToString(DeviceCreate.serializer(), body), Device.serializer())
+
+        /** The shop's phones: the ones that sell, then the last ones stopped (docs/02 §8.10). */
+        suspend fun devices(): List<Device> = call("GET", "/v1/merchants/${session.merchantId}/devices", null, Devices.serializer()).data
+
+        /** Stops another phone of the shop at once, as somebody confirmed on this one. Payouts then wait for the owner. */
+        suspend fun stopDevice(id: String, reason: String): Device = stop(id, reason, present = true)
+
+        /** This phone leaves the shop, before its keys are erased. */
+        suspend fun leave(): Device = stop(session.deviceId, "desparear", within = ANSWER_MILLIS)
+
+        private suspend fun stop(id: String, reason: String, within: Long? = null, present: Boolean = false): Device =
+            once("/v1/merchants/${session.merchantId}/devices/$id/revoke", json.encodeToString(StopRequest.serializer(), StopRequest(reason)), Device.serializer(), within, present)
     }
 
     companion object {
         private const val IDEMPOTENCY_KEY = "Idempotency-Key"
+        private const val STEP_UP = "Step-Up"
 
         /** How long somebody at the counter waits for an answer the sale can do without. */
         const val ANSWER_MILLIS = 8_000L

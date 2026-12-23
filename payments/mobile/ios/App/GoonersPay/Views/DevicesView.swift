@@ -2,7 +2,86 @@ import GoonersPayKit
 import SwiftUI
 import UIKit
 
+/// The shop's phones, on every one of them (docs/02 §8.10): any can stop a lost one, and the owner
+/// decides who is in.
 struct DevicesView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let owner = model.isOwner
+        List {
+            Section {
+                if model.phones.isEmpty { Text("A lista aparece quando a goonersPAY responder.").foregroundStyle(Theme.textSecondary) }
+                if owner && model.phones.contains(where: \.stopped) { Text(Wording.ownerAnswers) }
+                ForEach(model.phones) { PhoneRow(phone: $0, owner: owner) }
+            } header: {
+                Text("Aparelhos da loja")
+            } footer: {
+                Text(owner ? "A chave raiz da loja, neste aparelho, assina a lista de quem vende." : "Perdeu um celular da loja? Pare-o aqui, na hora.")
+            }
+            Section {
+                Button("Gerar código de pareamento") { model.newEnrollmentCode() }.disabled(model.busy)
+                if owner { AddPhone() }
+            } header: {
+                Text("Adicionar aparelho")
+            } footer: {
+                Text(owner ? "No novo aparelho, use um código de pareamento. Ele mostra um código npub: leia-o com a câmera ou cole-o aqui."
+                    : "O código entra no aparelho novo; quem o autoriza é o dono, no celular dele.")
+            }
+        }
+        .refreshable { model.refreshPhones() }
+        .onAppear { model.refreshPhones() }
+    }
+}
+
+/// One phone of the shop, and what can be done with it. This one leaves the shop in Ajustes.
+private struct PhoneRow: View {
+    @Environment(AppModel.self) private var model
+    let phone: ShopPhone
+    let owner: Bool
+    @State private var asking = false
+    @State private var reason = Wording.stopReasons[0]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.sm) {
+            Text(phone.name + (phone.own ? " (este aparelho)" : ""))
+            Text(phone.line).font(.footnote).foregroundStyle(Theme.textSecondary)
+            if !phone.own, phone.deviceID != nil { actions }
+        }
+    }
+
+    @ViewBuilder private var actions: some View {
+        if phone.stopped && !owner {
+            Text("Espera o dono confirmar, no celular dele.").font(.footnote).foregroundStyle(Theme.textSecondary)
+        } else if phone.stopped {
+            HStack(spacing: Space.sm) {
+                Button("Confirmar") { model.confirmStop(phone) }
+                Button("Devolver") { model.giveBack(phone) }
+            }
+            .buttonStyle(.secondary)
+            .disabled(model.busy)
+        } else if !asking {
+            Button("Parar") { asking = true }.buttonStyle(.secondary).disabled(model.busy)
+        } else {
+            Text(Wording.stopPhone(owner: owner))
+            if !owner {
+                Picker("Motivo", selection: $reason) {
+                    ForEach(Wording.stopReasons, id: \.self) { Text($0.prefix(1).uppercased() + $0.dropFirst()).tag($0) }
+                }
+            }
+            Button("Parar \(phone.name)", role: .destructive) {
+                asking = false
+                model.stopPhone(phone, reason: reason)
+            }
+            .buttonStyle(.secondary)
+            .disabled(model.busy)
+            Button("Cancelar") { asking = false }.quietAction()
+        }
+    }
+}
+
+/// The owner takes a new phone in by the code it shows, its npub.
+private struct AddPhone: View {
     @Environment(AppModel.self) private var model
     @State private var npub = ""
     @State private var label = ""
@@ -10,69 +89,39 @@ struct DevicesView: View {
     @State private var scanning = false
 
     var body: some View {
-        List {
-            Section {
-                ForEach(model.devices, id: \.self) { d in
-                    let own = d.pubkeyHex == model.settings.devicePubkey
-                    HStack {
-                        VStack(alignment: .leading) {
-                            Text(d.label + (own ? " (este aparelho)" : ""))
-                            Text("\(d.platform) · \(((try? Bech32.npub(d.pubkeyHex)) ?? "").prefix(16))…")
-                                .font(.footnote).foregroundStyle(Theme.textSecondary)
-                        }
-                        Spacer()
-                        if !own {
-                            Button("Remover", role: .destructive) { model.removeDevice(d.pubkeyHex) }.disabled(model.busy)
-                        }
+        if QRScannerView.isAvailable {
+            Button { scanning = true } label: { Label("Ler o código do novo aparelho", systemImage: "qrcode.viewfinder") }
+                .sheet(isPresented: $scanning) {
+                    QRScannerView { code in
+                        let c = code.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if c.hasPrefix("npub1") { npub = c }
+                        scanning = false
                     }
+                    .ignoresSafeArea()
                 }
-            } header: {
-                Text("Aparelhos autorizados")
-            } footer: {
-                Text("A chave raiz da loja assina esta lista. Quem sai da lista perde o acesso na hora.")
-            }
-            Section {
-                Button("Gerar código de pareamento") { model.newEnrollmentCode() }.disabled(model.busy)
-                if QRScannerView.isAvailable {
-                    Button { scanning = true } label: { Label("Ler o código do novo aparelho", systemImage: "qrcode.viewfinder") }
-                }
-                TextField("Código do aparelho (npub…)", text: $npub)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .font(.system(.body, design: .monospaced))
-                TextField("Nome (ex.: Caixa 2)", text: $label)
-                Picker("Sistema", selection: $platform) {
-                    Text("Android").tag("android")
-                    Text("iPhone").tag("ios")
-                }
-                .pickerStyle(.segmented)
-                Button("Autorizar aparelho") {
-                    model.addDevice(npub: npub, platform: platform, label: label)
-                    npub = ""
-                    label = ""
-                }
-                .buttonStyle(.primary)
-                .disabled(model.busy || !npub.trimmingCharacters(in: .whitespaces).hasPrefix("npub1"))
-            } header: {
-                Text("Adicionar aparelho")
-            } footer: {
-                Text("No novo aparelho, use um código de pareamento. Ele mostra um código npub: leia-o com a câmera ou cole-o aqui.")
-            }
         }
-        .sheet(isPresented: $scanning) {
-            QRScannerView { code in
-                let c = code.trimmingCharacters(in: .whitespacesAndNewlines)
-                if c.hasPrefix("npub1") { npub = c }
-                scanning = false
-            }
-            .ignoresSafeArea()
+        TextField("Código do aparelho (npub…)", text: $npub)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .font(.system(.body, design: .monospaced))
+        TextField("Nome (ex.: Caixa 2)", text: $label)
+        Picker("Sistema", selection: $platform) {
+            Text("Android").tag("android")
+            Text("iPhone").tag("ios")
         }
+        .pickerStyle(.segmented)
+        Button("Autorizar aparelho") {
+            model.addDevice(npub: npub, platform: platform, label: label)
+            npub = ""
+            label = ""
+        }
+        .buttonStyle(.primary)
+        .disabled(model.busy || !npub.trimmingCharacters(in: .whitespaces).hasPrefix("npub1"))
     }
 }
 
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
-    @State private var confirming = false
     @State private var crypto = false
     @State private var tone = false
 
@@ -112,9 +161,7 @@ struct SettingsView: View {
                 Text("Aprovação e recusa têm som e vibração diferentes, para o caixa sentir o resultado sem olhar. Os sons seguem a chave de silêncio.")
             }
             if let code = model.settings.pixCode { CounterCode(code: code, shop: model.settings.tradeName) }
-            Section {
-                Button("Desparear este aparelho", role: .destructive) { confirming = true }
-            }
+            Section { UnpairButton() }
             Section {
                 Text("goonersPAY \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")")
                     .foregroundStyle(Theme.textSecondary)
@@ -126,11 +173,6 @@ struct SettingsView: View {
         }
         .onChange(of: tone) { _, on in model.settings.approvalTone = on }
         .onChange(of: crypto) { _, on in if on != model.settings.acceptsCrypto { model.setAcceptsCrypto(on) } }
-        .confirmationDialog("Desparear este aparelho?", isPresented: $confirming, titleVisibility: .visible) {
-            Button("Apagar chaves e desparear", role: .destructive) { model.unpair() }
-        } message: {
-            Text(model.unpairWarning)
-        }
     }
 }
 

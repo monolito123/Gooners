@@ -133,6 +133,10 @@ func TestTerminalJournal(t *testing.T) {
 	if status != "revoked" {
 		t.Fatalf("a forked device's terminal is %s", status)
 	}
+	// Nor does it send money or stop another phone: whoever copied its key could.
+	if c, out := p.confirmed("POST", "/v1/payouts", map[string]any{"quote_id": "qt_x"}); c != http.StatusForbidden || out["code"] != "device_in_doubt" {
+		t.Fatalf("a payout confirmed on a forked device: %d %v", c, out)
+	}
 	// Its merchant is advanced less until someone finds out why (docs/07 §1.4). The partner sees
 	// the reason; the merchant's phones only the tier.
 	var merchant string

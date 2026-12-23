@@ -38,6 +38,7 @@ var opsCommands = map[string]func(context.Context, []string) error{
 	"app-block":           appBlock,
 	"app-unblock":         appUnblock,
 	"terminal-revoke":     terminalRevoke,
+	"device-revoke":       deviceRevoke,
 	"apikey-list":         apikeyList,
 	"apikey-revoke":       apikeyRevoke,
 	"oauth-client":        oauthClient,
@@ -408,11 +409,32 @@ func terminalRevoke(ctx context.Context, args []string) error {
 		return err
 	}
 	return withService(ctx, func(svc *payments.Service) error {
-		t, err := svc.RevokeTerminal(ctx, *o.tenant, terminal, *o.reason, *o.actor)
+		t, err := svc.RevokeTerminal(ctx, *o.tenant, terminal, payments.Stop{By: payments.StoppedByOperator, Reason: *o.reason, Actor: *o.actor})
 		if err != nil {
 			return err
 		}
 		return printJSON(t)
+	})
+}
+
+// deviceRevoke stops a merchant's lost or stolen phone.
+func deviceRevoke(ctx context.Context, args []string) error {
+	var device string
+	o, err := newOps("device-revoke", args, func(fs *flag.FlagSet) {
+		fs.StringVar(&device, "device", "", "device ID (dev_…, from the merchant in the back-office)")
+	})
+	if err != nil {
+		return err
+	}
+	if err := o.requireActor(ctx); err != nil {
+		return err
+	}
+	return withService(ctx, func(svc *payments.Service) error {
+		d, err := svc.StopDevice(ctx, *o.tenant, "", device, payments.Stop{By: payments.StoppedByOperator, Reason: *o.reason, Actor: *o.actor})
+		if err != nil {
+			return err
+		}
+		return printJSON(d)
 	})
 }
 

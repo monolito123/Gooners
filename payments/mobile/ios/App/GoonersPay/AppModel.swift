@@ -9,8 +9,10 @@ enum Screen: Equatable {
     /// The owner writes down the merchant root key before anything else (docs/03 §4.1).
     case backup(nsec: String)
     /// A cashier phone waits for the owner's phone to add it to the device list. While its
-    /// pairing code is good, an owner who lost that phone can type the root key instead.
-    case awaitingApproval(npub: String, tradeName: String, canTypeRoot: Bool)
+    /// pairing code is good, an owner who lost that phone can type the root key instead. `stopped`
+    /// says who took a phone out of the shop that was in it; the owner's own, which still holds the
+    /// root key, comes back with a code.
+    case awaitingApproval(npub: String, tradeName: String, canTypeRoot: Bool, stopped: String? = nil, comesBack: Bool = false)
     /// The owner's new phone, with the root key at hand: which of the merchant's phones stay (docs/03 §4.4).
     case keepDevices(tradeName: String, devices: [DeviceList.Entry])
     case home
@@ -101,7 +103,8 @@ final class AppModel {
     var cashRange = CashTotal()
     /// The statement open on screen, checked on the phone.
     var statement: Statement?
-    var devices: [DeviceList.Entry]
+    /// The shop's phones (docs/02 §8.10); until the platform answers, the ones on the owner's own list.
+    var phones: [ShopPhone]
 
     // Crypto and foreign currency (docs/09).
     var holdings: [Holding] = []
@@ -130,7 +133,7 @@ final class AppModel {
     init(settings: AppSettings = AppSettings()) {
         self.settings = settings
         sounds = Sounds()
-        devices = settings.deviceList
+        phones = ShopPhone.of(settings.deviceList, own: settings.devicePubkey)
         let box = SessionBox()
         self.box = box
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
@@ -202,9 +205,7 @@ final class AppModel {
     private func uploadJournal(_ a: GoonersPayAPI.Authed) async throws {
         guard let j = journal() else { return }
         do {
-            if try await a.syncJournal(j)?.status == "fork_detected" {
-                message = "A goonersPAY bloqueou este terminal: o diário do aparelho foi duplicado. Fale com o suporte."
-            }
+            if try await a.syncJournal(j)?.status == "fork_detected" { message = Wording.forked }
         } catch is APIError {}
     }
 
@@ -240,9 +241,10 @@ final class AppModel {
             do {
                 try await work()
             } catch VaultError.invalidated {
-                forget()
-                screen = .setup
+                startOver()
                 message = VaultError.invalidated.errorDescription
+            } catch where screen == .home && turnedAway(error) != nil {
+                screen = awaitingApproval(stopped: turnedAway(error)) // while the app was open
             } catch let e as APIError {
                 if !e.updateRequired { message = Wording.calm(status: e.status, detail: e.problem?.detail ?? e.problem?.title, code: e.problem?.code) } // stopped has its own screen
             } catch is URLError {
@@ -272,7 +274,7 @@ final class AppModel {
                 // iOS keeps the keychain when the app is deleted, not its settings or its App Attest
                 // key: this phone pairs again. An owner sees the root key once more before it goes.
                 message = isOwner ? Wording.reinstalledOwner : Wording.reinstalled
-                if isOwner { screen = .backup(nsec: try await withKey(.root) { $0.nsec() }) } else { unpair() }
+                if isOwner { screen = .backup(nsec: try await withKey(.root) { $0.nsec() }) } else { startOver() }
             } else if isOwner && !settings.rootBackedUp {
                 screen = .backup(nsec: try await withKey(.root) { $0.nsec() })
             } else if settings.deviceID.isEmpty {
@@ -288,10 +290,7 @@ final class AppModel {
         do {
             try await login()
         } catch {
-            if let why = Self.turnedAway(error) {
-                message = why
-                return awaitingApproval()
-            }
+            if let why = turnedAway(error) { return awaitingApproval(stopped: why) }
             guard error is URLError || ((error as? APIError)?.status ?? 0) >= 500 else { throw error }
         }
         return .home
@@ -305,19 +304,21 @@ final class AppModel {
         }
     }
 
-    /// Why the platform takes no login from this phone until the owner adds it (again); nil for
-    /// any other failure. Unpairing leads to a new code.
-    private static func turnedAway(_ error: Error) -> String? {
+    /// Why the platform takes no login from this phone, and the way back; nil for any other failure.
+    /// It was stopped by the owner, another phone, the partner or operations, or left out when a
+    /// stolen root key was replaced; or its App Attest key is gone.
+    private func turnedAway(_ error: Error) -> String? {
         switch error {
-        case let e as APIError where e.deviceNotListed: Wording.removed // by the owner, or by operations when a stolen root key was replaced
-        case let e as APIError where e.attestationLost: Wording.attestationLost
-        case is AppAttest.KeyLost: Wording.attestationLost
+        case let e as APIError where e.deviceNotListed: Wording.removed(at: e.problem?.revokedAt, by: e.problem?.revokedBy, owner: isOwner)
+        case let e as APIError where e.attestationLost: Wording.attestationLost(owner: isOwner)
+        case is AppAttest.KeyLost: Wording.attestationLost(owner: isOwner)
         default: nil
         }
     }
 
-    private func awaitingApproval() -> Screen {
-        .awaitingApproval(npub: ownNpub ?? "", tradeName: settings.tradeName, canTypeRoot: pairing?.enrollment.rootNpub != nil)
+    private func awaitingApproval(stopped: String? = nil) -> Screen {
+        .awaitingApproval(npub: ownNpub ?? "", tradeName: settings.tradeName, canTypeRoot: pairing?.enrollment.rootNpub != nil,
+                          stopped: stopped, comesBack: stopped != nil && isOwner)
     }
 
     private func login() async throws {
@@ -364,7 +365,7 @@ final class AppModel {
         if isOwner {
             vault.remove(.root)
             settings.deviceList = []
-            devices = []
+            phones = []
             message = "A chave da loja foi trocada. Este aparelho continua vendendo; quem gerencia os aparelhos agora é o celular novo do dono."
         }
     }
@@ -372,15 +373,17 @@ final class AppModel {
     /// What a sale needs beforehand, now and every few hours while the app runs. The shop's Pix code,
     /// for when the platform does not answer (docs/05 §2.5). And the terminal's certificate (docs/05
     /// §2.4): its first one, then a renewal over mutual TLS whenever a third of its 30 days is left;
-    /// a platform without a terminal CA (501) takes the sandbox's sales with the session.
+    /// a platform without a terminal CA (501) takes the sandbox's sales with the session. And the
+    /// shop's phones: one that another stopped waits for the owner's answer, and payouts with it.
     private func keepUpToDate(_ api: GoonersPayAPI, _ a: GoonersPayAPI.Authed) {
         keeper?.cancel()
         let certificates = terminalCertificates, settings = settings
-        keeper = Task.detached {
+        keeper = Task.detached { [weak self] in
             while !Task.isCancelled {
                 if await a.live {
                     let code = await a.pixCode(kept: settings.pixCode)
                     await MainActor.run { if !Task.isCancelled { settings.pixCode = code } } // unpaired meanwhile, it is another shop's
+                    try? await self?.loadPhones(a)
                 }
                 try? await certificates.ensure(api: api, authed: a)
                 try? await Task.sleep(for: .seconds(6 * 3600))
@@ -389,14 +392,17 @@ final class AppModel {
     }
 
     /// A pairing under way: its code, and the root key the owner typed, until the phone is enrolled.
+    /// The owner's own phone, stopped and found again, `holds` that key already.
     private final class Pairing {
         let code: String
         let enrollment: Enrollment
+        let holds: Bool
         var root: NostrKeys?
 
-        init(code: String, enrollment: Enrollment) {
+        init(code: String, enrollment: Enrollment, holds: Bool = false) {
             self.code = code
             self.enrollment = enrollment
+            self.holds = holds
         }
     }
 
@@ -458,6 +464,22 @@ final class AppModel {
         }
     }
 
+    /// The owner's phone was stopped and is back in the owner's hands: with a new code, the root key
+    /// it still holds signs a list that names it again, and leaves out whoever stopped it if need be.
+    func comeBack(_ rawCode: String) {
+        run { [self] in
+            let code = rawCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            let e = try await api(settings.apiURL).lookupEnrollment(code: code)
+            try e.leadsBack(merchantID: settings.merchantID, root: settings.merchantRootPub)
+            pairing = Pairing(code: code, enrollment: e, holds: true)
+            if e.devices?.isEmpty == false {
+                screen = try keepDevicesScreen(e)
+            } else {
+                try await enrollOwner(stay: [])
+            }
+        }
+    }
+
     /// The owner said which phones stay; the others lose access as this one is enrolled.
     func keepDevices(_ stay: [DeviceList.Entry]) {
         run { [self] in try await enrollOwner(stay: stay) }
@@ -468,27 +490,28 @@ final class AppModel {
         guard let p = pairing else { return }
         let own = settings.devicePubkey
         let entries = try DeviceList.first(own: DeviceList.Entry(pubkeyHex: own, platform: "ios", label: Self.model), stay: stay)
-        let root = p.root ?? NostrKeys.generate()
-        let now = Int64(Date().timeIntervalSince1970)
+        let vault = vault
+        let root = p.holds ? try await Task.detached { try vault.load(.root) }.value : p.root ?? NostrKeys.generate()
+        let now = max(Int64(Date().timeIntervalSince1970), settings.deviceListAt + 1)
         do {
-            try vault.store(.root, root)
+            if !p.holds { try vault.store(.root, root) }
             let list = try DeviceList.event(root: root, merchantID: p.enrollment.merchantId, devices: entries, createdAt: now)
             let evidence = await integrity.evidence(devicePubkeyHex: own, challenge: p.enrollment.attestationChallenge ?? "")
             settings.deviceID = try await api(settings.apiURL).enroll(code: p.code, DeviceCreate(
                 deviceNpub: Bech32.npub(own), platform: "ios", model: Self.model, attestation: evidence, authorizationEvent: list)).id
         } catch {
-            vault.remove(.root) // it authorized nothing; the code is good for another try
+            if p.holds { root.wipe() } else { vault.remove(.root) } // it authorized nothing; the code is good for another try
             throw error
         }
         pairing = nil
         settings.merchantRootPub = root.publicKeyHex
         settings.deviceList = entries
         settings.deviceListAt = now
-        settings.rootBackedUp = p.root != nil
-        devices = entries
+        settings.rootBackedUp = p.root != nil || p.holds
+        phones = listedPhones()
         let nsec = root.nsec()
         root.wipe()
-        if p.root == nil {
+        if !settings.rootBackedUp {
             screen = .backup(nsec: nsec)
         } else {
             screen = .loading // enrolled: a login that fails now is tried again from there
@@ -499,7 +522,7 @@ final class AppModel {
 
     /// The owner wrote the root key down.
     func backedUp() {
-        if settings.apiURL.isEmpty { return unpair() } // the app was reinstalled (resume)
+        if settings.apiURL.isEmpty { return startOver() } // the app was reinstalled (resume)
         run { [self] in
             settings.rootBackedUp = true
             try await login()
@@ -516,7 +539,7 @@ final class AppModel {
             } catch let e as APIError where e.deviceNotListed {
                 message = "Este aparelho ainda não foi autorizado. Peça ao dono para adicioná-lo em Aparelhos."
             } catch {
-                guard let why = Self.turnedAway(error) else { throw error }
+                guard let why = turnedAway(error) else { throw error }
                 message = why
             }
         }
@@ -730,7 +753,70 @@ final class AppModel {
         checkout.refresh() // the keypad's long press sees the change at once
     }
 
-    // MARK: devices (owner)
+    // MARK: the shop's phones
+
+    /// The phones on the owner's own list, which is all this phone knows before the platform answers.
+    private func listedPhones() -> [ShopPhone] { ShopPhone.of(settings.deviceList, own: settings.devicePubkey) }
+
+    /// How many phones wait for the owner's answer, and payouts with them; on the owner's phone only.
+    var waitingPhones: Int { isOwner ? phones.count(where: \.holdsPayouts) : 0 }
+
+    func refreshPhones() {
+        run { [self] in
+            if let a = box.authed { try await loadPhones(a) }
+        }
+    }
+
+    private func loadPhones(_ a: GoonersPayAPI.Authed) async throws {
+        let now = try await ShopPhone.of(a.devices(), own: settings.devicePubkey)
+        if box.authed === a { phones = now }
+    }
+
+    /// Stops another phone, once somebody confirms it on this one. The owner's phone takes it off
+    /// the list, as its root key signs; from any other phone, payouts then wait for the owner.
+    func stopPhone(_ p: ShopPhone, reason: String) {
+        run { [self] in
+            let a = try box.session()
+            let owner = isOwner
+            try await vault.confirm("Parar o aparelho \(p.name)")
+            if owner {
+                try await takeOff(a, p)
+            } else if let id = p.deviceID {
+                _ = try await a.stopDevice(id, reason: reason)
+            }
+            message = Wording.phoneStopped(p.name, owner: owner)
+            try? await loadPhones(a) // it is done, listed anew or not
+        }
+    }
+
+    /// The owner's answer to a phone that another one, the partner or support stopped: it stays out.
+    func confirmStop(_ p: ShopPhone) {
+        run { [self] in
+            let a = try box.session()
+            try await takeOff(a, p)
+            try? await loadPhones(a)
+        }
+    }
+
+    /// The other answer: it was found, or stopped by mistake, and sells again.
+    func giveBack(_ p: ShopPhone) {
+        run { [self] in
+            let a = try box.session()
+            let next = settings.deviceList.filter { $0.pubkeyHex != p.pubkeyHex } + [DeviceList.Entry(pubkeyHex: p.pubkeyHex, platform: p.platform, label: p.name)]
+            _ = try await a.registerDevice(DeviceCreate(deviceNpub: Bech32.npub(p.pubkeyHex), platform: p.platform, authorizationEvent: signList(next)))
+            save(next)
+            try? await loadPhones(a)
+        }
+    }
+
+    /// Signs a list without the phone: its sessions and its terminal end with it.
+    private func takeOff(_ a: GoonersPayAPI.Authed, _ p: ShopPhone) async throws {
+        guard let own = ownNpub else { return }
+        guard !p.own else { throw AppError.removeSelf }
+        let next = settings.deviceList.filter { $0.pubkeyHex != p.pubkeyHex }
+        _ = try await a.registerDevice(DeviceCreate(deviceNpub: own, platform: "ios", authorizationEvent: signList(next)))
+        save(next)
+    }
 
     /// Adds a phone by its npub: the root key signs a new device list naming it.
     func addDevice(npub raw: String, platform: String, label: String) {
@@ -744,18 +830,7 @@ final class AppModel {
             let next = current + [DeviceList.Entry(pubkeyHex: pub, platform: platform, label: name.isEmpty ? "Caixa" : name)]
             _ = try await a.registerDevice(DeviceCreate(deviceNpub: npub, platform: platform, authorizationEvent: signList(next)))
             save(next)
-        }
-    }
-
-    /// Removes a phone: a new list without it ends its sessions and revokes its terminal.
-    func removeDevice(_ pubkeyHex: String) {
-        run { [self] in
-            guard let own = ownNpub else { return }
-            let a = try box.session()
-            guard pubkeyHex != settings.devicePubkey else { throw AppError.removeSelf }
-            let next = settings.deviceList.filter { $0.pubkeyHex != pubkeyHex }
-            _ = try await a.registerDevice(DeviceCreate(deviceNpub: own, platform: "ios", authorizationEvent: signList(next)))
-            save(next)
+            try? await loadPhones(a)
         }
     }
 
@@ -768,7 +843,7 @@ final class AppModel {
 
     private func save(_ entries: [DeviceList.Entry]) {
         settings.deviceList = entries
-        devices = entries
+        phones = listedPhones()
         message = "Lista de aparelhos atualizada."
     }
 
@@ -784,9 +859,41 @@ final class AppModel {
     /// What unpairing would lose, in words.
     var unpairWarning: String { Wording.unpair(owner: isOwner, unsent: journal()?.cashNotCounted() ?? CashTotal()) }
 
+    /// Erases the keys; before, the phone tells the platform that it leaves, while it still can.
     func unpair() {
+        run { [self] in
+            let told = screen == .home ? try await leave() : true // elsewhere it sells no longer, or not yet
+            startOver()
+            if !told { message = Wording.leftUntold }
+        }
+    }
+
+    /// Whether the platform knows that this phone is out. Only a face that was asked for and not given keeps it paired.
+    private func leave() async throws -> Bool {
+        guard let a = box.authed else { return false }
+        do {
+            try await a.leave()
+            return true
+        } catch VaultError.cancelled {
+            throw VaultError.cancelled
+        } catch {
+            return (error as? APIError)?.deviceNotListed == true
+        }
+    }
+
+    private func startOver() {
         forget()
         screen = .setup
+    }
+
+    /// Leaves a pairing halfway. The owner's own phone, on its way back, keeps its keys.
+    func cancelPairing() {
+        if pairing?.holds == true {
+            pairing = nil
+            resume()
+        } else {
+            unpair()
+        }
     }
 
     private func forget() {
@@ -804,7 +911,7 @@ final class AppModel {
         checkout.openSales.clear()
         vault.wipe()
         settings.clear()
-        devices = []
+        phones = []
         balance = nil
         today = nil
         range = nil

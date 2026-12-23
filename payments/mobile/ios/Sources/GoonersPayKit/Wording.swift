@@ -71,11 +71,74 @@ public enum Wording {
     /// What the rolling reserve is for, beside its amount.
     public static let reserve = "Parte de cada antecipação fica guardada para cobrir contestações e volta para o saldo nestas datas:"
 
-    /// What a phone that lost its place on the merchant's list says at login.
-    public static let removed = "Este aparelho não está na lista da loja. Peça ao dono para adicioná-lo, ou cancele o pareamento e use um código novo."
+    /// Why somebody stops a phone, as the partner's console asks it; the audit trail keeps it.
+    public static let stopReasons = ["perdido ou roubado", "quem usava saiu da loja", "trocado por outro"]
+
+    /// What stopping a phone does (docs/02 §8.10), before it is done; the money waits only when it is not the owner who stops it.
+    public static func stopPhone(owner: Bool) -> String {
+        "Ele para de vender e perde o acesso na hora. As vendas nos outros aparelhos continuam."
+            + (owner ? "" : " Por segurança, os saques esperam o dono confirmar no celular dele, por até um dia.")
+    }
+    public static func phoneStopped(_ name: String, owner: Bool) -> String {
+        "\(name) parou." + (owner ? " Ele saiu da lista de aparelhos da loja." : " Avise o dono: os saques esperam a confirmação dele em Aparelhos, por até um dia.")
+    }
+
+    /// Over the phones another one stopped, on the owner's: what the answer does.
+    public static let ownerAnswers = "Foi você ou alguém da loja? Toque em Confirmar, e os saques voltam. Se o aparelho foi achado, toque em Devolver, e ele volta a vender."
+
+    /// The name a phone of the shop goes by.
+    public static func phone(_ d: Device) -> String {
+        [d.label, d.model].compactMap { $0?.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty } ?? system(d.platform)
+    }
+    public static func system(_ platform: String?) -> String { platform == "ios" ? "iPhone" : "Android" }
+
+    /// What is known of a phone of the shop: when it last opened the app, or when it stopped and who stopped it.
+    public static func phoneLine(_ d: Device, _ shop: [Device], zone: TimeZone = .current) -> String {
+        if d.status == "active" { return system(d.platform) + (d.lastSeenAt.map { " · usado em \(moment($0, zone))" } ?? " · ainda não abriu o app") }
+        let at = d.revokedAt.map { " em \(moment($0, zone))" } ?? ""
+        switch d.revokedBy {
+        case "device" where d.revokedByDevice == d.id: return "Saiu da loja" + at
+        case "device": return "Parado\(at) por " + (shop.first { $0.id == d.revokedByDevice }.map(phone) ?? "outro aparelho da loja")
+        case "root_key": return "Tirado pelo dono" + at
+        case "partner", "operator": return "Parado pelo atendimento" + at
+        default: return "Parado" + at
+        }
+    }
+
+    /// What a phone that lost its place in the shop says when it opens (docs/02 §3.2), and the way back.
+    public static func removed(at: String?, by: String?, owner: Bool, zone: TimeZone = .current) -> String {
+        let day = at.map { " em \(moment($0, zone))" } ?? ""
+        let what = switch by {
+        case _ where at == nil: "Este aparelho não está na lista da loja."
+        case "device": "Outro aparelho da loja parou este\(day)."
+        case "root_key": "O dono tirou este aparelho da loja\(day)."
+        case "partner", "operator": "O atendimento parou este aparelho\(day)."
+        default: "Este aparelho foi parado\(day)."
+        }
+        return what + (owner ? " Para voltar, digite um código de pareamento, feito em outro aparelho da loja ou pelo atendimento."
+            : " Para voltar a vender, peça ao dono para devolvê-lo ou adicioná-lo em Aparelhos.")
+    }
+
+    /// The stopped owner's phone, with a code that does not lead back.
+    static let otherShop = "Este código é de outra loja. Para usá-lo aqui, primeiro despareie este aparelho."
+    static let otherRoot = "A chave da loja mudou, e este aparelho não é mais o do dono. Despareie e pareie de novo com um código."
+
+    /// Two different journals carry this phone's signature (docs/03 §7.1).
+    public static let forked = "O diário deste aparelho foi duplicado. Por segurança, ele não vende no cartão nem envia dinheiro. Despareie e pareie de novo, ou use outro aparelho da loja."
+
+    /// Unpaired without telling the platform.
+    public static let leftUntold = "As chaves foram apagadas. A goonersPAY não respondeu, e este aparelho ainda aparece em Aparelhos: pare-o por lá, em outro celular da loja."
+
+    /// Somebody has to confirm it on the phone, and the platform saw nobody do it: a clock that is wrong does that.
+    private static let notConfirmed = "A goonersPAY não reconheceu a confirmação deste aparelho. Nada foi feito. Confira a data e a hora do celular e tente de novo."
 
     /// The key Apple attested is gone from this iPhone, so the platform takes none of its logins (docs/05 §3.6).
-    public static let attestationLost = "Este iPhone perdeu a chave que prova que o app é o original. Suas vendas e seu dinheiro estão guardados. Peça ao dono para remover e adicionar este aparelho de novo, ou cancele o pareamento e use um código novo."
+    /// The owner's comes back with a code and attests a new one; another one is stopped and added again.
+    public static func attestationLost(owner: Bool) -> String {
+        attestationLost + (owner ? " Para voltar, digite um código de pareamento, feito em outro aparelho da loja ou pelo atendimento."
+            : " Peça ao dono para parar este aparelho em Aparelhos e adicioná-lo de novo.")
+    }
+    static let attestationLost = "Este iPhone perdeu a chave que prova que o app é o original. Suas vendas e seu dinheiro estão guardados."
 
     /// The app was deleted and installed again: it pairs as a new phone.
     public static let reinstalled = "O app foi reinstalado, e este iPhone precisa ser pareado de novo com um código novo."
@@ -323,17 +386,25 @@ public enum Wording {
         }
     }
 
-    /// Money waits after the merchant's root key changed, or while it is replaced (docs/03 §4.4).
+    /// Money waits: another phone of the shop was stopped (docs/02 §8.10), or the merchant's root key changed or is being replaced (docs/03 §4.4).
     private static func frozen(_ detail: String, _ zone: TimeZone) -> String {
-        guard let r = detail.range(of: "until "), let word = detail[r.upperBound...].split(separator: " ").first,
-              let until = ISO8601DateFormatter().date(from: word.trimmingCharacters(in: CharacterSet(charactersIn: ":,."))) else {
+        guard let r = detail.range(of: #"until \d\S+Z"#, options: .regularExpression) else {
             return "Os saques estão parados enquanto a chave da loja é trocada. As vendas continuam. Fale com o suporte."
         }
+        let until = moment(String(detail[r].dropFirst(6)), zone)
+        return detail.contains("another one was stopped")
+            ? "Um aparelho da loja foi parado por outro, e os saques esperam o dono confirmar em Aparelhos, no celular dele. Sem resposta, voltam em \(until). As vendas continuam."
+            : "Os saques voltam em \(until). A chave da loja foi trocada, e o dinheiro espera um dia por segurança. As vendas continuam."
+    }
+
+    /// A moment of the platform's, on this phone's clock: "24/12 às 14:32".
+    private static func moment(_ at: String, _ zone: TimeZone) -> String {
+        guard let date = ISO8601DateFormatter().date(from: at) else { return at }
         let f = DateFormatter()
         f.locale = Locale(identifier: "pt_BR")
         f.timeZone = zone
         f.dateFormat = "dd/MM 'às' HH:mm"
-        return "Os saques voltam em \(f.string(from: until)). A chave da loja foi trocada, e o dinheiro espera um dia por segurança. As vendas continuam."
+        return f.string(from: date)
     }
 
     /// An API failure as a calm sentence.
@@ -347,8 +418,11 @@ public enum Wording {
         case "investor_profile_missing": return "Falta o perfil de investidor. Nada foi pedido. O dono responde três perguntas em Ativos."
         case "investor_profile_unsuitable": return conservative + " Se isso mudou, responda as perguntas de novo."
         case "not_configured": return "A goonersPAY ainda não oferece isto na sua loja. Nada foi feito."
+        case "step_up_required": return notConfirmed
+        case "device_in_doubt": return forked
         default: break
         }
+        if status == 409, d.contains("already revoked") { return "Este aparelho já estava parado." }
         if d.contains("payouts are frozen") { return frozen(d, zone) }
         if status == 409, d.contains("root key") {
             return "A chave da loja está sendo trocada. Até lá, só entram aparelhos com o código que o suporte entrega ao dono."

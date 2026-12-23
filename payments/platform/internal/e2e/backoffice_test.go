@@ -126,7 +126,7 @@ func TestBackOffice(t *testing.T) {
 		resp.Header.Get("Referrer-Policy") != "no-referrer" || resp.Header.Get("Strict-Transport-Security") == "" {
 		t.Fatalf("the app: %s %v %s", resp.Request.URL, resp.Header, page)
 	}
-	for _, f := range []string{"tokens.css", "style.css", "icons.js", "icon-paths.js", "evidence.js", "ops.css", "app.js"} {
+	for _, f := range []string{"tokens.css", "style.css", "icons.js", "icon-paths.js", "evidence.js", "format.js", "ops.css", "app.js"} {
 		resp, err := anon.Get(public + "/ops/" + f)
 		if err != nil || resp.StatusCode != 200 {
 			t.Fatalf("%s: %v %v", f, resp, err)

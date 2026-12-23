@@ -53,7 +53,7 @@ These are the scenarios card hosts and PSPs ask an acquirer or receiving user to
 | G4 | Webhook signatures (Standard Webhooks) | `internal/webhooks` `TestSpecVector`; `TestEndToEnd` |
 | G5 | Environment guards (no plain TCP or template dialects outside the sandbox; no software keys in production) | `internal/config` tests |
 | G6 | The real binaries together over sockets and mutual TLS | `go run ./cmd/smoke` (CI) |
-| G7 | Merchant status enforced (no payments or payouts unless active); revoked terminals and API keys refused; every change audited | `TestOperations` (lifecycle, revocation) |
+| G7 | Merchant status enforced (no payments or payouts unless active); revoked terminals, phones and API keys refused; every change audited | `TestOperations` (lifecycle, revocation), `TestStoppingAPhone`, `TestATerminalTakesItsPhoneAlong` |
 | G8 | Periodic jobs run on one replica at a time | `TestOperations` (jobs lease) |
 | G9 | Operator commands and `/metrics` against the real binaries | `go run ./cmd/smoke` (chargeback import, card and Pix reconciliation, scrape) |
 | G10 | Security controls: tenant isolation, scopes, input limits, rate limits, SSRF, sealed secrets, no card data in logs or columns, STAN reuse | `internal/e2e/security_test.go` ([security assessment](security-assessment.md)) |

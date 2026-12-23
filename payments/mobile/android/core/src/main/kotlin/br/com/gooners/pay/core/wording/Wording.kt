@@ -3,6 +3,7 @@ package br.com.gooners.pay.core.wording
 import br.com.gooners.pay.core.Money
 import br.com.gooners.pay.core.api.CashTotal
 import br.com.gooners.pay.core.api.Conversion
+import br.com.gooners.pay.core.api.Device
 import br.com.gooners.pay.core.api.InstrumentQuote
 import br.com.gooners.pay.core.api.InvestmentOrder
 import br.com.gooners.pay.core.api.OrderEstimate
@@ -71,8 +72,60 @@ object Wording {
     /** What the rolling reserve is for, beside its amount. */
     const val RESERVE = "Parte de cada antecipação fica guardada para cobrir contestações e volta para o saldo nestas datas:"
 
-    /** What a phone that lost its place on the merchant's list says at login. */
-    const val REMOVED = "Este aparelho não está na lista da loja. Peça ao dono para adicioná-lo, ou cancele o pareamento e use um código novo."
+    /** Why somebody stops a phone, as the partner's console asks it; the audit trail keeps it. */
+    val STOP_REASONS = listOf("perdido ou roubado", "quem usava saiu da loja", "trocado por outro")
+
+    /** What stopping a phone does (docs/02 §8.10), before it is done; the money waits only when it is not the owner who stops it. */
+    fun stopPhone(owner: Boolean): String = "Ele para de vender e perde o acesso na hora. As vendas nos outros aparelhos continuam." +
+        if (owner) "" else " Por segurança, os saques esperam o dono confirmar no celular dele, por até um dia."
+    fun phoneStopped(name: String, owner: Boolean): String = "$name parou." +
+        if (owner) " Ele saiu da lista de aparelhos da loja." else " Avise o dono: os saques esperam a confirmação dele em Aparelhos, por até um dia."
+
+    /** Over the phones another one stopped, on the owner's: what the answer does. */
+    const val OWNER_ANSWERS = "Foi você ou alguém da loja? Toque em Confirmar, e os saques voltam. Se o aparelho foi achado, toque em Devolver, e ele volta a vender."
+
+    /** The name a phone of the shop goes by. */
+    fun phone(d: Device): String = listOf(d.label, d.model).firstOrNull { !it.isNullOrBlank() } ?: system(d.platform)
+    fun system(platform: String): String = if (platform == "ios") "iPhone" else "Android"
+
+    /** What is known of a phone of the shop: when it last opened the app, or when it stopped and who stopped it. */
+    fun phoneLine(d: Device, shop: List<Device>, zone: ZoneId = ZoneId.systemDefault()): String {
+        if (d.status == "active") return system(d.platform) + (d.lastSeenAt?.let { " · usado em ${moment(it, zone)}" } ?: " · ainda não abriu o app")
+        val at = d.revokedAt?.let { " em ${moment(it, zone)}" }.orEmpty()
+        return when (d.revokedBy) {
+            "device" -> if (d.revokedByDevice == d.id) "Saiu da loja$at" else "Parado$at por " + (shop.find { it.id == d.revokedByDevice }?.let(::phone) ?: "outro aparelho da loja")
+            "root_key" -> "Tirado pelo dono$at"
+            "partner", "operator" -> "Parado pelo atendimento$at"
+            else -> "Parado$at"
+        }
+    }
+
+    /** What a phone that lost its place in the shop says when it opens (docs/02 §3.2), and the way back. */
+    fun removed(at: String?, by: String?, owner: Boolean, zone: ZoneId = ZoneId.systemDefault()): String {
+        val moment = at?.let { " em ${moment(it, zone)}" }.orEmpty()
+        val what = when {
+            at == null -> "Este aparelho não está na lista da loja."
+            by == "device" -> "Outro aparelho da loja parou este$moment."
+            by == "root_key" -> "O dono tirou este aparelho da loja$moment."
+            by == "partner" || by == "operator" -> "O atendimento parou este aparelho$moment."
+            else -> "Este aparelho foi parado$moment."
+        }
+        return "$what " + if (owner) "Para voltar, digite um código de pareamento, feito em outro aparelho da loja ou pelo atendimento."
+            else "Para voltar a vender, peça ao dono para devolvê-lo ou adicioná-lo em Aparelhos."
+    }
+
+    /** The stopped owner's phone, with a code that does not lead back. */
+    const val OTHER_SHOP = "Este código é de outra loja. Para usá-lo aqui, primeiro despareie este aparelho."
+    const val OTHER_ROOT = "A chave da loja mudou, e este aparelho não é mais o do dono. Despareie e pareie de novo com um código."
+
+    /** Two different journals carry this phone's signature (docs/03 §7.1). */
+    const val FORKED = "O diário deste aparelho foi duplicado. Por segurança, ele não vende no cartão nem envia dinheiro. Despareie e pareie de novo, ou use outro aparelho da loja."
+
+    /** Unpaired without telling the platform. */
+    const val LEFT_UNTOLD = "As chaves foram apagadas. A goonersPAY não respondeu, e este aparelho ainda aparece em Aparelhos: pare-o por lá, em outro celular da loja."
+
+    /** Somebody has to confirm it on the phone, and the platform saw nobody do it: a clock that is wrong does that. */
+    private const val NOT_CONFIRMED = "A goonersPAY não reconheceu a confirmação deste aparelho. Nada foi feito. Confira a data e a hora do celular e tente de novo."
 
     /** Operations stopped this version of the app, or its card sales (docs/05 §2.4). */
     const val UPDATE = "Esta versão do goonersPAY foi desligada por segurança. Seu dinheiro, suas vendas e as chaves da loja continuam guardados. Atualize o app para voltar a vender."
@@ -273,13 +326,20 @@ object Wording {
         }
     }
 
-    /** Money waits after the merchant's root key changed, or while it is replaced (docs/03 §4.4). */
+    /** Money waits: another phone of the shop was stopped (docs/02 §8.10), or the merchant's root key changed or is being replaced (docs/03 §4.4). */
     private fun frozen(detail: String, zone: ZoneId): String {
-        val until = Regex("until (\\S+Z)").find(detail)?.let { runCatching { Instant.parse(it.groupValues[1]) }.getOrNull() }
+        val until = Regex("until (\\d\\S+Z)").find(detail)?.groupValues?.get(1)
             ?: return "Os saques estão parados enquanto a chave da loja é trocada. As vendas continuam. Fale com o suporte."
-        val day = DateTimeFormatter.ofPattern("dd/MM 'às' HH:mm").withZone(zone).format(until)
-        return "Os saques voltam em $day. A chave da loja foi trocada, e o dinheiro espera um dia por segurança. As vendas continuam."
+        return if ("another one was stopped" in detail) {
+            "Um aparelho da loja foi parado por outro, e os saques esperam o dono confirmar em Aparelhos, no celular dele. Sem resposta, voltam em ${moment(until, zone)}. As vendas continuam."
+        } else {
+            "Os saques voltam em ${moment(until, zone)}. A chave da loja foi trocada, e o dinheiro espera um dia por segurança. As vendas continuam."
+        }
     }
+
+    /** A moment of the platform's, on this phone's clock: "24/12 às 14:32". */
+    private fun moment(at: String, zone: ZoneId): String =
+        runCatching { DateTimeFormatter.ofPattern("dd/MM 'às' HH:mm").withZone(zone).format(Instant.parse(at)) }.getOrDefault(at)
 
     /** An API failure as a calm sentence. */
     fun calm(status: Int, detail: String?, zone: ZoneId = ZoneId.systemDefault(), code: String? = null, now: Instant = Instant.now()): String {
@@ -290,6 +350,9 @@ object Wording {
             code == "investor_profile_missing" -> "Falta o perfil de investidor. Nada foi pedido. O dono responde três perguntas em Ativos."
             code == "investor_profile_unsuitable" -> "$CONSERVATIVE Se isso mudou, responda as perguntas de novo."
             code == "not_configured" -> "A goonersPAY ainda não oferece isto na sua loja. Nada foi feito."
+            code == "step_up_required" -> NOT_CONFIRMED
+            code == "device_in_doubt" -> FORKED
+            status == 409 && "already revoked" in d -> "Este aparelho já estava parado."
             "payouts are frozen" in d -> frozen(d, zone)
             status == 409 && "root key" in d -> "A chave da loja está sendo trocada. Até lá, só entram aparelhos com o código que o suporte entrega ao dono."
             status == 0 -> "Sem resposta da goonersPAY. Confira a internet e tente de novo: o mesmo pedido não é feito duas vezes."

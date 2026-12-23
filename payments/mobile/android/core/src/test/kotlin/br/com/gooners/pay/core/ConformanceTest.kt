@@ -80,6 +80,16 @@ class ConformanceTest {
         assertEquals(x.s("authorization_header"), Nip98.header(rebuilt))
     }
 
+    /** What the phone signs when somebody confirms a payout on it (docs/02 §3.2). */
+    @Test fun stepUpHeaderIsReproduced() {
+        val x = v["step_up"]!!.jsonObject
+        val ev = event(x["event"]!!.jsonObject)
+        val device = NostrKeys(sha256("goonerspay-spec/test-key/merchant-device-android"))
+        val rebuilt = Nip98.event(device, x.s("method"), x.s("url"), x.s("body").toByteArray(), ev.createdAt, x.s("aux").hexToBytes(), x.s("idempotency_key"))
+        assertEquals(ev, rebuilt)
+        assertEquals(x.s("header"), Nip98.header(rebuilt))
+    }
+
     @Test fun jwkThumbprint() {
         val x = v["jwk_thumbprint"]!!.jsonObject
         assertEquals(x.s("thumbprint"), json.decodeFromJsonElement(Jwk.serializer(), x["jwk"]!!).thumbprint())

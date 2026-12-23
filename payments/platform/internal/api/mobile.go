@@ -101,10 +101,17 @@ func (s *Server) loginNostr(w http.ResponseWriter, r *http.Request) {
 		Client: r.Header.Get(appHeader), Body: body, Assertion: assertion})
 	if errors.Is(err, mobileauth.ErrUnauthorized) || errors.Is(err, payments.ErrAssertion) {
 		var required *payments.AttestationRequired
+		var stopped *payments.DeviceStopped
 		switch {
 		case s.countFailure(w, r):
 		case errors.As(err, &required):
 			problemWith(w, r, http.StatusUnauthorized, "unauthorized", "Login refused", err.Error(), map[string]any{"attestation_challenge": required.Challenge})
+		case errors.As(err, &stopped):
+			about := map[string]any{"revoked_at": stopped.At.UTC().Format(time.RFC3339)}
+			if stopped.By != "" {
+				about["revoked_by"] = stopped.By
+			}
+			problemWith(w, r, http.StatusUnauthorized, "unauthorized", "Login refused", err.Error(), about)
 		case errors.Is(err, payments.ErrAssertion):
 			s.fail(w, r, err)
 		default:
@@ -197,6 +204,90 @@ func (s *Server) registerDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, d)
+}
+
+// listDevices serves GET /v1/merchants/{id}/devices: a partner or one of the merchant's phones sees
+// which phones sell for it.
+func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
+	p := from(r.Context())
+	if !owns(p, r.PathValue("id")) {
+		notYours(w, r)
+		return
+	}
+	m, err := s.svc.GetMerchant(r.Context(), p.tenantID, r.PathValue("id"))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	ds, err := s.svc.MerchantDevices(r.Context(), p.tenantID, m.ID)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": ds, "has_more": false, "next_cursor": nil})
+}
+
+// stopDevice serves POST /v1/merchants/{id}/devices/{device}/revoke: a lost or stolen phone stops
+// at once. A partner asks for it, another phone of the merchant's with somebody at it (present),
+// or the phone itself when it is unpaired.
+func (s *Server) stopDevice(w http.ResponseWriter, r *http.Request) {
+	p := from(r.Context())
+	if !owns(p, r.PathValue("id")) {
+		notYours(w, r)
+		return
+	}
+	var in struct {
+		Reason string `json:"reason"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	by := payments.Stop{By: payments.StoppedByPartner, Reason: in.Reason, Actor: p.actor()}
+	if p.sessionID != "" {
+		by.By, by.Device = payments.StoppedByDevice, p.deviceID
+	}
+	d, err := s.svc.StopDevice(r.Context(), p.tenantID, r.PathValue("id"), r.PathValue("device"), by)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, d)
+}
+
+// presentRoutes are what a phone's session does only with somebody at the phone: sending money out
+// of the merchant, and stopping another of its phones. The request carries the device key's
+// signature over itself, which the phone makes only behind a finger, a face or the screen lock, so
+// a phone taken while it was unlocked does neither. Nor does one whose key may have been copied.
+var presentRoutes = map[string]bool{
+	"POST /v1/payouts":                                true,
+	"POST /v1/crypto/withdrawals":                     true,
+	"POST /v1/international/payouts":                  true,
+	"POST /v1/merchants/{id}/devices/{device}/revoke": true,
+}
+
+// present holds a phone's session to that signature. It runs before the idempotency check: a
+// refused proof is no answer to the request.
+func (s *Server) present(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		p := from(r.Context())
+		if p.sessionID == "" || r.PathValue("device") == p.deviceID { // a partner's server; a phone that leaves
+			next(w, r)
+			return
+		}
+		if p.forked {
+			problem(w, r, http.StatusForbidden, "device-in-doubt", "This phone cannot confirm anything", "it signed two different journals, so its key may have been copied; pair it again, or use another phone of the merchant's")
+			return
+		}
+		body, ok := readBody(w, r)
+		if !ok {
+			return
+		}
+		if err := mobileauth.VerifyStepUp(r.Header.Get(mobileauth.StepUpHeader), r.Method, s.requestURL(r), body, r.Header.Get("Idempotency-Key"), p.devicePub, time.Now()); err != nil {
+			problem(w, r, http.StatusForbidden, "step-up-required", "Somebody has to confirm this on the phone", err.Error())
+			return
+		}
+		next(w, r)
+	}
 }
 
 func (s *Server) createEnrollmentCode(w http.ResponseWriter, r *http.Request) {

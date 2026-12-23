@@ -108,6 +108,8 @@ type principal struct {
 	// A merchant app session: limited to this merchant, this device and its terminal. A phone's
 	// terminal authenticated by its certificate carries its deviceID too.
 	sessionID, merchantID, deviceID, deviceTerminal string
+	devicePub                                       string // the session's device key, hex
+	forked                                          bool   // that key may have been copied
 }
 
 // limitKey identifies the credential for rate limiting.
@@ -160,6 +162,9 @@ func (s *Server) Handler() http.Handler {
 		if idem {
 			h = s.idempotent(h, secretRoutes[pattern])
 		}
+		if presentRoutes[pattern] {
+			h = s.present(h)
+		}
 		handle(pattern, s.authenticate(scope, sessionRoutes[pattern], stoppedRoutes[pattern], h))
 	}
 	open := func(pattern string, h http.HandlerFunc) { handle(pattern, h) }
@@ -170,6 +175,8 @@ func (s *Server) Handler() http.Handler {
 	open("GET /v1/enrollment", s.getEnrollment)
 	open("POST /v1/enrollment", s.enroll)
 	route("POST /v1/merchants/{id}/devices", "merchants:write", true, s.registerDevice)
+	route("GET /v1/merchants/{id}/devices", "merchants:write", false, s.listDevices)
+	route("POST /v1/merchants/{id}/devices/{device}/revoke", "merchants:write", true, s.stopDevice)
 	route("POST /v1/merchants/{id}/enrollment-codes", "merchants:write", true, s.createEnrollmentCode)
 	route("POST /v1/merchants", "merchants:write", true, s.createMerchant)
 	route("GET /v1/merchants", "merchants:write", false, s.listMerchants)
@@ -328,6 +335,8 @@ var sessionRoutes = map[string]bool{
 	"GET /v1/merchants/{id}/pix-code":                    true, // static Pix codes, for when there is no connection
 	"GET /v1/payment-intents":                            true, // the merchant's own payments
 	"POST /v1/merchants/{id}/devices":                    true,
+	"GET /v1/merchants/{id}/devices":                     true,
+	"POST /v1/merchants/{id}/devices/{device}/revoke":    true, // a lost phone, or itself
 	"POST /v1/merchants/{id}/enrollment-codes":           true,
 	"POST /v1/payment-intents":                           true,
 	"GET /v1/payment-intents/{id}":                       true,
@@ -709,7 +718,7 @@ func (s *Server) sessionPrincipal(r *http.Request, token string) (principal, err
 		}
 		return principal{}, fmt.Errorf("%w: the DPoP proof was already used", mobileauth.ErrUnauthorized)
 	}
-	p := principal{tenantID: si.TenantID, scopes: map[string]bool{}, sessionID: si.ID, merchantID: si.MerchantID, deviceID: si.DeviceID, deviceTerminal: si.TerminalID}
+	p := principal{tenantID: si.TenantID, scopes: map[string]bool{}, sessionID: si.ID, merchantID: si.MerchantID, deviceID: si.DeviceID, deviceTerminal: si.TerminalID, devicePub: si.DevicePub, forked: si.Forked}
 	for _, sc := range si.Scopes {
 		p.scopes[sc] = true
 	}
@@ -731,6 +740,22 @@ func (r *recorder) Write(b []byte) (int, error) {
 	return r.ResponseWriter.Write(b)
 }
 
+// readBody reads a request's body whole and puts it back for the next reader. It reports whether
+// the body could be read, and answers when not.
+func readBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+	body, err := io.ReadAll(r.Body)
+	if mbe := (*http.MaxBytesError)(nil); errors.As(err, &mbe) {
+		problem(w, r, http.StatusRequestEntityTooLarge, "body-too-large", "Request body too large", fmt.Sprintf("the limit is %d MiB", mbe.Limit>>20))
+		return nil, false
+	}
+	if err != nil {
+		problem(w, r, http.StatusBadRequest, "bad-body", "Unreadable body", "")
+		return nil, false
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	return body, true
+}
+
 // idempotent implements docs/02 §1.4: replay the stored response for a repeated key with the
 // same body, 409 while the first request runs, 422 when the key is reused with another body.
 // A key lives for payments.IdempotencyTTL; one whose first request never ended, because its
@@ -743,16 +768,10 @@ func (s *Server) idempotent(next http.HandlerFunc, secret bool) http.HandlerFunc
 			problem(w, r, http.StatusBadRequest, "idempotency-key-required", "Idempotency-Key header required", "8 to 64 characters")
 			return
 		}
-		body, err := io.ReadAll(r.Body)
-		if mbe := (*http.MaxBytesError)(nil); errors.As(err, &mbe) {
-			problem(w, r, http.StatusRequestEntityTooLarge, "body-too-large", "Request body too large", fmt.Sprintf("the limit is %d MiB", mbe.Limit>>20))
+		body, ok := readBody(w, r)
+		if !ok {
 			return
 		}
-		if err != nil {
-			problem(w, r, http.StatusBadRequest, "bad-body", "Unreadable body", "")
-			return
-		}
-		r.Body = io.NopCloser(bytes.NewReader(body))
 		h := sha256.Sum256(append([]byte(r.Method+" "+r.URL.Path+"\n"), body...))
 		hash := hex.EncodeToString(h[:])
 		tenant := from(r.Context()).tenantID

@@ -86,6 +86,8 @@ final class AppAttestTests: XCTestCase {
             XCTAssertFalse(e.deviceNotListed)
         }
         XCTAssertEqual(AppAttest.KeyLost().localizedDescription, Wording.attestationLost)
+        XCTAssertTrue(Wording.attestationLost(owner: true).hasSuffix("digite um código de pareamento, feito em outro aparelho da loja ou pelo atendimento."))
+        XCTAssertTrue(Wording.attestationLost(owner: false).hasPrefix(Wording.attestationLost + " Peça ao dono"))
     }
 
     /// A refused first login brings the challenge the evidence has to cover.

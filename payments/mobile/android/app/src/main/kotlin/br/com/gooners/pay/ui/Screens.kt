@@ -66,6 +66,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -82,6 +83,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -100,6 +103,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -125,6 +129,7 @@ import br.com.gooners.pay.Screen
 import br.com.gooners.pay.Tab as AppTab
 import br.com.gooners.pay.core.Money
 import br.com.gooners.pay.core.auth.DeviceList
+import br.com.gooners.pay.core.auth.ShopPhone
 import br.com.gooners.pay.core.checkout.CheckoutState
 import br.com.gooners.pay.core.checkout.OpenSale
 import br.com.gooners.pay.core.nostr.Bech32
@@ -165,8 +170,8 @@ fun AppRoot(vm: MainViewModel, bright: Boolean = false) {
                 }
                 Screen.Setup -> SetupScreen(vm, busy)
                 is Screen.Backup -> BackupScreen(s.nsec, busy, vm::backedUp)
-                is Screen.AwaitingApproval -> AwaitingApprovalScreen(s, busy, vm::checkApproval, vm::typeRoot, vm::unpair)
-                is Screen.KeepDevices -> KeepDevicesScreen(s, busy, vm::keepDevices, vm::unpair)
+                is Screen.AwaitingApproval -> AwaitingApprovalScreen(s, busy, vm)
+                is Screen.KeepDevices -> KeepDevicesScreen(s, busy, vm::keepDevices, vm::cancelPairing)
                 Screen.Home -> HomeScreen(vm)
             }
         }
@@ -279,9 +284,37 @@ private fun BackupScreen(nsec: String, busy: Boolean, done: () -> Unit) = Page {
 }
 
 @Composable
-private fun AwaitingApprovalScreen(s: Screen.AwaitingApproval, busy: Boolean, check: () -> Unit, typeRoot: (String) -> Unit, cancel: () -> Unit) = Page {
+private fun AwaitingApprovalScreen(s: Screen.AwaitingApproval, busy: Boolean, vm: MainViewModel) = Page {
     var typing by rememberSaveable { mutableStateOf(false) }
-    if (typing) TypeRootKey(s.tradeName, busy, typeRoot) { typing = false } else AwaitOwner(s, busy, check, { typing = true }, cancel)
+    when {
+        typing -> TypeRootKey(s.tradeName, busy, vm::typeRoot) { typing = false }
+        s.comesBack -> ComeBack(s, busy, vm)
+        else -> AwaitOwner(s, busy, vm) { typing = true }
+    }
+}
+
+/** The owner's phone was stopped and found again: it still holds the root key, and a new code lets it use it. */
+@Composable
+private fun ComeBack(s: Screen.AwaitingApproval, busy: Boolean, vm: MainViewModel) {
+    var code by rememberSaveable { mutableStateOf("") }
+    Title("Este aparelho parou")
+    Text(s.stopped.orEmpty())
+    OutlinedTextField(code, { code = it.uppercase() }, label = { Text("Código de pareamento") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+    PrimaryButton("Voltar à loja", enabled = !busy && code.isNotBlank()) { vm.comeBack(code) }
+    Unpair(vm)
+}
+
+/** Erasing the phone's keys: asked twice, with what goes with them. */
+@Composable
+private fun Unpair(vm: MainViewModel) {
+    var confirm by remember { mutableStateOf(false) }
+    if (!confirm) {
+        OutlinedButton({ confirm = true }, Modifier.fillMaxWidth(), border = outlinedBorder()) { Text("Desparear este aparelho") }
+    } else {
+        Text(remember { vm.unpairWarning() }, color = MaterialTheme.colorScheme.error)
+        Button(vm::unpair, Modifier.fillMaxWidth(), colors = filledColors(), elevation = filledElevation(), border = controlBorder) { Text("Apagar chaves e desparear") }
+        TextButton({ confirm = false }, Modifier.fillMaxWidth(), border = controlBorder) { Text("Cancelar") }
+    }
 }
 
 /** The root key the owner wrote down, on the phone that replaces the one they lost. */
@@ -297,14 +330,15 @@ private fun TypeRootKey(tradeName: String, busy: Boolean, use: (String) -> Unit,
 }
 
 @Composable
-private fun AwaitOwner(s: Screen.AwaitingApproval, busy: Boolean, check: () -> Unit, typeRoot: () -> Unit, cancel: () -> Unit) {
-    Title("Autorize este aparelho")
+private fun AwaitOwner(s: Screen.AwaitingApproval, busy: Boolean, vm: MainViewModel, typeRoot: () -> Unit) {
+    Title(if (s.stopped == null) "Autorize este aparelho" else "Este aparelho parou")
+    s.stopped?.let { Text(it) }
     Hint("No celular do dono da ${s.tradeName}, abra Aparelhos › Adicionar e leia este código. Depois toque em Continuar.")
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { QrCode(s.npub, "Código deste aparelho") }
     Text(s.npub, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
-    PrimaryButton("Continuar", enabled = !busy, onClick = check)
+    PrimaryButton("Continuar", enabled = !busy, onClick = vm::checkApproval)
     if (s.canTypeRoot) TextButton(typeRoot, Modifier.fillMaxWidth(), border = controlBorder) { Text("Sou o dono e perdi o outro celular") }
-    TextButton(cancel, Modifier.fillMaxWidth(), border = controlBorder) { Text("Cancelar pareamento") }
+    if (s.stopped == null) TextButton(vm::unpair, Modifier.fillMaxWidth(), border = controlBorder) { Text("Cancelar pareamento") } else Unpair(vm)
 }
 
 /** The owner's new phone: which of the merchant's phones stay on its list (docs/03 §4.4). */
@@ -338,7 +372,8 @@ private fun HomeScreen(vm: MainViewModel) {
     val tab by vm.tab.collectAsStateWithLifecycle()
     val connection by vm.connection.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
-    val tabs = AppTab.entries.filter { it != AppTab.DEVICES || vm.isOwner }
+    val phones by vm.phones.collectAsStateWithLifecycle()
+    val waiting = if (vm.isOwner) phones.count { it.holdsPayouts } else 0
     Column(Modifier.fillMaxSize()) {
         // On the keypad it stands among the open sales, and a sale under way is left alone.
         if (tab != AppTab.CHARGE) connection?.let { Box(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) { ConnectionCard(it, busy, vm::connect) } }
@@ -353,8 +388,12 @@ private fun HomeScreen(vm: MainViewModel) {
         }
         // At the bottom, in thumb reach (docs/06 §4).
         NavigationBar(containerColor = semantic.surface, tonalElevation = 0.dp) {
-            tabs.forEach { t ->
-                NavigationBarItem(t == tab, { vm.select(t) }, icon = { Icon(TabIcons.getValue(t), contentDescription = null) }, label = { Text(t.label) },
+            AppTab.entries.forEach { t ->
+                NavigationBarItem(t == tab, { vm.select(t) }, icon = {
+                    BadgedBox({ if (t == AppTab.DEVICES && waiting > 0) Badge(Modifier.semantics { contentDescription = "Espera sua resposta" }) { Text("$waiting") } }) {
+                        Icon(TabIcons.getValue(t), contentDescription = null)
+                    }
+                }, label = { Text(t.label) },
                     colors = NavigationBarItemDefaults.colors(selectedIconColor = semantic.textPrimary, selectedTextColor = semantic.textPrimary,
                         indicatorColor = if (LocalSunlight.current) semantic.actionFill else semantic.surfaceRaised, unselectedIconColor = semantic.textSecondary, unselectedTextColor = semantic.textSecondary))
             }
@@ -1147,50 +1186,75 @@ private fun StatementDialog(s: Statement, today: LocalDate, onClose: () -> Unit)
 
 // ---- devices (owner) ----
 
+/** The shop's phones: any of them stops one that was lost, and the owner's root key has the last word (docs/02 §8.10). */
 @Composable
-private fun DevicesTab(vm: MainViewModel) {
-    val devices by vm.devices.collectAsStateWithLifecycle()
+private fun DevicesTab(vm: MainViewModel) = Page {
+    val phones by vm.phones.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
+    val owner = vm.isOwner
+    Title("Aparelhos da loja")
+    Hint(if (owner) "A chave raiz da loja, neste aparelho, assina a lista de quem vende." else "Perdeu um celular da loja? Pare-o aqui, na hora.")
+    if (phones.isEmpty()) Hint("A lista aparece quando a goonersPAY responder.")
+    if (owner && phones.any { it.stopped }) Text(Wording.OWNER_ANSWERS)
+    phones.forEach { p -> key(p.pubkeyHex) { PhoneCard(p, owner, busy, vm) } }
+    HorizontalDivider()
+    Text("Adicionar aparelho", style = MaterialTheme.typography.titleMedium)
+    Hint(if (owner) "No novo aparelho, use um código de pareamento. Ele mostra um código npub: leia-o com a câmera ou cole-o aqui."
+        else "O código entra no aparelho novo; quem o autoriza é o dono, no celular dele.")
+    OutlinedButton(vm::newEnrollmentCode, enabled = !busy, modifier = Modifier.fillMaxWidth(), border = outlinedBorder(!busy)) { Text("Gerar código de pareamento") }
+    if (owner) AddPhone(vm, busy)
+}
+
+@Composable
+private fun PhoneCard(p: ShopPhone, owner: Boolean, busy: Boolean, vm: MainViewModel) = SectionCard {
+    var asking by rememberSaveable { mutableStateOf(false) }
+    var reason by rememberSaveable { mutableStateOf(Wording.STOP_REASONS.first()) }
+    Text(p.name + if (p.own) " (este aparelho)" else "", style = MaterialTheme.typography.titleMedium)
+    Hint(p.line)
+    when {
+        p.own || p.id == null -> {}
+        p.stopped && !owner -> Hint("Espera o dono confirmar, no celular dele.")
+        p.stopped -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(Modifier.weight(1f)) { SecondaryButton("Confirmar", enabled = !busy) { vm.confirmStop(p) } }
+            Box(Modifier.weight(1f)) { SecondaryButton("Devolver", enabled = !busy) { vm.giveBack(p) } }
+        }
+        !asking -> SecondaryButton("Parar", enabled = !busy) { asking = true }
+        else -> {
+            Text(Wording.stopPhone(owner))
+            if (!owner) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Wording.STOP_REASONS.forEach { r -> ChoiceChip(reason == r, { reason = r }, label = { Text(r.replaceFirstChar(Char::uppercase)) }, modifier = Modifier.heightIn(min = Tokens.TouchMin)) }
+            }
+            PrimaryButton("Parar ${p.name}", enabled = !busy) {
+                asking = false
+                vm.stopPhone(p, reason)
+            }
+            TextButton({ asking = false }, Modifier.fillMaxWidth(), border = controlBorder) { Text("Cancelar") }
+        }
+    }
+}
+
+/** The owner takes a new phone in by the code it shows, its npub. */
+@Composable
+private fun AddPhone(vm: MainViewModel, busy: Boolean) {
     var npub by rememberSaveable { mutableStateOf("") }
     var label by rememberSaveable { mutableStateOf("") }
     var platform by rememberSaveable { mutableStateOf("android") }
-    Page {
-        Title("Aparelhos autorizados")
-        Hint("A chave raiz da loja assina esta lista. Quem sai da lista perde o acesso na hora.")
-        val own = vm.ownNpub
-        devices.forEach { d ->
-            val dn = Bech32.npub(d.pubkeyHex)
-            Card(Modifier.fillMaxWidth()) {
-                Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(d.label + if (dn == own) " (este aparelho)" else "")
-                        Hint("${d.platform} · ${dn.take(16)}…")
-                    }
-                    if (dn != own) TextButton({ vm.removeDevice(d.pubkeyHex) }, enabled = !busy, border = controlBorder) { Text("Remover") }
-                }
-            }
-        }
-        HorizontalDivider()
-        Text("Adicionar aparelho", style = MaterialTheme.typography.titleMedium)
-        Hint("No novo aparelho, use um código de pareamento. Ele mostra um código npub: leia-o com a câmera ou cole-o aqui.")
-        OutlinedButton(vm::newEnrollmentCode, enabled = !busy, modifier = Modifier.fillMaxWidth(), border = outlinedBorder(!busy)) { Text("Gerar código de pareamento") }
-        val scan = rememberLauncherForActivityResult(ScanContract()) { result ->
-            result.contents?.trim()?.takeIf { it.startsWith("npub1") }?.let { npub = it }
-        }
-        OutlinedButton({
-            scan.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE).setPrompt("Leia o código do novo aparelho")
-                .setBeepEnabled(false).setOrientationLocked(false))
-        }, enabled = !busy, modifier = Modifier.fillMaxWidth(), border = outlinedBorder(!busy)) { Text("Ler o código do novo aparelho") }
-        OutlinedTextField(npub, { npub = it }, label = { Text("Código do aparelho (npub…)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(label, { label = it }, label = { Text("Nome (ex.: Caixa 2)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("android" to "Android", "ios" to "iPhone").forEach { (v, l) -> ChoiceChip(platform == v, { platform = v }, label = { Text(l) }) }
-        }
-        PrimaryButton("Autorizar aparelho", enabled = !busy && npub.startsWith("npub1")) {
-            vm.addDevice(npub, platform, label)
-            npub = ""
-            label = ""
-        }
+    val scan = rememberLauncherForActivityResult(ScanContract()) { result ->
+        result.contents?.trim()?.takeIf { it.startsWith("npub1") }?.let { npub = it }
+    }
+    OutlinedButton({
+        scan.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE).setPrompt("Leia o código do novo aparelho")
+            .setBeepEnabled(false).setOrientationLocked(false))
+    }, enabled = !busy, modifier = Modifier.fillMaxWidth(), border = outlinedBorder(!busy)) { Text("Ler o código do novo aparelho") }
+    OutlinedTextField(npub, { npub = it }, label = { Text("Código do aparelho (npub…)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+    OutlinedTextField(label, { label = it }, label = { Text("Nome (ex.: Caixa 2)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf("android" to "Android", "ios" to "iPhone").forEach { (v, l) -> ChoiceChip(platform == v, { platform = v }, label = { Text(l) }) }
+    }
+    PrimaryButton("Autorizar aparelho", enabled = !busy && npub.startsWith("npub1")) {
+        vm.addDevice(npub, platform, label)
+        npub = ""
+        label = ""
     }
 }
 
@@ -1198,7 +1262,6 @@ private fun DevicesTab(vm: MainViewModel) {
 
 @Composable
 private fun SettingsTab(vm: MainViewModel) = Page {
-    var confirm by remember { mutableStateOf(false) }
     Title(vm.settings.tradeName.ifEmpty { "goonersPAY" })
     Hint("Loja ${vm.settings.merchantId}")
     Hint("Aparelho ${vm.settings.deviceId}")
@@ -1216,13 +1279,7 @@ private fun SettingsTab(vm: MainViewModel) = Page {
     }
     vm.settings.pixCode?.let { CounterCode(it, vm.settings.tradeName) }
     HorizontalDivider()
-    if (!confirm) {
-        OutlinedButton({ confirm = true }, Modifier.fillMaxWidth(), border = outlinedBorder()) { Text("Desparear este aparelho") }
-    } else {
-        Text(remember { vm.unpairWarning() }, color = MaterialTheme.colorScheme.error)
-        Button(vm::unpair, Modifier.fillMaxWidth(), colors = filledColors(), elevation = filledElevation(), border = controlBorder) { Text("Apagar chaves e desparear") }
-        TextButton({ confirm = false }, Modifier.fillMaxWidth(), border = controlBorder) { Text("Cancelar") }
-    }
+    Unpair(vm)
     Hint("goonersPAY ${BuildConfig.VERSION_NAME}")
 }
 

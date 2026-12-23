@@ -155,8 +155,13 @@ private final class Clock: @unchecked Sendable {
     static let code = PixCode(key: "12345678000195", description: "Banca", merchantName: "Banca", merchantCity: "Natal", txidPrefix: "GPA43WG9TM7C",
                               maxAmount: 100_000_00, brCode: "the counter's")
 
-    func session(expiresIn: Int64 = 3600) -> GoonersPayAPI.Authed {
-        api.authed(deviceKey: { [story] in story.login(); throw NoFace() }, dpop: SoftwareP256Signer(),
+    /// With `face`, somebody at the phone unlocks its key.
+    func session(expiresIn: Int64 = 3600, face: Bool = false) -> GoonersPayAPI.Authed {
+        api.authed(deviceKey: { [story] in
+            story.login()
+            if !face { throw NoFace() }
+            return NostrKeys.generate()
+        }, dpop: SoftwareP256Signer(),
                    session: Session(sessionToken: "t", tokenType: "DPoP", expiresIn: expiresIn, merchantId: "mer_1", deviceId: "dev_1",
                                     terminalId: "T0000001", accountId: "acc_1"))
     }
@@ -1129,7 +1134,7 @@ final class OpenSalesTests: XCTestCase {
     /// A payout asked twice because its answer was lost goes once.
     @MainActor
     func testARepeatedPayoutIsTheSameRequest() async throws {
-        let shop = Shop(), story = shop.story, payouts = "POST /v1/payouts", a = shop.session()
+        let shop = Shop(), story = shop.story, payouts = "POST /v1/payouts", a = shop.session(face: true)
         story.on(payouts) { .lost }
         for _ in 0..<2 { _ = try? await a.payout(quoteID: "pq_1") }
         story.on(payouts) { .refused(503, "upstream_unavailable") }

@@ -18,8 +18,12 @@ struct RootView: View {
                     NavigationStack { SetupView() }
                 case let .backup(nsec):
                     NavigationStack { BackupView(nsec: nsec) }
-                case let .awaitingApproval(npub, tradeName, canTypeRoot):
-                    NavigationStack { AwaitingApprovalView(npub: npub, tradeName: tradeName, canTypeRoot: canTypeRoot) }
+                case let .awaitingApproval(npub, tradeName, canTypeRoot, stopped, comesBack):
+                    NavigationStack {
+                        if comesBack { ComeBackView(stopped: stopped ?? "") } else {
+                            AwaitingApprovalView(npub: npub, tradeName: tradeName, canTypeRoot: canTypeRoot, stopped: stopped)
+                        }
+                    }
                 case let .keepDevices(tradeName, devices):
                     NavigationStack { KeepDevicesView(tradeName: tradeName, devices: devices) }
                 case .home:
@@ -111,11 +115,10 @@ struct HomeView: View {
             NavigationStack { AssetsView().modifier(ConnectionOnTop()).navigationTitle("Ativos").sunlitBars() }
                 .tabItem { Label("Ativos", systemImage: AppIcon.assets) }
                 .tag(HomeTab.assets)
-            if model.isOwner {
-                NavigationStack { DevicesView().modifier(ConnectionOnTop()).navigationTitle("Aparelhos").sunlitBars() }
-                    .tabItem { Label("Aparelhos", systemImage: AppIcon.devices) }
-                    .tag(HomeTab.devices)
-            }
+            NavigationStack { DevicesView().modifier(ConnectionOnTop()).navigationTitle("Aparelhos").sunlitBars() }
+                .tabItem { Label("Aparelhos", systemImage: AppIcon.devices) }
+                .badge(model.waitingPhones)
+                .tag(HomeTab.devices)
             NavigationStack { SettingsView().modifier(ConnectionOnTop()).navigationTitle("Ajustes").sunlitBars() }
                 .tabItem { Label("Ajustes", systemImage: AppIcon.settings) }
                 .tag(HomeTab.settings)

@@ -82,6 +82,30 @@ func ParseNIP98(header, method, url string, body []byte) (*nostr.Event, error) {
 	return &ev, nil
 }
 
+// StepUpHeader carries a phone's proof that somebody is there (docs/03 §4.3).
+const StepUpHeader = "Step-Up"
+
+// VerifyStepUp checks that proof for a request of devicePub's session: a NIP-98 event over this
+// very request, signed with the device key, which the phone unwraps only behind a finger, a face
+// or the screen lock. Its idempotency-key tag ties it to one operation, so the same proof sent
+// again does nothing new.
+func VerifyStepUp(header, method, url string, body []byte, idempotencyKey, devicePub string, now time.Time) error {
+	if header == "" {
+		return fail("this needs somebody at the phone: sign the request with the device key (%s)", StepUpHeader)
+	}
+	ev, err := VerifyNIP98(header, method, url, body, now)
+	if err != nil {
+		return err
+	}
+	if ev.PubKey != devicePub {
+		return fail("the proof is not signed by the session's device")
+	}
+	if t := ev.Tag("idempotency-key"); len(t) < 2 || idempotencyKey == "" || t[1] != idempotencyKey {
+		return fail("the idempotency-key tag does not match the request's Idempotency-Key")
+	}
+	return nil
+}
+
 // JWK is a P-256 public key in JSON Web Key form.
 type JWK struct {
 	Kty string `json:"kty"`

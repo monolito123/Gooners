@@ -17,6 +17,7 @@ enum class UnlockReason(val title: String, val why: String) {
     PAYOUT("Confirmar saque", "Confirme que é você para enviar o dinheiro"),
     CONVERSION("Confirmar conversão", "Confirme que é você para trocar o dinheiro"),
     ORDER("Confirmar ordem na B3", "Confirme que é você para comprar ou vender"),
+    STOP("Parar o aparelho", "Confirme que é você para parar o outro aparelho"),
 }
 
 /**
@@ -45,7 +46,7 @@ class Unlocker {
         }
     }
 
-    /** Always asks: a step-up before money leaves the account. */
+    /** Always asks: before money leaves the account, or another phone is stopped. The Keystore then lets the device key sign that request. */
     suspend fun confirm(reason: UnlockReason) = mutex.withLock { prompt(reason) }
 
     fun answer(ok: Boolean) {

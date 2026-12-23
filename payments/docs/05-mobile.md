@@ -265,7 +265,7 @@ sequenceDiagram
 - **Signing in batches.** The device key opens for 30 seconds of the user's presence (§2.6). Asking for it at every sale would mean a fingerprint per customer, so entries are signed at the next login, which happens several times a day.
 - **Order.** Entries are sent in `seq` order and the platform answers with the ranges it still lacks. The phone keeps the last 1,000 accepted entries to send them again. An entry already stored changes nothing.
 - **HTTPS, not relays.** The platform is the journal's only reader that has to have it, and its answer (gaps, forks) is needed at once, so the entries go to it directly, inside the session. The wraps of [03 §7.1](03-nostr-layer.md#71-hash-chained-journal) stay the format for a merchant who wants to keep the journal elsewhere.
-- **A second history.** Two different entries with one `seq` prove a cloned or altered phone. The platform keeps both and stops the terminal; the app says so ("o diário do aparelho foi duplicado").
+- **A second history.** Two different entries with one `seq` prove a cloned or altered phone. The platform keeps both, stops the terminal and takes no more payouts from the phone until it is paired again; the app says so ("o diário do aparelho foi duplicado").
 - **Sales under way** are kept in a file of their own, so an app that was closed in the middle of a sale asks what became of it when it opens again (§2.3).
 - **Written first.** An entry counts once it is on the disk. When the phone cannot write it, the cashier is told so, and nothing was sold.
 
@@ -325,6 +325,10 @@ fun signEventId(wrapped: WrappedNostrKey, eventId: ByteArray): ByteArray {
 ```
 
 The 30-second validity window lets a cashier take several sales after one fingerprint, while a stolen, unlocked-but-idle phone stops signing within half a minute.
+
+**What needs somebody there.** A payout and stopping another phone always ask for the finger, the face or the screen lock, whatever was asked for a moment ago. The device key then signs that very request ([02 §3.2](02-api-reference.md#32-post-v1authnostr-merchant-apps)), so the platform itself sees that somebody confirmed it, not only the app. An answer that was lost is asked for again under the same `Idempotency-Key`, with a new signature.
+
+**A lost phone.** Every phone of the shop lists the others (*Aparelhos*), and any of them can stop one that was lost or stolen ([02 §8.10](02-api-reference.md#810-stopping-a-phone)). The screen says beforehand what follows: the phone stops at once, sales go on, and payouts wait for the owner, 24 hours at most. The owner's phone shows who stopped which phone, with two answers: *Confirmar*, which signs a list without it, and *Devolver*, for a phone that was found. A phone that was stopped says so, and by whom, when it opens or when it next asks for something. A cashier's comes back when the owner gives it back or adds it again. The owner's own comes back with an enrollment code: it still holds the root key, so nobody needs the paper.
 
 ### 2.7 Tap ergonomics
 
@@ -613,7 +617,9 @@ actor DeviceKeyVault {
 
 App Attest replaces Play Integrity. The app generates a key with `DCAppAttestService.shared.generateKey()` and has Apple attest it over the phone's device key and a one-time challenge from the platform: the enrollment code's, or the one a refused first login brings. The platform verifies the attestation against Apple's root, once. From then on that key signs the exact body of every login and every card authorization (`generateAssertion`), so a device key copied to another phone neither logs in nor sells. The assertion's counter only goes up, so the app sends signed requests one at a time.
 
-The key does not survive deleting the app, though iOS keeps the keychain. A reinstalled app therefore pairs again: an owner sees the root key once more, to check it against the paper, before it leaves the phone.
+**Half a minute, as on Android.** The system asks for the face on an `LAContext`, and from then on that context opens the keys for as long as it lives ([kSecUseAuthenticationContext](https://developer.apple.com/documentation/security/ksecuseauthenticationcontext)). So the app throws each context away 30 seconds after the face was seen (`UnlockWindow` in `GoonersPayKit`), and the next use of a key asks again. Before a payout, or before another phone is stopped, it asks on a new context whatever was open, and the same look unlocks the device key that signs the request.
+
+The App Attest key does not survive deleting the app, though iOS keeps the keychain. A reinstalled app therefore pairs again: an owner sees the root key once more, to check it against the paper, before it leaves the phone. A phone that lost the key in any other way is told so when it opens. The owner's attests a new one as it comes back with an enrollment code; a cashier's does at its first login, once the owner has stopped it and added it again.
 
 ---
 

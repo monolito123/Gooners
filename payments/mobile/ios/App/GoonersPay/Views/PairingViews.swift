@@ -81,10 +81,13 @@ struct AwaitingApprovalView: View {
     let npub: String
     let tradeName: String
     let canTypeRoot: Bool
+    /// Why a phone that was in the shop no longer is.
+    var stopped: String?
 
     var body: some View {
         ScrollView {
             VStack(spacing: 16) {
+                if let stopped { Text(stopped).frame(maxWidth: .infinity, alignment: .leading) }
                 Text("No celular do dono da \(tradeName), abra Aparelhos › Adicionar e informe este código. Depois toque em Continuar.")
                     .foregroundStyle(Theme.textSecondary)
                 QRCodeView(text: npub, label: "Código deste aparelho")
@@ -96,11 +99,53 @@ struct AwaitingApprovalView: View {
                 if canTypeRoot {
                     NavigationLink("Sou o dono e perdi o outro celular") { TypeRootKeyView(tradeName: tradeName) }
                 }
-                Button("Cancelar pareamento", role: .destructive) { model.unpair() }
+                if stopped == nil { Button("Cancelar pareamento", role: .destructive) { model.unpair() } } else { UnpairButton() }
             }
             .padding()
         }
-        .navigationTitle("Autorize este aparelho")
+        .navigationTitle(stopped == nil ? "Autorize este aparelho" : "Este aparelho parou")
+    }
+}
+
+/// The owner's phone was stopped and found again: it still holds the root key, and a new code lets it use it.
+struct ComeBackView: View {
+    @Environment(AppModel.self) private var model
+    let stopped: String
+    @State private var code = ""
+
+    var body: some View {
+        Form {
+            Section {
+                Text(stopped)
+                TextField("Código de pareamento", text: $code)
+                    .textInputAutocapitalization(.characters)
+                    .autocorrectionDisabled()
+            }
+            Section {
+                Button("Voltar à loja") { model.comeBack(code) }
+                    .buttonStyle(.primary)
+                    .disabled(model.busy || code.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .listRowInsets(EdgeInsets())
+            }
+            Section { UnpairButton() }
+        }
+        .navigationTitle("Este aparelho parou")
+    }
+}
+
+/// Erasing the phone's keys: asked twice, with what goes with them.
+struct UnpairButton: View {
+    @Environment(AppModel.self) private var model
+    @State private var confirming = false
+
+    var body: some View {
+        Button("Desparear este aparelho", role: .destructive) { confirming = true }
+            .disabled(model.busy)
+            .confirmationDialog("Desparear este aparelho?", isPresented: $confirming, titleVisibility: .visible) {
+                Button("Apagar chaves e desparear", role: .destructive) { model.unpair() }
+            } message: {
+                Text(model.unpairWarning)
+            }
     }
 }
 
@@ -161,7 +206,7 @@ struct KeepDevicesView: View {
                     .buttonStyle(.primary)
                     .disabled(model.busy)
                     .listRowInsets(EdgeInsets())
-                Button("Cancelar pareamento", role: .destructive) { model.unpair() }
+                Button("Cancelar pareamento", role: .destructive) { model.cancelPairing() }.disabled(model.busy)
             }
         }
         .navigationTitle("Quais aparelhos continuam?")

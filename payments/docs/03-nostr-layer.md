@@ -235,20 +235,24 @@ Rules:
 
 1. **The newest `created_at` wins** (NIP-01 replaceable semantics). The platform rejects a 17710 whose `created_at` is older than the one it holds, and rejects one more than 10 minutes in the future.
 2. **The server-side binding is authoritative for API access.** `POST /v1/merchants/{id}/devices` ([02 §8.3](02-api-reference.md#83-post-v1merchantsiddevices)) stores the device record with its attestation. Revoking a device takes effect in the platform immediately. The new 17710 then tells everyone else.
-3. Adding a device needs the root key, so a stolen phone cannot enrol a second attacker device. Revoking a device can also be done from another authorized device with a step-up (biometrics plus OTP to the representative's phone). The platform then marks it revoked server-side and asks the root key to republish at the next opportunity.
+3. **Adding a device needs the root key; stopping one does not.** A stolen cashier's phone cannot enrol a second one, and nobody has to find the owner before they stop it ([02 §8.10](02-api-reference.md#810-stopping-a-phone)). The partner and operations can, and so can any other phone of the merchant's with somebody at it (step-up, §4.3). The platform acts at once: the phone's sessions end, its terminal is revoked, and enrollment codes it made are void.
+
+   Stopped from another phone, the merchant's money waits for the root key: until it signs a list without the phone, or brings the phone back, and for 24 hours at most (`ROOT_REBIND_HOLD`). Otherwise whoever can open one phone could stop all the others and empty the account. Sales go on, and the partner and the merchant are told at once. This takes the place of a code by SMS: such a code reaches whoever holds the number, and often the very phone that was stolen.
+
+   A stopped phone cannot bring itself back, not even the owner's, which holds the root key: a thief would do just that. A newer list that names it has to come from another phone, from the partner, or with an enrollment code.
 4. At most 20 devices per merchant. Larger merchants use sub-merchants.
 
 ### 4.3 Logins
 
 - **App to API**: NIP-98 (kind 27235) over the exact URL, method and body hash, exchanged for a 15-minute DPoP-bound session ([02 §3.2](02-api-reference.md#32-post-v1authnostr-merchant-apps)). A real signed login event and its `Authorization` header are in [`nostr/examples/27235-nip98-login.json`](../nostr/examples/27235-nip98-login.json).
 - **Web dashboard**: the browser shows a `nostrconnect://` QR. The merchant scans it with the phone app, which acts as a NIP-46 remote signer and approves each signature with biometrics. The dashboard never holds a key, and phishing a password becomes impossible because there is none.
-- **Step-up**: payouts, bank-account changes and device enrolment require a fresh signature with user presence, plus RFC 9421 request signatures for API clients ([02 §1.2](02-api-reference.md#12-authentication)).
+- **Step-up**: a session proves which phone asks, not that anybody is there. So payouts, crypto withdrawals, payments abroad and stopping another phone also carry the device key's signature over that very request and its `Idempotency-Key`, made behind a finger, a face or the screen lock ([02 §3.2](02-api-reference.md#32-post-v1authnostr-merchant-apps); a signed one is in [`nostr/examples/27235-step-up.json`](../nostr/examples/27235-step-up.json)). Adding a phone needs the root key, which the phone unwraps the same way. API clients sign with RFC 9421 instead ([02 §1.2](02-api-reference.md#12-authentication)).
 
 ### 4.4 Recovery, compromise and rebinding
 
 | Event | Procedure | Who signs |
 |-------|-----------|-----------|
-| Device lost | Revoke from another device or with the root key. Server-side revocation is immediate | Another device + step-up, or the root key |
+| Device lost | Stop it from another phone, or have the partner or operations do it ([02 §8.10](02-api-reference.md#810-stopping-a-phone)). It stops at once. Then the owner takes it off the list | Another device with a step-up; then the root key |
 | Owner's phone lost, root key written down | A new enrollment code from the partner, then the owner types the key on the new phone. It signs a list that keeps the phones the owner still has; the lost one stops at once | The root key |
 | Root key lost (nobody has it) | Re-KYB: liveness of a legal representative + document check + OTP. The platform **rebinds** the merchant to a new root npub. The merchant's phones keep selling until the new key lists the ones it keeps | Platform (operational decision, four-eyes) |
 | Root key compromised | Freeze payouts at once (the platform can, by design). Re-KYB, rebind, re-enrol devices. Receipts are unaffected: the platform signs them | Platform + merchant |
@@ -474,7 +478,7 @@ Three entries carry sales the platform hears of only afterwards. `pix_static_sho
 
 What this gives:
 
-- **Tamper evidence**: removing or changing an entry breaks the chain at the next one. Two different entries with the same `seq` are a signed proof of a fork (a cloned app, or a manipulated device).
+- **Tamper evidence**: removing or changing an entry breaks the chain at the next one. Two different entries with the same `seq` are a signed proof of a fork (a cloned app, or a manipulated device). The key may be in two places, so nothing it signs counts as somebody's word any more: the terminal is revoked, and the phone sends no money and stops no other phone (`403 device_in_doubt`) until it is paired again, with a new key.
 - **Offline ordering**: entries written while offline are signed and sent later, in order. The platform detects gaps (`seq` jumps) and asks for them via reconciliation (§9).
 - **Dispute evidence**: the device's own signed view of a tap, independent of the platform's logs ([01 §7.2](01-acquiring-engine.md#72-automated-evidence)).
 
@@ -583,7 +587,9 @@ sequenceDiagram
 | Forged receipts or statements | BIP-340 signatures by keys pinned in the app and published via NIP-05. Signing keys live only inside an attested Nitro Enclave, sealed by KMS under an enclave-measurement policy ([04 §4.2](04-serverless-backend.md#42-key-management)) |
 | Replay of payment requests | Unique IDs; NIP-40 `expiration`; the platform accepts each `request_id` once |
 | Relay censorship or outage | Three providers plus merchant-chosen relays. The ledger and HTTPS APIs as fallback |
-| Device clone | Fork detection in the journal chain (§7.1); attestation; one active session per device key |
+| Device clone | Fork detection in the journal chain (§7.1), after which the phone neither sells by card nor sends money; attestation; one session for each device key: a copy that logs in puts the phone out within a minute |
+| Stolen phone, unlocked | Money leaves only with a step-up: the device key signs that very request behind a finger, a face or the screen lock (§4.3). Any other phone, the partner or operations stops it at once (§4.2) |
+| Stolen phone, and its lock is known | It can stop the shop's other phones, but then the money waits for the root key, and the partner and the merchant are told at once (§4.2). The owner's phone holds the root key itself: stopped once, it does not come back by its own hand |
 | Quantum adversary | Schnorr over secp256k1 is not post-quantum. Confidentiality relies on NIP-44 (ECDH), so harvest-now-decrypt-later applies to gift-wrapped content. Mitigations: receipts hold little sensitive data by design (§3.4); the TLS hop is hybrid post-quantum ([02 §2.2](02-api-reference.md#22-profile)); roots are anchored with hash-based timestamps. When a post-quantum Nostr encryption NIP exists, wraps migrate to it, reusing the X-Wing and ML-DSA work in the SMA messenger |
 
 ---

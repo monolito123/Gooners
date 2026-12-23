@@ -77,6 +77,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	api("GET /ops/api/tenants/{tenant}/api-keys", s.apiKeys)
 	api("POST /ops/api/tenants/{tenant}/api-keys/{id}/revoke", s.revokeAPIKey)
 	api("POST /ops/api/tenants/{tenant}/terminals/{id}/revoke", s.revokeTerminal)
+	api("POST /ops/api/tenants/{tenant}/devices/{id}/revoke", s.revokeDevice)
 }
 
 // decode reads a JSON body of at most 64 KiB. Only application/json is taken: a form another
@@ -563,10 +564,28 @@ func (s *Server) revokeTerminal(w http.ResponseWriter, r *http.Request, op *oper
 	if !ok {
 		return
 	}
-	t, err := s.svc.RevokeTerminal(r.Context(), r.PathValue("tenant"), strings.ToUpper(strings.TrimSpace(r.PathValue("id"))), why, op.Email)
+	t, err := s.svc.RevokeTerminal(r.Context(), r.PathValue("tenant"), strings.ToUpper(strings.TrimSpace(r.PathValue("id"))), payments.Stop{By: payments.StoppedByOperator, Reason: why, Actor: op.Email})
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, t)
+}
+
+// revokeDevice stops a merchant's lost or stolen phone.
+func (s *Server) revokeDevice(w http.ResponseWriter, r *http.Request, op *operator) {
+	var in struct{ Reason string }
+	if !decode(w, r, &in) {
+		return
+	}
+	why, ok := reason(w, r, "reason", in.Reason)
+	if !ok {
+		return
+	}
+	d, err := s.svc.StopDevice(r.Context(), r.PathValue("tenant"), "", r.PathValue("id"), payments.Stop{By: payments.StoppedByOperator, Reason: why, Actor: op.Email})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, d)
 }

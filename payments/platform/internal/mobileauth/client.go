@@ -49,9 +49,18 @@ func SignDPoP(key *ecdsa.PrivateKey, method, url, accessToken string, now time.T
 
 // SignNIP98 returns the Authorization header value for a request signed by a device key.
 func SignNIP98(keys nostr.Keys, method, url string, body []byte, now time.Time) (string, error) {
+	return signRequest(keys, method, url, body, now)
+}
+
+// SignStepUp returns the Step-Up header value for a request of the device's session.
+func SignStepUp(keys nostr.Keys, method, url string, body []byte, idempotencyKey string, now time.Time) (string, error) {
+	return signRequest(keys, method, url, body, now, []string{"idempotency-key", idempotencyKey})
+}
+
+func signRequest(keys nostr.Keys, method, url string, body []byte, now time.Time, more ...[]string) (string, error) {
 	sum := sha256.Sum256(body)
 	ev := &nostr.Event{CreatedAt: now.Unix(), Kind: KindHTTPAuth, Content: "",
-		Tags: [][]string{{"u", url}, {"method", method}, {"payload", hex.EncodeToString(sum[:])}}}
+		Tags: append([][]string{{"u", url}, {"method", method}, {"payload", hex.EncodeToString(sum[:])}}, more...)}
 	if err := ev.Sign(keys, nil); err != nil {
 		return "", err
 	}

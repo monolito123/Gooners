@@ -117,9 +117,17 @@ class OpenSalesTest {
     }
 
     private lateinit var api: GoonersPayApi
+    /** How often more somebody gives their finger. */
+    private var fingers = 0
+    private fun finger(): NostrKeys {
+        logins.incrementAndGet()
+        check(fingers-- > 0) { "the finger was not given" }
+        return NostrKeys.generate()
+    }
+
     private fun again(api: GoonersPayApi, expiresIn: Long = 3600): GoonersPayApi.Authed {
         this.api = api
-        return api.Authed({ logins.incrementAndGet(); error("the finger was not given") }, SoftwareSigner(), Session("tok", "DPoP", expiresIn, "mer_1", "dev_1", "T0000001", "acc_1"))
+        return api.Authed(::finger, SoftwareSigner(), Session("tok", "DPoP", expiresIn, "mer_1", "dev_1", "T0000001", "acc_1"))
     }
 
     private val journal = Journal(store, "aa".repeat(32), "bb".repeat(32), "1")
@@ -963,12 +971,14 @@ class OpenSalesTest {
     @Test
     fun aRepeatedPayoutIsTheSameRequest() = runBlocking {
         val a = authed()
+        fingers = 3 // each payout is confirmed anew; the login after the third is not
         answers["POST /v1/payouts"] = { lost() }
         repeat(2) { runCatching { a.payout("pq_1") } }
         answers["POST /v1/payouts"] = { refused(401, "unauthorized") } // about the session, not the payout
         assertEquals("the finger was not given", runCatching { a.payout("pq_1") }.exceptionOrNull()!!.message)
         answers["POST /v1/payouts"] = { refused(409, "conflict", "conflict: quote not found or already used") }
         val b = again(api)
+        fingers = 1
         assertEquals(409, (runCatching { b.payout("pq_1") }.exceptionOrNull() as ApiException).status)
         val keys = seen.filter { it.first == "POST /v1/payouts" }.map { it.second }
         assertEquals(1, keys.dropLast(1).toSet().size)

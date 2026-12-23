@@ -39,6 +39,7 @@ const (
 const (
 	FrozenRootCompromised = "root_key_compromised"
 	FrozenRootChanged     = "root_key_changed"
+	FrozenDeviceStopped   = "device_stopped"
 )
 
 // ErrPayoutsFrozen refuses to send money out of a merchant whose payouts are frozen.
@@ -62,6 +63,26 @@ func freezeInForce(reason *string, until *time.Time, now time.Time) *PayoutFreez
 	return f
 }
 
+// stoppedDevice is when a phone of the merchants row at hand was last stopped from another one while
+// the device list still names it: the root key has not said yet whether it stays out.
+const stoppedDevice = `(SELECT max(d.revoked_at) FROM devices d WHERE d.merchant_id = merchants.id AND d.status = 'revoked' AND d.revoked_by_device <> d.id
+	AND merchants.device_list->'tags' @> jsonb_build_array(jsonb_build_array('device', d.pubkey::text)))`
+
+// stopFreeze is the wait that follows (StopDevice), until the root key signs a list without the
+// phone or brings it back, for RebindHold at most. The longer of it and what freezes payouts
+// already is in force.
+func (s *Service) stopFreeze(already *PayoutFreeze, stopped *time.Time) *PayoutFreeze {
+	if stopped == nil {
+		return already
+	}
+	reason, until := FrozenDeviceStopped, stopped.Add(s.cfg.RebindHold)
+	f := freezeInForce(&reason, &until, s.cfg.Now())
+	if f == nil || already != nil && (already.Until == "" || already.Until >= f.Until) { // RFC 3339 in UTC: they compare as text
+		return already
+	}
+	return f
+}
+
 // requireMoneyOut lets money leave only an active merchant (a restricted one's balance is
 // held) whose payouts are not frozen.
 func requireMoneyOut(m *Merchant) error {
@@ -71,6 +92,8 @@ func requireMoneyOut(m *Merchant) error {
 	switch f := m.PayoutsFrozen; {
 	case f == nil:
 		return nil
+	case f.Reason == FrozenDeviceStopped:
+		return fmt.Errorf("%w until %s, or until the owner's phone confirms that another one was stopped", ErrPayoutsFrozen, f.Until)
 	case f.Until != "":
 		return fmt.Errorf("%w until %s: the merchant's root key changed", ErrPayoutsFrozen, f.Until)
 	default:
@@ -261,7 +284,7 @@ func (s *Service) DecideRootRebind(ctx context.Context, tenantID, id string, app
 				return err
 			}
 			if r.Cause == RootCompromised {
-				n, err := s.revokeDevices(ctx, tx, tenantID, r.MerchantID, nil)
+				n, err := s.revokeDevices(ctx, tx, tenantID, r.MerchantID, "", nil, Stop{By: StoppedByOperator, Reason: "root key compromised", Actor: actor})
 				if err != nil {
 					return err
 				}
@@ -404,15 +427,8 @@ func (s *Service) MerchantRootKey(ctx context.Context, tenantID, merchantID stri
 		return nil, err
 	}
 	out := &MerchantRoot{Npub: m.RootNpub, PayoutsFrozen: m.PayoutsFrozen}
-	rows, err := s.pool.Query(ctx, `SELECT `+deviceCols+` FROM devices WHERE tenant_id = $1 AND merchant_id = $2 ORDER BY status, COALESCE(revoked_at, created_at) DESC LIMIT 40`, tenantID, m.ID)
-	if err != nil {
+	if out.Devices, err = s.MerchantDevices(ctx, tenantID, m.ID); err != nil {
 		return nil, err
-	}
-	if out.Devices, err = pgx.CollectRows(rows, scanDevice); err != nil {
-		return nil, err
-	}
-	if out.Devices == nil {
-		out.Devices = []Device{}
 	}
 	out.Rebinds, err = s.RootRebinds(ctx, tenantID, m.ID)
 	return out, err

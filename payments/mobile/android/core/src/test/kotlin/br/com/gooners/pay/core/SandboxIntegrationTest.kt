@@ -9,6 +9,8 @@ import br.com.gooners.pay.core.api.PixDestination
 import br.com.gooners.pay.core.api.SuitabilityAnswers
 import br.com.gooners.pay.core.api.TerminalLink
 import br.com.gooners.pay.core.auth.DeviceList
+import br.com.gooners.pay.core.auth.ShopPhone
+import br.com.gooners.pay.core.auth.leadsBack
 import br.com.gooners.pay.core.auth.WrittenRootKey
 import br.com.gooners.pay.core.checkout.CheckoutController
 import br.com.gooners.pay.core.checkout.CheckoutState
@@ -102,6 +104,77 @@ class SandboxIntegrationTest {
         assertEquals(merchant, api.login(cashier, SoftwareSigner()).merchantId)
         val gone = runCatching { api.login(lost, SoftwareSigner()) }.exceptionOrNull() as ApiException
         assertTrue("$gone", gone.deviceNotListed)
+    }
+
+    /**
+     * A phone is lost (docs/02 §8.10): the cashier's stops it at once, and payouts wait until the
+     * owner signs a list without it. Then somebody stops the owner's own, which comes back with a
+     * code and the root key it still holds.
+     */
+    @Test fun aLostPhoneIsStoppedFromAnother() = runBlocking {
+        val file = System.getenv("GOONERSPAY_SANDBOX")
+        assumeTrue("GOONERSPAY_SANDBOX not set", file != null)
+        val info = Json.parseToJsonElement(File(file!!).readText()).jsonObject
+        val base = info["api_url"]!!.jsonPrimitive.content
+        val http = OkHttpClient()
+        fun partner(path: String, body: String) = http.newCall(Request.Builder().url(base + path).header("Authorization", "Bearer ${info["api_key"]!!.jsonPrimitive.content}")
+            .header("Idempotency-Key", UUID.randomUUID().toString()).post(body.toRequestBody("application/json".toMediaType())).build()).execute().use {
+            assertEquals(201, it.code)
+            Json.parseToJsonElement(it.body.string()).jsonObject
+        }
+        val merchant = partner("/v1/merchants", """{"legal":{"document":{"type":"cnpj","number":"12345678000195"},"legal_name":"Feira Kotlin Ltda",""" +
+            """"trade_name":"Feira Kotlin","mcc":"5812","city":"Belém"},"settlement":{"default_speed":"instant"}}""")["id"]!!.jsonPrimitive.content
+        val api = GoonersPayApi(base)
+        val root = NostrKeys.generate()
+        val (ownKey, tillKey, lostKey) = List(3) { NostrKeys.generate() }
+        fun entry(k: NostrKeys, label: String) = DeviceList.Entry(k.publicKeyHex, "android", label)
+        var at = System.currentTimeMillis() / 1000 - 10
+        fun create(k: NostrKeys, vararg list: DeviceList.Entry) =
+            DeviceCreate(k.npub, "android", "JVM test", buildJsonObject { put("type", "none") }, DeviceList.event(root, merchant, list.toList(), at++))
+        suspend fun phone(k: NostrKeys) = SoftwareSigner().let { dpop -> api.Authed({ NostrKeys(k.exportSecret()) }, dpop, api.login(k, dpop)) }
+        val (dono, caixa, perdido) = listOf(entry(ownKey, "Dono"), entry(tillKey, "Caixa"), entry(lostKey, "Entrega"))
+        api.enroll(partner("/v1/merchants/$merchant/enrollment-codes", "")["code"]!!.jsonPrimitive.content, create(ownKey, dono))
+        var owner = phone(ownKey)
+        owner.registerDevice(create(tillKey, dono, caixa))
+        val lostId = owner.registerDevice(create(lostKey, dono, caixa, perdido)).id
+        val till = phone(tillKey)
+        val lost = phone(lostKey)
+
+        val stan = AtomicInteger(0)
+        val sale = CheckoutController({ till }, { SandboxCardReader(info["dev_card_key"]!!.jsonPrimitive.content.hexToBytes()) },
+            { (stan.incrementAndGet() % 1_000_000).toString().padStart(6, '0') }, this)
+        listOf(5, 0, 0, 0).forEach(sale::digit)
+        sale.charge()
+        sale.card(EmvApplication.CREDIT)
+        assertTrue(withTimeout(30_000) { sale.state.first { it is CheckoutState.Approved || it is CheckoutState.Declined } } is CheckoutState.Approved)
+        val quote = owner.quote(1_000, PixDestination(keyType = "cnpj", key = "12345678000195"))
+
+        assertEquals("revoked", till.stopDevice(lostId, Wording.STOP_REASONS.first()).status)
+        val gone = runCatching { lost.payout(quote.id) }.exceptionOrNull() as ApiException
+        assertTrue("$gone", gone.deviceNotListed && gone.problem?.revokedBy == "device" && gone.problem?.revokedAt != null)
+        val row = ShopPhone.of(owner.devices(), ownKey.publicKeyHex).first()
+        assertTrue("$row", row.name == "Entrega" && row.holdsPayouts && row.line.endsWith("por Caixa"))
+        val waits = runCatching { owner.payout(quote.id) }.exceptionOrNull() as ApiException
+        assertTrue("$waits", Wording.calm(waits.status, waits.problem?.detail, code = waits.problem?.code).contains("esperam o dono confirmar"))
+        // The owner answers: a list without it. The same quote goes on from there.
+        owner.registerDevice(create(ownKey, dono, caixa))
+        assertEquals(listOf("Dono", "Caixa"), ShopPhone.of(owner.devices(), ownKey.publicKeyHex).map { it.name })
+        assertEquals("paid", owner.payout(quote.id).status)
+
+        // The owner's own phone is stopped, and found.
+        till.stopDevice(owner.session.deviceId, "perdido ou roubado")
+        assertTrue((runCatching { phone(ownKey) }.exceptionOrNull() as ApiException).deviceNotListed)
+        val code = till.createEnrollmentCode().code
+        val e = api.lookupEnrollment(code)
+        e.leadsBack(merchant, root.publicKeyHex)
+        assertEquals(listOf(caixa), e.devices.map(DeviceList::entry))
+        api.enroll(code, create(ownKey, *DeviceList.first(dono, e.devices.map(DeviceList::entry)).toTypedArray()))
+        owner = phone(ownKey)
+        // The cashier's phone is unpaired: nobody has to answer for that, and nothing waits.
+        assertEquals("revoked", till.leave().status)
+        val left = ShopPhone.of(owner.devices(), ownKey.publicKeyHex).first()
+        assertTrue("$left", left.stopped && !left.holdsPayouts && left.line.startsWith("Saiu da loja"))
+        assertEquals("paid", owner.payout(owner.quote(1_000, PixDestination(keyType = "cnpj", key = "12345678000195")).id).status)
     }
 
     /**

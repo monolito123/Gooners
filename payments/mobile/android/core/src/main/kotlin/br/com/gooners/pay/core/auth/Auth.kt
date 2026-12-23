@@ -17,16 +17,20 @@ import kotlinx.serialization.json.putJsonObject
 
 internal val json = Json { ignoreUnknownKeys = true; explicitNulls = false; encodeDefaults = true }
 
-/** NIP-98 (kind 27235): the device signs the exact URL, method and body of its login. */
+/**
+ * NIP-98 (kind 27235): the device signs the exact URL, method and body of its login, and of each
+ * request that somebody has to confirm on the phone (docs/02 §3.2). That one is tied to the
+ * request's Idempotency-Key, so sending it again repeats nothing.
+ */
 object Nip98 {
     const val KIND = 27235
 
-    fun event(keys: NostrKeys, method: String, url: String, body: ByteArray, createdAt: Long, aux: ByteArray? = null): Event =
+    fun event(keys: NostrKeys, method: String, url: String, body: ByteArray, createdAt: Long, aux: ByteArray? = null, idempotencyKey: String? = null): Event =
         Event(createdAt = createdAt, kind = KIND, content = "",
-            tags = listOf(listOf("u", url), listOf("method", method), listOf("payload", sha256(body).toHex())))
+            tags = listOfNotNull(listOf("u", url), listOf("method", method), listOf("payload", sha256(body).toHex()), idempotencyKey?.let { listOf("idempotency-key", it) }))
             .signedBy(keys, aux)
 
-    /** The Authorization header value: "Nostr " + base64(event JSON). */
+    /** The value of the Authorization header, or of Step-Up: "Nostr " + base64(event JSON). */
     fun header(event: Event): String = "Nostr " + base64(json.encodeToString(Event.serializer(), event).toByteArray(Charsets.UTF_8))
 }
 

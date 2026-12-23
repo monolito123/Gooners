@@ -13,6 +13,7 @@ import (
 	"math/big"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -52,6 +53,32 @@ type Device struct {
 	Capabilities []string       `json:"capabilities"`
 	TerminalID   string         `json:"terminal_id,omitempty"`
 	CreatedAt    string         `json:"created_at"`
+	// LastSeenAt is its last login.
+	LastSeenAt string `json:"last_seen_at,omitempty"`
+	// Listed says whether the merchant's device list names it. A phone stopped while the list
+	// still does waits for the root key: to be taken off, or brought back.
+	Listed bool `json:"listed"`
+	// RevokedBy is who stopped it (StoppedBy…), and RevokedByDevice the phone that asked: another
+	// one of the merchant's, or itself when it was unpaired.
+	RevokedAt       string `json:"revoked_at,omitempty"`
+	RevokedBy       string `json:"revoked_by,omitempty"`
+	RevokedByDevice string `json:"revoked_by_device,omitempty"`
+}
+
+// Who can stop a phone.
+const (
+	StoppedByRootKey  = "root_key" // a device list that no longer names it
+	StoppedByDevice   = "device"   // another phone of the merchant's, or itself
+	StoppedByPartner  = "partner"
+	StoppedByOperator = "operator"
+)
+
+// Stop is who takes a phone out of its merchant, and why.
+type Stop struct {
+	By     string // StoppedBy…
+	Device string // the phone that asks, with StoppedByDevice
+	Reason string
+	Actor  string // for the audit trail
 }
 
 // DeviceInput registers a device.
@@ -173,15 +200,24 @@ func (s *Service) registerDevice(ctx context.Context, tenantID, merchantID strin
 			return err
 		}
 		// Devices the root key dropped from the list lose access now (docs/03 §4.2 rule 2).
-		revoked, err := s.revokeDevices(ctx, tx, tenantID, m.ID, stillListed)
+		revoked, err := s.revokeDevices(ctx, tx, tenantID, m.ID, "", stillListed, Stop{By: StoppedByRootKey, Actor: actor})
 		if err != nil {
+			return err
+		}
+		// The phone may be selling already: the owner's own, when it sends a list with another one
+		// taken off. Nothing about it changes, and what it attested stands unless it attests anew.
+		var known bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM devices WHERE merchant_id = $1 AND pubkey = $2 AND status = 'active')`, m.ID, pub).Scan(&known); err != nil {
 			return err
 		}
 		err = tx.QueryRow(ctx, `INSERT INTO devices (id, tenant_id, merchant_id, pubkey, platform, label, model, integrity, attestation)
 			VALUES ($1, $2, $3, $4, $5, NULLIF($6, ''), NULLIF($7, ''), $8, $9)
-			ON CONFLICT (merchant_id, pubkey) DO UPDATE SET status = 'active', revoked_at = NULL, platform = EXCLUDED.platform, label = EXCLUDED.label,
-				model = EXCLUDED.model, integrity = EXCLUDED.integrity, attestation = EXCLUDED.attestation, app_attest_counter = NULL
-			RETURNING id`, ids.New("dev"), tenantID, m.ID, pub, tag.Platform, tag.Label, in.Model, integrityJSON, attJSON).Scan(&deviceID)
+			ON CONFLICT (merchant_id, pubkey) DO UPDATE SET status = 'active', revoked_at = NULL, revoked_by = NULL, revoked_by_device = NULL, revoked_reason = NULL,
+				platform = EXCLUDED.platform, label = EXCLUDED.label, model = COALESCE(EXCLUDED.model, devices.model),
+				integrity = CASE WHEN $10 THEN devices.integrity ELSE EXCLUDED.integrity END,
+				attestation = CASE WHEN $10 THEN devices.attestation ELSE EXCLUDED.attestation END,
+				app_attest_counter = CASE WHEN $10 THEN devices.app_attest_counter END
+			RETURNING id`, ids.New("dev"), tenantID, m.ID, pub, tag.Platform, tag.Label, in.Model, integrityJSON, attJSON, known && len(in.Attestation) == 0).Scan(&deviceID)
 		if err != nil {
 			return err
 		}
@@ -215,7 +251,11 @@ func (s *Service) registerDevice(ctx context.Context, tenantID, merchantID strin
 				return err
 			}
 		}
-		if err := audit(ctx, tx, tenantID, actor, "device.register", deviceID, map[string]any{"merchant_id": m.ID, "platform": tag.Platform, "revoked": revoked}); err != nil {
+		action := "device.register"
+		if known {
+			action = "device.list"
+		}
+		if err := audit(ctx, tx, tenantID, actor, action, deviceID, map[string]any{"merchant_id": m.ID, "platform": tag.Platform, "revoked": revoked}); err != nil || known {
 			return err
 		}
 		return s.tell(ctx, tx, tenantID, m.ID, "device.registered", map[string]any{"id": deviceID, "object": "device", "merchant_id": m.ID},
@@ -231,14 +271,63 @@ func (s *Service) registerDevice(ctx context.Context, tenantID, merchantID strin
 // again brings the terminal back.
 const revokedWithDevice = "device removed from the device list"
 
-// revokeDevices revokes a merchant's active devices whose keys keep does not name, with their
-// sessions and terminals, and returns how many.
-func (s *Service) revokeDevices(ctx context.Context, tx pgx.Tx, tenantID, merchantID string, keep []string) (int, error) {
+// StopDevice takes a phone out of its merchant at once, whatever the merchant's device list says
+// (docs/03 §4.2): its sessions end, its terminal takes no more sales, and the enrollment codes it
+// made are void. merchantID is empty when operations ask.
+//
+// Stopped from another phone, it also makes the merchant's money wait for the root key (stopFreeze):
+// somebody who got hold of one unlocked phone cannot shut the others out and empty the account
+// before the owner, or the partner, does something about it.
+func (s *Service) StopDevice(ctx context.Context, tenantID, merchantID, deviceID string, by Stop) (*Device, error) {
+	if by.Reason = strings.TrimSpace(by.Reason); by.Reason == "" || utf8.RuneCountInString(by.Reason) > 200 {
+		return nil, invalid("a reason is required, of 200 characters at most")
+	}
+	d, err := s.GetDevice(ctx, tenantID, deviceID)
+	if err != nil {
+		return nil, err
+	}
+	if merchantID != "" && d.MerchantID != merchantID {
+		return nil, ErrNotFound
+	}
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		// The merchant's row first, as every change of its phones takes it.
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM merchants WHERE id = $1 FOR UPDATE`, d.MerchantID); err != nil {
+			return err
+		}
+		if by.Device != "" { // two phones stopping each other: the first one did
+			var active bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM devices WHERE id = $1 AND merchant_id = $2 AND status = 'active')`, by.Device, d.MerchantID).Scan(&active); err != nil {
+				return err
+			}
+			if !active {
+				return fmt.Errorf("%w: this device was revoked", mobileauth.ErrUnauthorized)
+			}
+		}
+		n, err := s.revokeDevices(ctx, tx, tenantID, d.MerchantID, d.ID, nil, by)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return fmt.Errorf("%w: the device is already revoked", ErrConflict)
+		}
+		return audit(ctx, tx, tenantID, by.Actor, "device.revoke", d.ID, map[string]any{"merchant_id": d.MerchantID, "reason": by.Reason})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.GetDevice(ctx, tenantID, d.ID)
+}
+
+// revokeDevices revokes a merchant's active device only, or without one those whose keys keep does
+// not name, with their sessions, terminals and unused enrollment codes. It returns how many.
+func (s *Service) revokeDevices(ctx context.Context, tx pgx.Tx, tenantID, merchantID, only string, keep []string, by Stop) (int, error) {
 	if keep == nil {
 		keep = []string{} // NULL would keep every device
 	}
-	rows, err := tx.Query(ctx, `UPDATE devices SET status = 'revoked', revoked_at = now() WHERE merchant_id = $1 AND status = 'active' AND NOT (pubkey = ANY($2))
-		RETURNING id, COALESCE(terminal_id, ''), COALESCE(label, model, platform)`, merchantID, keep)
+	now := s.cfg.Now()
+	rows, err := tx.Query(ctx, `UPDATE devices SET status = 'revoked', revoked_at = $4, revoked_by = $5, revoked_by_device = NULLIF($6, ''), revoked_reason = NULLIF($7, '')
+		WHERE merchant_id = $1 AND status = 'active' AND CASE WHEN $2 = '' THEN NOT (pubkey = ANY($3)) ELSE id = $2 END
+		RETURNING id, COALESCE(terminal_id, ''), COALESCE(label, model, platform)`, merchantID, only, keep, now, by.By, by.Device, by.Reason)
 	if err != nil {
 		return 0, err
 	}
@@ -251,6 +340,10 @@ func (s *Service) revokeDevices(ctx context.Context, tx pgx.Tx, tenantID, mercha
 		if _, err := tx.Exec(ctx, `UPDATE sessions SET revoked_at = now() WHERE device_id = $1 AND revoked_at IS NULL`, g.ID); err != nil {
 			return 0, err
 		}
+		// A code it made a moment ago would enroll another phone in its place.
+		if _, err := tx.Exec(ctx, `UPDATE enrollment_codes SET used_at = now() WHERE merchant_id = $1 AND created_by = 'device:' || $2 AND used_at IS NULL`, merchantID, g.ID); err != nil {
+			return 0, err
+		}
 		if g.Terminal != "" {
 			// Only an active terminal: one already revoked (lost, forked journal) or frozen
 			// by a risk review keeps its state, which re-adding the phone must not undo.
@@ -258,15 +351,44 @@ func (s *Service) revokeDevices(ctx context.Context, tx pgx.Tx, tenantID, mercha
 				return 0, err
 			}
 		}
-		if err := s.tell(ctx, tx, tenantID, merchantID, "device.revoked", map[string]any{"id": g.ID, "object": "device", "merchant_id": merchantID},
-			"um aparelho não vende mais pela loja: "+g.Name+"."); err != nil {
+		if err := s.tellStopped(ctx, tx, tenantID, merchantID, g.ID, g.Name, by, now); err != nil {
 			return 0, err
 		}
 	}
 	return len(revoked), nil
 }
 
-const deviceCols = `id, merchant_id, pubkey, platform, COALESCE(label, ''), COALESCE(model, ''), status, integrity, COALESCE(terminal_id, ''), created_at`
+// tellStopped says that a phone no longer sells for a merchant, and who stopped it.
+func (s *Service) tellStopped(ctx context.Context, tx pgx.Tx, tenantID, merchantID, deviceID, name string, by Stop, now time.Time) error {
+	data := map[string]any{"id": deviceID, "object": "device", "merchant_id": merchantID, "revoked_by": by.By}
+	text := "um aparelho não vende mais pela loja: " + name + "."
+	switch {
+	case by.By == StoppedByDevice && by.Device == deviceID:
+		text = "um aparelho saiu da loja e não vende mais por ela: " + name + "."
+	case by.By == StoppedByDevice:
+		var other string
+		var listed bool
+		if err := tx.QueryRow(ctx, `SELECT (SELECT COALESCE(label, model, platform) FROM devices WHERE id = $1), `+listedDevice+` FROM devices WHERE id = $2`, by.Device, deviceID).Scan(&other, &listed); err != nil {
+			return err
+		}
+		data["revoked_by_device"] = by.Device
+		text += " Quem o retirou foi outro aparelho da loja: " + other + "."
+		if listed {
+			until := now.Add(s.cfg.RebindHold)
+			data["payouts_frozen"] = PayoutFreeze{Reason: FrozenDeviceStopped, Until: until.UTC().Format(time.RFC3339)}
+			text += " Os saques esperam o dono confirmar na aba Aparelhos, ou até " + deadline(until) + ". Se não foi ninguém da loja, avise o seu atendimento já."
+		}
+	case by.By != StoppedByRootKey:
+		text += " Quem o retirou foi o seu atendimento."
+	}
+	return s.tell(ctx, tx, tenantID, merchantID, "device.revoked", data, text)
+}
+
+// listedDevice is whether the merchant's device list names the row of devices at hand.
+const listedDevice = `EXISTS (SELECT 1 FROM merchants m WHERE m.id = devices.merchant_id AND m.device_list->'tags' @> jsonb_build_array(jsonb_build_array('device', devices.pubkey::text)))`
+
+const deviceCols = `id, merchant_id, pubkey, platform, COALESCE(label, ''), COALESCE(model, ''), status, integrity, COALESCE(terminal_id, ''), created_at,
+	app_seen_at, revoked_at, COALESCE(revoked_by, ''), COALESCE(revoked_by_device, ''), ` + listedDevice
 
 // GetDevice loads a device.
 func (s *Service) GetDevice(ctx context.Context, tenantID, id string) (*Device, error) {
@@ -284,12 +406,29 @@ func (s *Service) GetDevice(ctx context.Context, tenantID, id string) (*Device, 
 	return &d, nil
 }
 
+// MerchantDevices lists a merchant's phones: the ones that sell, newest first, then the last twenty
+// that no longer do.
+func (s *Service) MerchantDevices(ctx context.Context, tenantID, merchantID string) ([]Device, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+deviceCols+` FROM devices WHERE tenant_id = $1 AND merchant_id = $2
+		ORDER BY status, COALESCE(revoked_at, created_at) DESC, id LIMIT $3`, tenantID, merchantID, mobileauth.MaxDevices+20)
+	if err != nil {
+		return nil, err
+	}
+	out, err := pgx.CollectRows(rows, scanDevice)
+	if out == nil {
+		out = []Device{}
+	}
+	return out, err
+}
+
 func scanDevice(row pgx.CollectableRow) (Device, error) {
 	d := Device{Object: "device"}
 	var pub string
 	var integrity []byte
 	var created time.Time
-	if err := row.Scan(&d.ID, &d.MerchantID, &pub, &d.Platform, &d.Label, &d.Model, &d.Status, &integrity, &d.TerminalID, &created); err != nil {
+	var seen, revoked *time.Time
+	if err := row.Scan(&d.ID, &d.MerchantID, &pub, &d.Platform, &d.Label, &d.Model, &d.Status, &integrity, &d.TerminalID, &created,
+		&seen, &revoked, &d.RevokedBy, &d.RevokedByDevice, &d.Listed); err != nil {
 		return d, err
 	}
 	var v struct {
@@ -300,6 +439,12 @@ func scanDevice(row pgx.CollectableRow) (Device, error) {
 	d.Integrity, d.Capabilities = v.Verdict, v.Capabilities
 	d.DeviceNpub, _ = nostr.EncodeNpub(pub)
 	d.CreatedAt = created.UTC().Format(time.RFC3339)
+	if seen != nil {
+		d.LastSeenAt = seen.UTC().Format(time.RFC3339)
+	}
+	if revoked != nil {
+		d.RevokedAt = revoked.UTC().Format(time.RFC3339)
+	}
 	return d, nil
 }
 
@@ -530,7 +675,7 @@ func (s *Service) Login(ctx context.Context, in LoginInput) (*Session, error) {
 		WHERE d.pubkey = $1 AND ($2 = '' OR d.id = $2) AND d.status = 'active' AND m.status <> 'closed' ORDER BY d.created_at DESC LIMIT 1`,
 		ev.PubKey, deviceID).Scan(&deviceID, &tenantID, &merchantID, &terminal, &account, &platform, &integrityJSON, &root)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, fmt.Errorf("%w: the signing key is not an active device", mobileauth.ErrUnauthorized)
+		return nil, s.notActive(ctx, ev.PubKey, deviceID)
 	}
 	if err != nil {
 		return nil, err
@@ -576,9 +721,12 @@ func (s *Service) Login(ctx context.Context, in LoginInput) (*Session, error) {
 	if jkt, _ := stored.Verdict["dpop_jkt"].(string); jkt != "" && jkt != jwk.Thumbprint() {
 		return nil, fmt.Errorf("%w: the DPoP key is not the device's attested hardware key", mobileauth.ErrUnauthorized)
 	}
+	// One session for each device key: a copy of it that logs in puts the phone out, which puts the
+	// copy out in turn, and the shop notices. The one before has a minute to finish what it is doing.
 	token := randomToken(s.cfg.Env)
-	if _, err := s.pool.Exec(ctx, `INSERT INTO sessions (token_hash, id, tenant_id, merchant_id, device_id, jkt, scopes, expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-		hashToken(token), ids.New("ses"), tenantID, merchantID, deviceID, jwk.Thumbprint(), SessionScopes, s.cfg.Now().Add(SessionTTL)); err != nil {
+	if _, err := s.pool.Exec(ctx, `WITH before AS (UPDATE sessions SET expires_at = $9 WHERE device_id = $5 AND revoked_at IS NULL AND expires_at > $9)
+		INSERT INTO sessions (token_hash, id, tenant_id, merchant_id, device_id, jkt, scopes, expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+		hashToken(token), ids.New("ses"), tenantID, merchantID, deviceID, jwk.Thumbprint(), SessionScopes, s.cfg.Now().Add(SessionTTL), s.cfg.Now().Add(time.Minute)); err != nil {
 		return nil, err
 	}
 	sess := &Session{Token: token, TokenType: "DPoP", ExpiresIn: int(SessionTTL.Seconds()), MerchantID: merchantID, DeviceID: deviceID,
@@ -589,19 +737,51 @@ func (s *Service) Login(ctx context.Context, in LoginInput) (*Session, error) {
 	return sess, nil
 }
 
+// DeviceStopped refuses the login of a phone that was taken out of its merchant. The phone signed
+// it, so it is told when and by whom (StoppedBy…, empty when that was not kept).
+type DeviceStopped struct {
+	At time.Time
+	By string
+}
+
+func (e *DeviceStopped) Error() string {
+	return fmt.Sprintf("%v: the signing key is not an active device: it was revoked on %s", mobileauth.ErrUnauthorized, e.At.UTC().Format(time.RFC3339))
+}
+
+// Unwrap makes it an ErrUnauthorized.
+func (e *DeviceStopped) Unwrap() error { return mobileauth.ErrUnauthorized }
+
+// notActive says why a key opens no session: nobody added it to a merchant, or it was taken out.
+func (s *Service) notActive(ctx context.Context, pub, deviceID string) error {
+	stopped := &DeviceStopped{}
+	err := s.pool.QueryRow(ctx, `SELECT revoked_at, COALESCE(revoked_by, '') FROM devices WHERE pubkey = $1 AND ($2 = '' OR id = $2) AND status = 'revoked' AND revoked_at IS NOT NULL
+		ORDER BY revoked_at DESC LIMIT 1`, pub, deviceID).Scan(&stopped.At, &stopped.By)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("%w: the signing key is not an active device", mobileauth.ErrUnauthorized)
+	}
+	if err != nil {
+		return err
+	}
+	return stopped
+}
+
 // SessionInfo is an authenticated session.
 type SessionInfo struct {
-	ID, TenantID, MerchantID, DeviceID, TerminalID, JKT string
-	Scopes                                              []string
+	ID, TenantID, MerchantID, DeviceID, DevicePub, TerminalID, JKT string
+	Scopes                                                         []string
+	// Forked says that the phone signed two different journals (docs/03 §7.1): its key may have been
+	// copied, and what it signs proves nothing until it is paired anew, with another key.
+	Forked bool
 }
 
 // SessionByToken finds a live session whose device is still active.
 func (s *Service) SessionByToken(ctx context.Context, token string) (*SessionInfo, error) {
 	si := &SessionInfo{}
-	err := s.pool.QueryRow(ctx, `SELECT s.id, s.tenant_id::text, s.merchant_id, s.device_id, COALESCE(d.terminal_id, ''), s.jkt, s.scopes
+	err := s.pool.QueryRow(ctx, `SELECT s.id, s.tenant_id::text, s.merchant_id, s.device_id, d.pubkey, COALESCE(d.terminal_id, ''), s.jkt, s.scopes,
+			EXISTS (SELECT 1 FROM journal_forks f WHERE f.device_id = d.id)
 		FROM sessions s JOIN devices d ON d.id = s.device_id JOIN merchants m ON m.id = s.merchant_id
 		WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > $2 AND d.status = 'active' AND m.status <> 'closed'`,
-		hashToken(token), s.cfg.Now()).Scan(&si.ID, &si.TenantID, &si.MerchantID, &si.DeviceID, &si.TerminalID, &si.JKT, &si.Scopes)
+		hashToken(token), s.cfg.Now()).Scan(&si.ID, &si.TenantID, &si.MerchantID, &si.DeviceID, &si.DevicePub, &si.TerminalID, &si.JKT, &si.Scopes, &si.Forked)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("%w: unknown, expired or revoked session", mobileauth.ErrUnauthorized)
 	}

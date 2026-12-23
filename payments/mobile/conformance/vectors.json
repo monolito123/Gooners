@@ -683,6 +683,40 @@
       "txid": "GPQ7Z2M0C1XK0"
     }
   ],
+  "step_up": {
+    "aux": "de90bbaf8d9149f678ffecd56a9fbe92a0bdd00d664e3c4e26080f6d175a81c6",
+    "body": "{\"quote_id\":\"pq_01JBK7F6G7H8J9K0M1M2N3P4Q5\"}",
+    "event": {
+      "id": "c658dc4579a61d79d7beebde42b7a978f125e01ab5dff08604b25300b8ba3394",
+      "pubkey": "6a22e43cc9bdbefad7f47cfa31d2b4daa4a1762445b644305b8d9a90fb7edfe2",
+      "created_at": 1793295968,
+      "kind": 27235,
+      "tags": [
+        [
+          "u",
+          "https://api.goonerspay.example/v1/payouts"
+        ],
+        [
+          "method",
+          "POST"
+        ],
+        [
+          "payload",
+          "06f288aea5d971c347e69d64378453e7de3ba4f0d3454899e3e2ad95a6ec3cbe"
+        ],
+        [
+          "idempotency-key",
+          "5e1c9b0a-7f42-4d3e-9a86-2b7d1f0c4e58"
+        ]
+      ],
+      "content": "",
+      "sig": "00d63066a63599eab967bd99c6cae0f068f4a258dcacd39e4aa5bf29e0822b315c843a54ae6502df4f8acc48b2e1e9f62b654694840019a34a2ecb5a8905c804"
+    },
+    "header": "Nostr eyJpZCI6ImM2NThkYzQ1NzlhNjFkNzlkN2JlZWJkZTQyYjdhOTc4ZjEyNWUwMWFiNWRmZjA4NjA0YjI1MzAwYjhiYTMzOTQiLCJwdWJrZXkiOiI2YTIyZTQzY2M5YmRiZWZhZDdmNDdjZmEzMWQyYjRkYWE0YTE3NjI0NDViNjQ0MzA1YjhkOWE5MGZiN2VkZmUyIiwiY3JlYXRlZF9hdCI6MTc5MzI5NTk2OCwia2luZCI6MjcyMzUsInRhZ3MiOltbInUiLCJodHRwczovL2FwaS5nb29uZXJzcGF5LmV4YW1wbGUvdjEvcGF5b3V0cyJdLFsibWV0aG9kIiwiUE9TVCJdLFsicGF5bG9hZCIsIjA2ZjI4OGFlYTVkOTcxYzM0N2U2OWQ2NDM3ODQ1M2U3ZGUzYmE0ZjBkMzQ1NDg5OWUzZTJhZDk1YTZlYzNjYmUiXSxbImlkZW1wb3RlbmN5LWtleSIsIjVlMWM5YjBhLTdmNDItNGQzZS05YTg2LTJiN2QxZjBjNGU1OCJdXSwiY29udGVudCI6IiIsInNpZyI6IjAwZDYzMDY2YTYzNTk5ZWFiOTY3YmQ5OWM2Y2FlMGYwNjhmNGEyNThkY2FjZDM5ZTRhYTViZjI5ZTA4MjJiMzE1Yzg0M2E1NGFlNjUwMmRmNGY4YWNjNDhiMmUxZTlmNjJiNjU0Njk0ODQwMDE5YTM0YTJlY2I1YTg5MDVjODA0In0=",
+    "idempotency_key": "5e1c9b0a-7f42-4d3e-9a86-2b7d1f0c4e58",
+    "method": "POST",
+    "url": "https://api.goonerspay.example/v1/payouts"
+  },
   "test_keys": [
     {
       "npub": "npub1lzswc94kw43a25ekcwqm2upevrhckduurcdx455zfm7jduw0h7cq5yqyz9",

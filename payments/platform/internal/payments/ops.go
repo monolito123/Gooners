@@ -115,29 +115,46 @@ func (s *Service) SetMerchantStatus(ctx context.Context, tenantID, merchantID, t
 }
 
 // RevokeTerminal stops a terminal for good (lost, stolen or decommissioned device). Its
-// certificate no longer authenticates and its terminal ID takes no authorizations.
-func (s *Service) RevokeTerminal(ctx context.Context, tenantID, terminalID, reason, actor string) (*Terminal, error) {
-	if reason == "" {
+// certificate no longer authenticates and its terminal ID takes no authorizations. When it is a
+// phone's, the phone stops with it: it could still refund sales and send payouts.
+func (s *Service) RevokeTerminal(ctx context.Context, tenantID, terminalID string, by Stop) (*Terminal, error) {
+	if by.Reason == "" {
 		return nil, invalid("a reason is required")
 	}
 	t := &Terminal{Object: "terminal"}
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `UPDATE terminals SET status = 'revoked', revoked_at = now(), revoked_reason = $3 WHERE tenant_id = $1 AND id = $2 AND status IN ('active', 'frozen')
-			RETURNING id, merchant_id, type, status`, tenantID, terminalID, reason).Scan(&t.ID, &t.MerchantID, &t.Type, &t.Status)
+		// The merchant's row first, as every change of its phones takes it.
+		var phone string
+		err := tx.QueryRow(ctx, `SELECT t.id, t.merchant_id, t.type, t.status, COALESCE(t.device_id, '') FROM terminals t JOIN merchants m ON m.id = t.merchant_id
+			WHERE t.tenant_id = $1 AND t.id = $2 FOR UPDATE OF m`, tenantID, terminalID).Scan(&t.ID, &t.MerchantID, &t.Type, &t.Status, &phone)
 		if errors.Is(err, pgx.ErrNoRows) {
-			var status string
-			if err := tx.QueryRow(ctx, `SELECT status FROM terminals WHERE tenant_id = $1 AND id = $2`, tenantID, terminalID).Scan(&status); err != nil {
-				return ErrNotFound
-			}
-			return fmt.Errorf("%w: terminal is already %s", ErrConflict, status)
+			return ErrNotFound
 		}
 		if err != nil {
 			return err
 		}
-		if err := audit(ctx, tx, tenantID, actor, "terminal.revoke", t.ID, map[string]string{"reason": reason}); err != nil {
+		tag, err := tx.Exec(ctx, `UPDATE terminals SET status = 'revoked', revoked_at = now(), revoked_reason = $2 WHERE id = $1 AND status IN ('active', 'frozen')`, t.ID, by.Reason)
+		if err != nil {
 			return err
 		}
-		return webhooks.Enqueue(ctx, tx, tenantID, "terminal.revoked", map[string]any{"terminal_id": t.ID, "merchant_id": t.MerchantID, "reason": reason})
+		if tag.RowsAffected() == 0 {
+			return fmt.Errorf("%w: terminal is already %s", ErrConflict, t.Status)
+		}
+		t.Status = "revoked"
+		detail := map[string]string{"reason": by.Reason}
+		if phone != "" {
+			n, err := s.revokeDevices(ctx, tx, tenantID, t.MerchantID, phone, nil, by)
+			if err != nil {
+				return err
+			}
+			if n > 0 {
+				detail["device"] = phone
+			}
+		}
+		if err := audit(ctx, tx, tenantID, by.Actor, "terminal.revoke", t.ID, detail); err != nil {
+			return err
+		}
+		return webhooks.Enqueue(ctx, tx, tenantID, "terminal.revoked", map[string]any{"terminal_id": t.ID, "merchant_id": t.MerchantID, "reason": by.Reason})
 	})
 	if err != nil {
 		return nil, err

@@ -61,7 +61,8 @@ func deviceList(t *testing.T, root nostr.Keys, merchant string, at time.Time, ph
 	return ev
 }
 
-func (p *phone) raw(method, path, auth string, body []byte, dpop string) (int, map[string]any) {
+// raw sends a request as given; header holds more names and values, which come last.
+func (p *phone) raw(method, path, auth string, body []byte, dpop string, header ...string) (int, map[string]any) {
 	p.st.t.Helper()
 	req, _ := http.NewRequest(method, p.st.api+path, bytes.NewReader(body))
 	if auth != "" {
@@ -78,6 +79,9 @@ func (p *phone) raw(method, path, auth string, body []byte, dpop string) (int, m
 	}
 	if method == "POST" {
 		req.Header.Set("Idempotency-Key", fmt.Sprintf("k%d", time.Now().UnixNano()))
+	}
+	for i := 0; i+1 < len(header); i += 2 {
+		req.Header.Set(header[i], header[i+1])
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -111,6 +115,19 @@ func (p *phone) do(method, path string, body any) (int, map[string]any) {
 		pathOnly = path[:i]
 	}
 	return p.raw(method, path, "DPoP "+p.token, b, p.proof(method, pathOnly))
+}
+
+// confirmed is do for what needs somebody at the phone: once a finger unlocked it, the device key
+// signs the request itself.
+func (p *phone) confirmed(method, path string, body any) (int, map[string]any) {
+	p.st.t.Helper()
+	b, _ := json.Marshal(body)
+	key := fmt.Sprintf("k%d", time.Now().UnixNano())
+	sig, err := mobileauth.SignStepUp(p.device, method, p.st.api+path, b, key, time.Now())
+	if err != nil {
+		p.st.t.Fatal(err)
+	}
+	return p.raw(method, path, "DPoP "+p.token, b, p.proof(method, path), "Idempotency-Key", key, mobileauth.StepUpHeader, sig)
 }
 
 func (p *phone) login(t *testing.T) (int, map[string]any) {
@@ -197,7 +214,10 @@ func TestMerchantAppProtocol(t *testing.T) {
 	if c != 201 {
 		t.Fatalf("quote: %d %v", c, q)
 	}
-	c, po := owner.do("POST", "/v1/payouts", map[string]any{"quote_id": q["id"]})
+	if c, out := owner.do("POST", "/v1/payouts", map[string]any{"quote_id": q["id"]}); c != http.StatusForbidden || out["code"] != "step_up_required" {
+		t.Fatalf("a payout from a phone with nobody at it: %d %v", c, out)
+	}
+	c, po := owner.confirmed("POST", "/v1/payouts", map[string]any{"quote_id": q["id"]})
 	if c != 201 || po["status"] != "paid" {
 		t.Fatalf("payout: %d %v", c, po)
 	}

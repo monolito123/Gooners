@@ -418,11 +418,11 @@ func (s *Service) merchant(ctx context.Context, q pgx.Row) (*Merchant, error) {
 	var created time.Time
 	var kybResult []byte
 	var frozen *string
-	var frozenUntil *time.Time
+	var frozenUntil, stopped *time.Time
 	var noticeKey *string
 	var noticeRelays, noticeEvents []string
 	err := q.Scan(&m.ID, &m.AccountID, &m.LegalName, &m.TradeName, &m.document, &m.MCC, &m.SchemeMID, &m.City, &m.rootPubHex, &m.pixKey, &m.pixKeyType, &plan, &m.Status, &m.StatusNote, &created, &kybResult,
-		&frozen, &frozenUntil, &noticeKey, &noticeRelays, &noticeEvents, &m.RiskReasons)
+		&frozen, &frozenUntil, &stopped, &noticeKey, &noticeRelays, &noticeEvents, &m.RiskReasons)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -431,7 +431,7 @@ func (s *Service) merchant(ctx context.Context, q pgx.Row) (*Merchant, error) {
 	}
 	_ = json.Unmarshal(plan, &m.Plan)
 	m.RiskTier = pricing.Lower(m.Plan.Tier, len(m.RiskReasons))
-	m.PayoutsFrozen = freezeInForce(frozen, frozenUntil, s.cfg.Now())
+	m.PayoutsFrozen = s.stopFreeze(freezeInForce(frozen, frozenUntil, s.cfg.Now()), stopped)
 	m.KYB = kybSummary(kybResult)
 	m.NostrNotices = s.nostrNotices(noticeKey, noticeRelays, noticeEvents)
 	m.CreatedAt = created.UTC().Format(time.RFC3339)
@@ -442,7 +442,8 @@ func (s *Service) merchant(ctx context.Context, q pgx.Row) (*Merchant, error) {
 }
 
 const merchantCols = `id, account_id, legal_name, trade_name, document, mcc, scheme_mid, city, COALESCE(root_pubkey, ''), COALESCE(pix_key, ''), COALESCE(pix_key_type, ''), plan, status, COALESCE(status_reason, ''), created_at, kyb_result,
-	payouts_frozen_reason, payouts_frozen_until, notice_pubkey, notice_relays, notice_events, ARRAY(SELECT d.reason FROM risk_downgrades d WHERE d.merchant_id = merchants.id AND d.cleared_at IS NULL ORDER BY d.created_at, d.reason)`
+	payouts_frozen_reason, payouts_frozen_until, ` + stoppedDevice + `, notice_pubkey, notice_relays, notice_events,
+	ARRAY(SELECT d.reason FROM risk_downgrades d WHERE d.merchant_id = merchants.id AND d.cleared_at IS NULL ORDER BY d.created_at, d.reason)`
 
 // GetMerchant loads a merchant.
 func (s *Service) GetMerchant(ctx context.Context, tenantID, id string) (*Merchant, error) {

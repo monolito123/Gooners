@@ -111,7 +111,9 @@ paths:
         attestation_required; it logs in again with its evidence in attestation. An iPhone's
         evidence covers the attestation_challenge the refusal brings, good for one login within
         five minutes. Once attested with App Attest, an iPhone signs every login's exact body
-        (App-Attest-Assertion); without it the login is refused with 403 assertion_invalid.
+        (App-Attest-Assertion); without it the login is refused with 403 assertion_invalid. A
+        phone that was stopped is refused with 401, which says when and by whom (revoked_at,
+        revoked_by).
       security:
         - nostrHttpAuth: []
       parameters:
@@ -1322,6 +1324,7 @@ paths:
       parameters:
         - $ref: "#/components/parameters/ApiVersion"
         - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/StepUp"
         - name: Signature
           in: header
           required: true
@@ -1592,6 +1595,37 @@ paths:
           $ref: "#/components/responses/Problem"
 
   /v1/merchants/{id}/devices:
+    get:
+      tags: [merchants]
+      operationId: listDevices
+      summary: The merchant's phones
+      description: |
+        The phones that sell for the merchant, newest first, then the last twenty that no longer do
+        and who stopped each. A merchant's phone sees its own merchant's (merchants:write).
+      parameters:
+        - $ref: "#/components/parameters/ApiVersion"
+        - $ref: "#/components/parameters/PathId"
+      responses:
+        "200":
+          description: The phones
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, has_more]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Device"
+                  has_more:
+                    type: boolean
+                  next_cursor:
+                    type: [string, "null"]
+        "4XX":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
     post:
       tags: [merchants]
       operationId: bindDevice
@@ -1618,6 +1652,56 @@ paths:
               schema:
                 $ref: "#/components/schemas/Device"
         "422":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /v1/merchants/{id}/devices/{device}/revoke:
+    post:
+      tags: [merchants]
+      operationId: stopDevice
+      summary: Stop a merchant's lost or stolen phone
+      description: |
+        At once, without the owner's root key: the phone's sessions end, its terminal takes no more
+        sales, and the enrollment codes it made are void (docs/03 §4.2). A partner asks for it with
+        its key; another phone of the merchant's from its session, with a Step-Up; a phone takes
+        itself out without one. A phone already stopped answers 409.
+
+        Stopped from another phone, the merchant's money waits (payouts_frozen, device_stopped)
+        until the owner's root key says so too, with a device list that leaves the phone out, or
+        brings it back; and for 24 hours at most. Sales go on. A phone comes back like a new one:
+        POST /v1/merchants/{id}/devices with a newer list that names it, from another phone or the
+        partner, or with an enrollment code. Sends device.revoked.
+      parameters:
+        - $ref: "#/components/parameters/ApiVersion"
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/StepUp"
+        - $ref: "#/components/parameters/PathId"
+        - name: device
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+      responses:
+        "200":
+          description: The phone, stopped
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Device"
+        "4XX":
           $ref: "#/components/responses/Problem"
         default:
           $ref: "#/components/responses/Problem"
@@ -1740,7 +1824,9 @@ paths:
       description: |
         The terminal's certificate stops authenticating and its terminal ID takes no further
         authorizations. Revocation is permanent and recorded in the audit trail; register a new
-        terminal for a replacement device. Sends terminal.revoked.
+        terminal for a replacement device. The terminal of a merchant's phone takes the phone with
+        it: a stolen one could still refund and pay out. Sends terminal.revoked, and device.revoked
+        for the phone.
       parameters:
         - $ref: "#/components/parameters/ApiVersion"
         - $ref: "#/components/parameters/IdempotencyKey"
@@ -2231,6 +2317,7 @@ paths:
       parameters:
         - $ref: "#/components/parameters/ApiVersion"
         - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/StepUp"
       requestBody:
         required: true
         content:
@@ -2699,6 +2786,7 @@ paths:
       parameters:
         - $ref: "#/components/parameters/ApiVersion"
         - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/StepUp"
       requestBody:
         required: true
         content:
@@ -3142,6 +3230,21 @@ components:
         type: string
         minLength: 16
         maxLength: 64
+    StepUp:
+      name: Step-Up
+      in: header
+      required: false
+      description: |
+        A merchant's phone sends it with whatever needs somebody at the phone (docs/02 §3.2): a
+        NIP-98 event over this very request (method, URL and body), signed with the device key
+        behind a finger, a face or the screen lock, with a tag idempotency-key that names the
+        request's Idempotency-Key. The value is "Nostr " and the event in base64. Without one, or
+        with one more than 60 seconds old, a phone's request answers 403 step_up_required; one from
+        a phone whose key may have been copied, 403 device_in_doubt. A partner's server never needs
+        it.
+      schema:
+        type: string
+        pattern: "^Nostr [A-Za-z0-9+/]+={0,2}$"
     PathId:
       name: id
       in: path
@@ -3239,6 +3342,19 @@ components:
         attestation_challenge:
           $ref: "#/components/schemas/Hex32"
           description: With a login refused with attestation_required, what an iPhone's App Attest evidence has to cover.
+        revoked_at:
+          $ref: "#/components/schemas/Timestamp"
+          description: With the refused login of a phone that was stopped, when.
+        revoked_by:
+          $ref: "#/components/schemas/StoppedBy"
+
+    StoppedBy:
+      type: string
+      enum: [root_key, device, partner, operator]
+      description: |
+        Who took a phone out of its merchant: the owner, with a device list that no longer names it;
+        another phone of the merchant's, or the phone itself when it was unpaired
+        (revoked_by_device); the partner; or operations.
 
     DeclineCode:
       type: string
@@ -5030,7 +5146,11 @@ components:
           properties:
             reason:
               type: string
-              enum: [root_key_compromised, root_key_changed]
+              enum: [root_key_compromised, root_key_changed, device_stopped]
+              description: |
+                device_stopped: a phone of the merchant's was stopped from another one. It ends as
+                soon as the owner's root key signs a device list without the phone, or brings the
+                phone back.
             until:
               $ref: "#/components/schemas/Timestamp"
               description: When it ends by itself. Without it, operations end it.
@@ -5237,6 +5357,21 @@ components:
           description: The DE 41 terminal ID of this phone, created when it is first bound.
         created_at:
           $ref: "#/components/schemas/Timestamp"
+        last_seen_at:
+          $ref: "#/components/schemas/Timestamp"
+          description: Its last login. Absent before the first.
+        listed:
+          type: boolean
+          description: |
+            Whether the merchant's device list names it. A phone stopped without the root key stays
+            on the list until the owner signs one without it, or brings the phone back.
+        revoked_at:
+          $ref: "#/components/schemas/Timestamp"
+        revoked_by:
+          $ref: "#/components/schemas/StoppedBy"
+        revoked_by_device:
+          $ref: "#/components/schemas/Id"
+          description: With revoked_by device, the phone that asked. The same as id when the phone was unpaired.
 
     Settlement:
       type: object

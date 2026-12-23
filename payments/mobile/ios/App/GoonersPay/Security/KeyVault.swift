@@ -47,19 +47,17 @@ struct EnclaveSigner: P256Signer, @unchecked Sendable {
 /// - the Nostr device key (and, on the owner's phone, the merchant root key): secp256k1
 ///   secrets the Enclave cannot hold, stored ECIES-encrypted to an Enclave P-256 key whose use
 ///   needs Face ID (or the passcode on phones without biometrics). One authentication covers
-///   30 seconds of use.
+///   30 seconds of use (UnlockWindow).
 ///
 /// The simulator has no Secure Enclave: there the keys live in the keychain unwrapped, which
 /// is only acceptable for development.
 final class KeyVault: @unchecked Sendable {
     private let service = "br.com.gooners.pay"
     private let wrapTag = Data("br.com.gooners.pay.wrap".utf8)
-    private let lock = NSLock()
-    private var context = KeyVault.newContext()
+    private let window = UnlockWindow<LAContext>(make: { KeyVault.newContext() }, discard: { $0.invalidate() })
 
     private static func newContext() -> LAContext {
         let c = LAContext()
-        c.touchIDAuthenticationAllowableReuseDuration = 30
         c.localizedReason = "Desbloquear as chaves da loja"
         return c
     }
@@ -100,7 +98,7 @@ final class KeyVault: @unchecked Sendable {
         #if targetEnvironment(simulator)
         try write("nostr." + name.rawValue, secret)
         #else
-        guard let pub = try SecKeyCopyPublicKey(wrappingKey(create: true)) else { throw VaultError.crypto("Chave de proteção sem chave pública.") }
+        guard let pub = try SecKeyCopyPublicKey(wrappingKey(create: true, KeyVault.newContext())) else { throw VaultError.crypto("Chave de proteção sem chave pública.") }
         var error: Unmanaged<CFError>?
         guard let ct = SecKeyCreateEncryptedData(pub, .eciesEncryptionCofactorVariableIVX963SHA256AESGCM, secret as CFData, &error) as Data? else {
             throw VaultError.crypto(error?.takeRetainedValue().localizedDescription ?? "ECIES")
@@ -116,31 +114,32 @@ final class KeyVault: @unchecked Sendable {
         #if targetEnvironment(simulator)
         return try NostrKeys(secret: blob)
         #else
-        let key = try wrappingKey(create: false)
-        var error: Unmanaged<CFError>?
-        guard var secret = SecKeyCreateDecryptedData(key, .eciesEncryptionCofactorVariableIVX963SHA256AESGCM, blob as CFData, &error) as Data? else {
-            let e = error?.takeRetainedValue()
-            if let e, CFErrorGetDomain(e) as String == LAErrorDomain || CFErrorGetCode(e) == Int(errSecUserCanceled) {
-                throw VaultError.cancelled
+        return try window.use { context in
+            let key = try wrappingKey(create: false, context)
+            var error: Unmanaged<CFError>?
+            guard var secret = SecKeyCreateDecryptedData(key, .eciesEncryptionCofactorVariableIVX963SHA256AESGCM, blob as CFData, &error) as Data? else {
+                let e = error?.takeRetainedValue()
+                if let e, CFErrorGetDomain(e) as String == LAErrorDomain || CFErrorGetCode(e) == Int(errSecUserCanceled) {
+                    throw VaultError.cancelled
+                }
+                throw VaultError.invalidated
             }
-            throw VaultError.invalidated
+            defer { secret.resetBytes(in: 0..<secret.count) }
+            return try NostrKeys(secret: secret)
         }
-        defer { secret.resetBytes(in: 0..<secret.count) }
-        return try NostrKeys(secret: secret)
         #endif
     }
 
     /// The Enclave key the Nostr secrets are encrypted to. It is created with the access control
     /// the secrets need: biometrics (invalidated when the enrolled faces change) or the passcode.
-    private func wrappingKey(create: Bool) throws -> SecKey {
-        let ctx = lock.withLock { context }
+    private func wrappingKey(create: Bool, _ context: LAContext) throws -> SecKey {
         var item: CFTypeRef?
         let query: [String: Any] = [
             kSecClass as String: kSecClassKey,
             kSecAttrApplicationTag as String: wrapTag,
             kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
             kSecReturnRef as String: true,
-            kSecUseAuthenticationContext as String: ctx,
+            kSecUseAuthenticationContext as String: context,
         ]
         let status = SecItemCopyMatching(query as CFDictionary, &item)
         if status == errSecSuccess, let item { return item as! SecKey }
@@ -167,14 +166,16 @@ final class KeyVault: @unchecked Sendable {
         return key
     }
 
-    /// Asks for Face ID or the passcode now, whatever was authenticated before: a step-up
-    /// before money leaves the account.
+    /// Asks for Face ID or the passcode now, whatever was authenticated before: before money leaves
+    /// the account, or another phone is stopped. The same look unlocks the device key that signs it.
     func confirm(_ reason: String) async throws {
+        let context = LAContext()
         do {
-            _ = try await LAContext().evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
+            _ = try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
         } catch {
             throw VaultError.cancelled
         }
+        window.open(context)
     }
 
     /// Forgets one key.
@@ -186,7 +187,7 @@ final class KeyVault: @unchecked Sendable {
     func wipe() {
         SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service] as CFDictionary)
         SecItemDelete([kSecClass as String: kSecClassKey, kSecAttrApplicationTag as String: wrapTag] as CFDictionary)
-        lock.withLock { context = KeyVault.newContext() }
+        window.close()
     }
 
     // MARK: keychain items (this device only, never in backups)

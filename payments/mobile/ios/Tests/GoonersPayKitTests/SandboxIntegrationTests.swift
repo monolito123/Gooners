@@ -90,6 +90,95 @@ final class SandboxIntegrationTests: XCTestCase {
         }
     }
 
+    /// A phone is lost (docs/02 §8.10): the cashier's stops it at once, and payouts wait until the
+    /// owner signs a list without it. Then somebody stops the owner's own, which comes back with a
+    /// code and the root key it still holds.
+    @MainActor
+    func testALostPhoneIsStoppedFromAnother() async throws {
+        guard let file = ProcessInfo.processInfo.environment["GOONERSPAY_SANDBOX"] else { throw XCTSkip("GOONERSPAY_SANDBOX not set") }
+        let info = try GoonersPayAPI.decoder.decode(Info.self, from: Data(contentsOf: URL(fileURLWithPath: file)))
+        func partner(_ path: String, _ body: String) async throws -> [String: Any] {
+            var req = URLRequest(url: URL(string: info.apiUrl + path)!)
+            req.httpMethod = "POST"
+            req.httpBody = Data(body.utf8)
+            for (k, v) in ["Authorization": "Bearer \(info.apiKey)", "Idempotency-Key": UUID().uuidString, "Content-Type": "application/json"] { req.setValue(v, forHTTPHeaderField: k) }
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            XCTAssertEqual((resp as! HTTPURLResponse).statusCode, 201, String(decoding: data, as: UTF8.self))
+            return try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        }
+        func refusal(_ work: () async throws -> Void) async -> APIError? {
+            do { try await work() } catch { return error as? APIError }
+            return nil
+        }
+        let merchant = try await partner("/v1/merchants", #"{"legal":{"document":{"type":"cnpj","number":"12345678000195"},"legal_name":"Feira Swift Ltda","trade_name":"Feira Swift","mcc":"5812","city":"Belém"},"settlement":{"default_speed":"instant"}}"#)["id"] as! String
+        let api = GoonersPayAPI(baseURL: info.apiUrl)
+        let root = NostrKeys.generate(), ownKey = NostrKeys.generate(), tillKey = NostrKeys.generate(), lostKey = NostrKeys.generate()
+        var at = Int64(Date().timeIntervalSince1970) - 10
+        func create(_ k: NostrKeys, _ list: [DeviceList.Entry]) throws -> DeviceCreate {
+            at += 1
+            return DeviceCreate(deviceNpub: k.npub, platform: "ios", model: "XCTest", attestation: ["type": "none"],
+                                authorizationEvent: try DeviceList.event(root: root, merchantID: merchant, devices: list, createdAt: at))
+        }
+        func phone(_ k: NostrKeys) async throws -> GoonersPayAPI.Authed {
+            let dpop = SoftwareP256Signer(), secret = k.exportSecret()
+            return api.authed(deviceKey: { try NostrKeys(secret: secret) }, dpop: dpop, session: try await api.login(device: k, dpop: dpop))
+        }
+        func entry(_ k: NostrKeys, _ label: String) -> DeviceList.Entry { DeviceList.Entry(pubkeyHex: k.publicKeyHex, platform: "ios", label: label) }
+        let dono = entry(ownKey, "Dono"), caixa = entry(tillKey, "Caixa"), perdido = entry(lostKey, "Entrega")
+        let first = try await partner("/v1/merchants/\(merchant)/enrollment-codes", "")["code"] as! String
+        _ = try await api.enroll(code: first, create(ownKey, [dono]))
+        var owner = try await phone(ownKey)
+        _ = try await owner.registerDevice(create(tillKey, [dono, caixa]))
+        let lostID = try await owner.registerDevice(create(lostKey, [dono, caixa, perdido])).id
+        let till = try await phone(tillKey), lost = try await phone(lostKey)
+
+        let sale = CheckoutController(api: { till }, reader: { SandboxCardReader(devKey: Data(hex: info.devCardKey)!) }, stan: Counter())
+        for d in [5, 0, 0, 0] { sale.digit(d) }
+        sale.charge()
+        sale.card(.credit)
+        for _ in 0..<600 {
+            if case .approved = sale.state { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        guard case .approved = sale.state else { return XCTFail("\(sale.state)") }
+        let quote = try await owner.quote(amount: 1_000, destination: PixDestination(keyType: "cnpj", key: "12345678000195"))
+
+        let stopped = try await till.stopDevice(lostID, reason: Wording.stopReasons[0])
+        XCTAssertEqual(stopped.status, "revoked")
+        let gone = await refusal { _ = try await lost.payout(quoteID: quote.id) }
+        XCTAssertTrue(gone?.deviceNotListed == true && gone?.problem?.revokedBy == "device" && gone?.problem?.revokedAt != nil, "\(String(describing: gone))")
+        let row = try await ShopPhone.of(owner.devices(), own: ownKey.publicKeyHex)[0]
+        XCTAssertTrue(row.name == "Entrega" && row.holdsPayouts && row.line.hasSuffix("por Caixa"), "\(row)")
+        let waits = await refusal { _ = try await owner.payout(quoteID: quote.id) }
+        XCTAssertTrue(Wording.calm(status: waits?.status ?? 0, detail: waits?.problem?.detail, code: waits?.problem?.code).contains("esperam o dono confirmar"), "\(String(describing: waits))")
+        // The owner answers: a list without it. The same quote goes on from there.
+        _ = try await owner.registerDevice(create(ownKey, [dono, caixa]))
+        let two = try await ShopPhone.of(owner.devices(), own: ownKey.publicKeyHex)
+        XCTAssertEqual(two.map(\.name), ["Dono", "Caixa"])
+        let paid = try await owner.payout(quoteID: quote.id)
+        XCTAssertEqual(paid.status, "paid")
+
+        // The owner's own phone is stopped, and found.
+        _ = try await till.stopDevice(owner.session.deviceId, reason: "perdido ou roubado")
+        let out = await refusal { _ = try await phone(ownKey) }
+        XCTAssertTrue(out?.deviceNotListed == true)
+        let code = try await till.createEnrollmentCode().code
+        let e = try await api.lookupEnrollment(code: code)
+        try e.leadsBack(merchantID: merchant, root: root.publicKeyHex)
+        let stay = try (e.devices ?? []).map(DeviceList.entry)
+        XCTAssertEqual(stay, [caixa])
+        _ = try await api.enroll(code: code, create(ownKey, DeviceList.first(own: dono, stay: stay)))
+        owner = try await phone(ownKey)
+        // The cashier's phone is unpaired: nobody has to answer for that, and nothing waits.
+        let left = try await till.leave()
+        XCTAssertEqual(left.status, "revoked")
+        let after = try await ShopPhone.of(owner.devices(), own: ownKey.publicKeyHex)[0]
+        XCTAssertTrue(after.stopped && !after.holdsPayouts && after.line.hasPrefix("Saiu da loja"), "\(after)")
+        let last = try await owner.quote(amount: 1_000, destination: PixDestination(keyType: "cnpj", key: "12345678000195"))
+        let sent = try await owner.payout(quoteID: last.id)
+        XCTAssertEqual(sent.status, "paid")
+    }
+
     /// The kill switch (docs/05 §2.4) with the versions the sandbox keeps stopped: a phone whose
     /// reader was stopped goes on by Pix; one whose app was stopped finishes the sale it is in
     /// and has to update.

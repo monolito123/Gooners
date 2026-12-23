@@ -238,7 +238,7 @@ func (s *Server) revokeTerminal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := from(r.Context())
-	t, err := s.svc.RevokeTerminal(r.Context(), p.tenantID, r.PathValue("id"), in.Reason, p.actor())
+	t, err := s.svc.RevokeTerminal(r.Context(), p.tenantID, r.PathValue("id"), payments.Stop{By: payments.StoppedByPartner, Reason: in.Reason, Actor: p.actor()})
 	if err != nil {
 		s.fail(w, r, err)
 		return

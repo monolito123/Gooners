@@ -97,6 +97,31 @@ write('27235-nip98-login.json', {
   authorization_header: 'Nostr ' + Buffer.from(JSON.stringify(nip98)).toString('base64'),
 });
 
+// ---------- 27235 step-up: somebody at the phone confirms one request (device-signed) ----------
+const payoutBody = JSON.stringify({ quote_id: 'pq_01JBK7F6G7H8J9K0M1M2N3P4Q5' });
+const payoutKey = '5e1c9b0a-7f42-4d3e-9a86-2b7d1f0c4e58';
+const stepUp = signEvent(
+  {
+    kind: 27235,
+    created_at: T0 + 238,
+    tags: [
+      ['u', 'https://api.goonerspay.example/v1/payouts'],
+      ['method', 'POST'],
+      ['payload', bytesToHex(sha256(utf8ToBytes(payoutBody)))],
+      ['idempotency-key', payoutKey],
+    ],
+    content: '',
+  },
+  K.android,
+  'step-up',
+);
+write('27235-step-up.json', {
+  event: stepUp,
+  request_body: payoutBody,
+  idempotency_key: payoutKey,
+  step_up_header: 'Nostr ' + Buffer.from(JSON.stringify(stepUp)).toString('base64'),
+});
+
 // ---------- 7710 payment request (device-signed) ----------
 const payReq = signEvent(
   {

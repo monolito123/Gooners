@@ -5,6 +5,7 @@
 // Calm errors say what happened and what to do next (docs/06).
 import { icon } from './icons.js';
 import * as dispute from './evidence.js';
+import { phoneState } from './format.js';
 
 // ---------------------------------------------------------------- state and API
 
@@ -211,7 +212,7 @@ const lowerDetail = (r) => {
 // Replacing a root key (docs/03 §4.4, runbook §4.15): two operators, one enrollment code.
 const rebindCause = { lost: 'Perdida', compromised: 'Comprometida' };
 const rebindStatus = { requested: ['Aguardando outro operador', 'warn'], approved: ['Aprovada: falta o aparelho novo', 'info'], completed: ['Concluída', 'ok'], rejected: ['Recusada', ''] };
-const frozenWhy = { root_key_compromised: 'chave raiz comprometida', root_key_changed: 'chave raiz trocada' };
+const frozenWhy = { root_key_compromised: 'chave raiz comprometida', root_key_changed: 'chave raiz trocada', device_stopped: 'um aparelho da loja parou outro, e o dono ainda não confirmou' };
 // The kill switch (docs/05 §2.4, runbook §4.16).
 const blockEffect = { no_card: ['Sem cartão', 'warn'], update: ['Precisa atualizar', 'bad'] };
 const product = (c) => ({ android: 'App Android', ios: 'App iPhone', '': 'Não informou' }[c] ?? `Leitor ${c}`);
@@ -399,12 +400,25 @@ function rootCard(m, root) {
   const at = tenantPath(`merchants/${encodeURIComponent(m.id)}/root-rebinds`);
   const open = root.rebinds.find((r) => r.status === 'requested' || r.status === 'approved');
   const f = root.payouts_frozen;
+  // A lost or stolen phone: stopped by its ID, whoever holds the root key (runbook §4.4).
+  const why = reasonField('Motivo para parar um aparelho (fica na trilha de auditoria)', 'perdido ou roubado: quem avisou, e como você confirmou que é da loja');
+  const stop = (x) => async (e) => {
+    if (!needReason(why)) return;
+    if (!confirm(`Parar ${x.label || x.model || x.platform} (${x.id})? Ele deixa de vender, de estornar e de sacar na mesma hora.`)) return;
+    if (await act(e.target, () => api('POST', tenantPath(`devices/${encodeURIComponent(x.id)}/revoke`), { reason: why.value() }))) rerender('Aparelho parado.', 'Ele não vende, não estorna e não saca mais. Se aparecer, o dono o adiciona de novo pelo app.');
+  };
+  const state = (x) => {
+    const [word, tone, by] = phoneState(x);
+    return [badge(word, tone), by ? h('div', { class: 'muted small' }, `${by}${x.revoked_at ? `, em ${when(x.revoked_at)}` : ''}`) : null];
+  };
   const kids = [
     f ? h('p', {}, badge('Saídas de dinheiro paradas', 'bad'), ' ', h('span', { class: 'muted' }, `${frozenWhy[f.reason] || f.reason}${f.until ? `, até ${when(f.until)}` : ', até a decisão'}`)) : null,
     kv([['Chave raiz', root.npub ? mono(root.npub) : (open ? 'removida: a nova vem com o próximo aparelho' : 'nenhuma ainda: vem com o primeiro aparelho')]]),
-    root.devices.length ? h('div', { class: 'table-wrap' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Aparelho'), h('th', {}, 'Terminal'), h('th', {}, 'Cadastro'), h('th', {}, ''))),
-      h('tbody', {}, root.devices.map((x) => h('tr', {}, h('td', {}, x.label || x.model || x.platform, h('div', { class: 'mono small muted' }, x.device_npub)), h('td', { class: 'mono' }, x.terminal_id || ''),
-        h('td', {}, when(x.created_at)), h('td', {}, badge(x.status === 'active' ? 'Ativo' : 'Revogado', x.status === 'active' ? 'ok' : ''))))))) : muted('Nenhum aparelho cadastrado.'),
+    root.devices.some((x) => x.status === 'active') ? why.field : null,
+    root.devices.length ? h('div', { class: 'table-wrap' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Aparelho'), h('th', {}, 'Terminal'), h('th', {}, 'Cadastro'), h('th', {}, 'Último acesso'), h('th', {}, 'Estado'), h('th', {}, ''))),
+      h('tbody', {}, root.devices.map((x) => h('tr', {}, h('td', {}, x.label || x.model || x.platform, h('div', { class: 'mono small muted' }, x.id), h('div', { class: 'mono small muted' }, x.device_npub)), h('td', { class: 'mono' }, x.terminal_id || ''),
+        h('td', {}, when(x.created_at)), h('td', {}, x.last_seen_at ? when(x.last_seen_at) : 'nunca'), h('td', {}, state(x)),
+        h('td', {}, x.status === 'active' ? h('button', { type: 'button', class: 'danger small', onclick: stop(x) }, 'Parar') : null)))))) : muted('Nenhum aparelho cadastrado.'),
   ];
   if (open) {
     kids.push(rebindCard(open));
@@ -664,7 +678,7 @@ views.access = async () => {
       rebinds.data.map((r) => h('div', { class: 'list-item' }, h('div', { class: 'what' }, h('a', { href: `#/merchant/${encodeURIComponent(r.merchant_id)}` }, r.trade_name), h('div', { class: 'small' }, `${rebindCause[r.cause] || r.cause} · pedida por ${r.requested_by}`)),
         h('div', {}, badge(...(rebindStatus[r.status] || [r.status, '']))), h('div', { class: 'muted small' }, when(r.requested_at))))) : null,
     card('Chaves de API', muted('Uma chave vazada é revogada aqui; emitir a nova continua no comando apikey, que mostra a chave uma única vez (runbook §4.5).'), why.field, keys),
-    card('Revogar um terminal', muted('Aparelho perdido, roubado ou desativado: o certificado deixa de autenticar e o terminal não autoriza mais (runbook §4.4).'),
+    card('Revogar um terminal', muted('Maquininha perdida, roubada ou desativada: o certificado deixa de autenticar e o terminal não autoriza mais. Se for o de um celular, o celular para junto; pelo nome, ele também para na página do lojista (runbook §4.4).'),
       h('div', { class: 'row' }, field('Terminal', term), twhy.field),
       h('div', { class: 'actions' }, h('button', { type: 'button', class: 'danger', onclick: async (e) => {
         const id = term.value.trim().toUpperCase();

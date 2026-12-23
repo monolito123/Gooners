@@ -22,7 +22,7 @@ The PAN never transits `api.` hosts. Hosted fields and SDKs post card data strai
 | Client | Mechanism | Standard |
 |--------|-----------|----------|
 | BaaS partner servers | An API key with scopes (`Authorization: Bearer sk_test_…` in the sandbox, `sk_live_…` in production), issued by the operator and expiring; or, without a long-lived secret, the `client_credentials` grant with mTLS client authentication, the access token (5 min) bound to the client's certificate ([§3.1](#31-post-oauth2token-partners)) | RFC 6750; RFC 6749 §4.4 with RFC 8705, aligned with the FAPI 2.0 security profile |
-| Merchant apps and the web dashboard | A Nostr HTTP Auth event (NIP-98, kind 27235) signed by an authorized device key is exchanged for a 15-minute session token bound to a DPoP key | NIP-98, RFC 9449 ([03 §4](03-nostr-layer.md#4-merchant-identity-and-authentication)) |
+| Merchant apps | A Nostr HTTP Auth event (NIP-98, kind 27235) signed by an authorized device key is exchanged for a 15-minute session token bound to a DPoP key. Sending money out, or stopping another phone, takes one more signature, made with somebody at the phone (`Step-Up`, [§3.2](#32-post-v1authnostr-merchant-apps)) | NIP-98, RFC 9449 ([03 §4](03-nostr-layer.md#4-merchant-identity-and-authentication)) |
 | Terminals | Device certificate issued after attestation + per-request attestation token | [05 §2.4](05-mobile.md#24-attestation-and-device-integrity) |
 | High-value calls (payouts, bank account changes, API key changes) | Additionally signed with HTTP Message Signatures over method, path, `content-digest` and `idempotency-key` | RFC 9421, RFC 9530 |
 
@@ -208,9 +208,38 @@ When the platform verifies attestation and the device has not attested yet (a ph
   "attestation_challenge": "8f3a1c5e7b9d2f4a6c8e0b1d3f5a7c9e2b4d6f8a0c1e3f5b7d9a2c4e6f8b0d1f" }
 ```
 
-Every later request carries `Authorization: DPoP <session_token>` and a `DPoP` header: a proof JWT (RFC 9449) signed by the key of `dpop_jwk`, for the request's method and URL, with `ath` = SHA-256 of the token and a `jti` used once. The DPoP key is generated in the phone's secure hardware (Android Keystore, Secure Enclave) and never leaves it, so a stolen token is useless on its own. A session can call only the app routes (payment intents, terminal authorizations from its own terminal, its balance and entries, payouts, its devices and enrollment codes), and only for its own merchant. Removing the device from the device list ends its sessions at once.
+Every later request carries `Authorization: DPoP <session_token>` and a `DPoP` header: a proof JWT (RFC 9449) signed by the key of `dpop_jwk`, for the request's method and URL, with `ath` = SHA-256 of the token and a `jti` used once. The DPoP key is generated in the phone's secure hardware (Android Keystore, Secure Enclave) and never leaves it, so a stolen token is useless on its own. A phone has one session: a login ends the one before within a minute. A session can call only the app routes (payment intents, terminal authorizations from its own terminal, its balance and entries, payouts, its devices and enrollment codes), and only for its own merchant. A phone that is taken off the device list or stopped ([§8.10](#810-stopping-a-phone)) loses its sessions at once, and its next login says when and by whom:
+
+```json
+{ "type": "https://docs.goonerspay.example/errors/unauthorized", "title": "Login refused", "status": 401, "code": "unauthorized",
+  "detail": "unauthorized: the signing key is not an active device: it was revoked on 2026-10-29T17:52:10Z",
+  "revoked_at": "2026-10-29T17:52:10Z", "revoked_by": "device" }
+```
 
 The server checks, in order: the event signature; `kind == 27235`; `created_at` within ±60 s; the `u` and `method` tags against the request; the `payload` hash against the body; that the event ID has not been seen before (a 120 s replay cache); and that the signing key is in the merchant's current device authorization list ([03 §4.2](03-nostr-layer.md#42-device-authorization)).
+
+**Somebody at the phone.** A session proves which phone is asking, not that anybody is there: a phone snatched while it was unlocked has one. So whatever sends money out of the merchant (`POST /v1/payouts`, `/v1/crypto/withdrawals` and `/v1/international/payouts`), and stopping another phone, also carries `Step-Up`: a NIP-98 event over this very request, as at login, with one more tag that names its `Idempotency-Key`. The device key signs it, and the phone unwraps that key only behind a finger, a face or the screen lock.
+
+```http
+POST /v1/payouts HTTP/2
+Host: api.goonerspay.example
+Authorization: DPoP sess_live_9QzH2gYb6wN4dK1pX7vR3mT8cL5sJ0aE
+DPoP: eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Imt0eSI6IkVDIn19…
+Idempotency-Key: 5e1c9b0a-7f42-4d3e-9a86-2b7d1f0c4e58
+Step-Up: Nostr eyJpZCI6ImM2NThkYzQ1NzlhNjFkNzlkN2JlZWJkZTQyYjdhOTc4ZjEyNWUwMWFiNWRmZjA4NjA0YjI1MzAwYjhiYTMzOTQiLCJwdWJrZXkiOiI2YTIyZTQzY2M5YmRiZWZhZDdmNDdjZmEzMWQyYjRkYWE0YTE3NjI0NDViNjQ0MzA1YjhkOWE5MGZiN2VkZmUyIiwiY3JlYXRlZF9hdCI6MTc5MzI5NTk2OCwia2luZCI6MjcyMzUsInRhZ3MiOltbInUiLCJodHRwczovL2FwaS5nb29uZXJzcGF5LmV4YW1wbGUvdjEvcGF5b3V0cyJdLFsibWV0aG9kIiwiUE9TVCJdLFsicGF5bG9hZCIsIjA2ZjI4OGFlYTVkOTcxYzM0N2U2OWQ2NDM3ODQ1M2U3ZGUzYmE0ZjBkMzQ1NDg5OWUzZTJhZDk1YTZlYzNjYmUiXSxbImlkZW1wb3RlbmN5LWtleSIsIjVlMWM5YjBhLTdmNDItNGQzZS05YTg2LTJiN2QxZjBjNGU1OCJdXSwiY29udGVudCI6IiIsInNpZyI6ImU3YjcxMWI5ZDNmNWY2MzhhOTNmODdmNWJhNWQzZTg5YWE5NGY4M2VlYjViMjQ2MzA4MDVjMDNjMmE2ZGRkOTVmYjcyZjhmMjUxZTQxYmIwNDgxOWU2YmM2Y2I4YjdlNmRkZDc4YjAxZTcyNzIxMGFlMWI5ZmI4NmM5ZWZhNWJmIn0=
+Content-Type: application/json
+
+{"quote_id":"pq_01JBK7F6G7H8J9K0M1M2N3P4Q5"}
+```
+
+The event is in [`nostr/examples/27235-step-up.json`](../nostr/examples/27235-step-up.json). It is good for 60 seconds, for one request: sent again with the same key it repeats the answer, and nothing else. An app that asks again later signs again, under the same `Idempotency-Key`.
+
+| Answer | Meaning |
+|--------|---------|
+| `403 step_up_required` | The signature is missing, too old, or covers another request. Nothing was done, and the key can be used again |
+| `403 device_in_doubt` | The phone signed two different journals ([03 §7.1](03-nostr-layer.md#71-hash-chained-journal)), so its key may have been copied. It confirms nothing until it is paired again, with a new key |
+
+A partner's server has nobody to ask, and never sends the header.
 
 ### 3.3 What a phone runs, and stopped versions
 
@@ -1021,7 +1050,7 @@ An owner who lost their phone types the root key they wrote down on a new one. I
 { "payouts_frozen": { "reason": "root_key_changed", "until": "2026-10-30T12:35:00Z" } }
 ```
 
-Payouts, payments abroad, crypto withdrawals and transfers out of the merchant answer `409 payouts_frozen` until then. Sales are not affected.
+Payouts, payments abroad, crypto withdrawals and transfers out of the merchant answer `409 payouts_frozen` until then. Sales are not affected. The same happens, with the reason `device_stopped`, when a phone was stopped from another one ([§8.10](#810-stopping-a-phone)).
 
 ### 8.3 `POST /v1/merchants/{id}/devices`
 
@@ -1060,11 +1089,15 @@ Binds a device key. The request carries a device-authorization event (kind 17710
   "object": "device",
   "merchant_id": "mer_01JB8Z2K5D6F7G8H9J0K1M2N3P",
   "device_npub": "npub1dg3wg0xfhkl044l50narr545m2j2za3ygkmygvzm3kdfp7m7ml3q22cfxr",
+  "platform": "android",
+  "label": "Caixa 1",
+  "model": "Pixel 9",
   "status": "active",
-  "integrity": { "verdict": "strong", "security_level": "strongbox", "os_patch": "2026-10-05" },
-  "capabilities": ["tap_to_phone", "pin_on_glass"],
+  "integrity": { "verdict": "verified", "method": "android_key_attestation", "security_level": "strongbox", "package": "br.com.gooners.pay", "dpop_jkt": "oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U" },
+  "capabilities": ["tap_to_pay", "pix"],
   "terminal_id": "TP000418",
-  "created_at": "2026-10-29T12:20:00Z"
+  "created_at": "2026-10-29T12:20:00Z",
+  "listed": true
 }
 ```
 
@@ -1095,7 +1128,7 @@ Only the CSR's key is used: whatever names it asks for, the certificate names th
 
 **Renewal and phones.** `POST /v1/terminals/{id}/certificate` with `{ "csr": "…" }` issues the next certificate. A terminal calls it over its own mutual-TLS connection once a third of its certificate's life is left. The certificate it replaces keeps working until the terminal first presents the new one, so a lost response never locks it out. The app on a phone calls it with its session for the first certificate of the terminal its device runs; in production, card sales need that certificate. The response's `terminal_url` (the platform's `PUBLIC_TERMINAL_URL`) says where the terminal sends its card sales over mutual TLS: the apps renew there too, and fall back to their session only while they hold no valid certificate. On an iPhone the key lives in the Secure Enclave; Apple attests no such key, so no `key_attestation` is sent. When the phone's device attested with Android key attestation, the terminal key must be attested too: it is generated in the Keystore with the challenge `SHA-256("goonerspay/v1/terminal-key:" + terminal_id)`, and its chain is sent in `key_attestation` (base64 DER, leaf first); otherwise `422`. API keys cannot call it. Every certificate issued sends `terminal.certificate_issued`. A phone's certificate does not replace its device's rules: an iPhone selling with it still signs each authorization with its App Attest key (`App-Attest-Assertion`).
 
-`POST /v1/terminals/{id}/revoke` with `{ "reason": "device lost" }` revokes a terminal for good: its certificate stops authenticating and its terminal ID takes no further authorizations. The call is recorded in the audit trail and sends `terminal.revoked`.
+`POST /v1/terminals/{id}/revoke` with `{ "reason": "device lost" }` revokes a terminal for good: its certificate stops authenticating and its terminal ID takes no further authorizations. The call is recorded in the audit trail and sends `terminal.revoked`. When the terminal is a phone's, the phone stops with it ([§8.10](#810-stopping-a-phone)): otherwise it could still refund sales and send payouts.
 
 A merchant takes payments and receives payouts only while `active`. Risk can make it `restricted` (new payments and payouts refused with `409 merchant_not_active`, balance held) and lift it again; `closed` is final. The status and its reason are on `GET /v1/merchants/{id}` ([operations runbook §4.2](../integration/operations-runbook.md#42-restricting-and-reactivating-a-merchant)).
 
@@ -1252,6 +1285,55 @@ In the sandbox, `POST /v1/sandbox/pix/payments` has a customer pay a static code
 { "br_code": "00020126730014br.gov.bcb.pix01365f84a4c5-c5cb-4599-9f13-7eb4d419dacc0211Cafe Aurora5204000053039865802BR5911Cafe Aurora6009Sao Paulo62160512GPA43WG9TM7C6304C10F", "amount": 4500 }
 ```
 
+### 8.10 Stopping a phone
+
+A phone is lost or stolen, and the owner's root key is not at hand. `GET /v1/merchants/{id}/devices` lists the merchant's phones, newest first, then the last twenty that stopped. `POST /v1/merchants/{id}/devices/{device}/revoke` stops one at once:
+
+```json
+{ "reason": "perdido ou roubado" }
+```
+
+```json
+{
+  "id": "dev_01JB9C4D5E6F7G8H9J0K1M2N3P",
+  "object": "device",
+  "merchant_id": "mer_01JB8Z2K5D6F7G8H9J0K1M2N3P",
+  "device_npub": "npub1drzke9jsaafpp88qkx8ftujtqzpd5h7t3wm6a4c89zcgd9s2q5gq22qt3z",
+  "platform": "ios",
+  "label": "iPad balcão",
+  "status": "revoked",
+  "integrity": { "verdict": "verified", "method": "app_attest", "environment": "production", "app_attest_key": "BLy1jZ0Q6b8f…" },
+  "capabilities": ["tap_to_pay", "pix"],
+  "terminal_id": "TP000420",
+  "created_at": "2026-10-29T12:32:00Z",
+  "last_seen_at": "2026-10-29T17:41:33Z",
+  "listed": true,
+  "revoked_at": "2026-10-29T17:52:10Z",
+  "revoked_by": "device",
+  "revoked_by_device": "dev_01JB9A2B3C4D5E6F7G8H9J0K1M"
+}
+```
+
+Its sessions end, its terminal takes no more sales, and enrollment codes it made are void. A phone that has already stopped answers `409`.
+
+| Who stops it | `revoked_by` | The merchant's money |
+|--------------|--------------|----------------------|
+| The partner (`merchants:write`), here or by revoking its terminal | `partner` | Goes on |
+| Operations ([runbook §4.4](../integration/operations-runbook.md#44-lost-or-stolen-device)) | `operator` | Goes on |
+| Another phone of the merchant's, with a `Step-Up` ([§3.2](#32-post-v1authnostr-merchant-apps)) | `device`; `revoked_by_device` says which | Waits for the owner, 24 hours at most |
+| The phone itself, when it is unpaired | `device`, with its own ID | Goes on |
+| The owner, with a device list that leaves it out ([§8.3](#83-post-v1merchantsiddevices)) | `root_key` | Goes on |
+
+**Why the money waits.** Anybody in the shop can stop a stolen phone, without looking for the owner first. A thief who can open one phone could do the same to all the others. So until the owner agrees, payouts, payments abroad, crypto withdrawals and transfers out of the merchant answer `409 payouts_frozen`, and the merchant shows it:
+
+```json
+{ "payouts_frozen": { "reason": "device_stopped", "until": "2026-10-30T17:52:10Z" } }
+```
+
+Sales go on. It ends when the root key signs a list without the phone, or brings the phone back. You hear of it at once (`device.revoked`), and so does the merchant ([§8.8](#88-put-v1merchantsidnostr-notices)): if nobody at the shop stopped that phone, call operations.
+
+**Coming back.** A stopped phone does not bring itself back, not even the owner's with its root key: whoever stole it could. It comes back as a new phone comes in, with a newer list that names it, sent from another phone of the merchant's or with your key ([§8.3](#83-post-v1merchantsiddevices)), or with a new enrollment code ([§8.2](#82-enrolling-a-phone)). It keeps its ID and its terminal.
+
 ## 9. Settlements and proofs
 
 `GET /v1/settlements/{id}`:
@@ -1389,7 +1471,7 @@ Receivers must reject timestamps more than 5 minutes old, compare signatures in 
 | `risk.review_opened` / `.review_resolved` | A sale was held or a terminal frozen; a review released it or confirmed fraud (§5.1) |
 | `payment_intent.med_returned` | A Pix was returned to the payer under the MED; the merchant was debited |
 | `device.registered` | A phone was authorized to sell for a merchant, by its root key. If your merchant did not add one, call operations at once |
-| `device.revoked` | A device key was removed from the authorization list, or operations revoked it with a compromised root key |
+| `device.revoked` | A phone no longer sells for a merchant: `revoked_by` says who stopped it ([§8.10](#810-stopping-a-phone)). When it was another phone, `revoked_by_device` says which, and `payouts_frozen` how long the merchant's money waits for its owner |
 | `merchant.root_key_rebind` | The merchant's root key is being replaced: `cause` (`lost`, `compromised`) and `status` (`requested`, `approved`, `rejected`, `completed`; then `root_npub` and `payouts_frozen`). If your merchant did not ask for it, call operations at once ([03 §4.4](03-nostr-layer.md#44-recovery-compromise-and-rebinding)) |
 | `account.reserve.changed` | The merchant's risk tier changed, and with it its advance limit and reserve: `risk_tier`, `previous_risk_tier`, `reserve_bps` and the open `reasons` ([07 §1.4](07-enhancements.md#14-eligibility-limits-and-reserves)) |
 | `payment_intent.processing` | A crypto payment was seen in time and waits for the network to confirm it (`reason: "confirming"`, §11.1), or is held while compliance checks who sent it (`"under_review"`, §11.6); it ends `captured` or `canceled` |
@@ -1847,6 +1929,8 @@ An invalid payload or an address that is not the platform's answers `{"status": 
 | GET | `/v1/merchants/{id}` | api | `merchants:write` or the merchant's session | Yes | |
 | PUT · DELETE | `/v1/merchants/{id}/nostr-notices` | api | `merchants:write` | Yes | Tells the merchant what happens, at its own Nostr address ([§8.8](#88-put-v1merchantsidnostr-notices)) |
 | POST | `/v1/merchants/{id}/devices` | api | `merchants:write` or the owner's session | Key | Root-signed kind 17710 |
+| GET | `/v1/merchants/{id}/devices` | api | `merchants:write` or the merchant's session | Yes | Its phones, and who stopped the others |
+| POST | `/v1/merchants/{id}/devices/{device}/revoke` | api | `merchants:write`, or the merchant's session with a `Step-Up` | Key | Stops a lost phone at once ([§8.10](#810-stopping-a-phone)) |
 | POST | `/v1/merchants/{id}/enrollment-codes` | api | `merchants:write` or the owner's session | Key | Single use, 15 minutes |
 | GET · POST | `/v1/enrollment` | api | enrollment code | — | The phone enrolls itself |
 | GET | `/v1/merchants/{id}/summary` | api | `payments:read` or the merchant's session | Yes | The day at a glance |

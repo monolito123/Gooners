@@ -124,6 +124,7 @@ public final class GoonersPayAPI: Sendable {
     }()
 
     static let idempotencyKey = "Idempotency-Key"
+    static let stepUp = "Step-Up"
 
     /// How long somebody at the counter waits for an answer the sale can do without.
     public static let answerTime = Duration.seconds(8)
@@ -306,25 +307,36 @@ public final class GoonersPayAPI: Sendable {
         }
 
         private func call<T: Decodable>(_ method: String, _ path: String, body: Data? = nil, headers: [String: String] = [:],
-                                        within limit: Duration? = nil) async throws -> T {
+                                        within limit: Duration? = nil, present: Bool = false) async throws -> T {
             try await withSession(within: limit) { s in
-                try await api.send(method, path, body: body, headers: headers.merging(credentials(s, method, path)) { _, auth in auth }, within: limit)
+                var headers = headers
+                if present { headers[GoonersPayAPI.stepUp] = try await stepUp(method, path, body, headers[GoonersPayAPI.idempotencyKey] ?? "") }
+                return try await api.send(method, path, body: body, headers: headers.merging(credentials(s, method, path)) { _, auth in auth }, within: limit)
             }
+        }
+
+        /// Shows the platform that somebody is at the phone: the device key, which a face has just
+        /// unlocked, signs this very request (docs/02 §3.2). Good for a minute, so signed anew each time.
+        private func stepUp(_ method: String, _ path: String, _ body: Data?, _ idempotencyKey: String) async throws -> String {
+            let key = try await deviceKey()
+            defer { key.wipe() }
+            return NIP98.header(try NIP98.event(keys: key, method: method, url: api.baseURL + path, body: body ?? Data(), createdAt: now(), idempotencyKey: idempotencyKey))
         }
 
         /// The key of each `once` that has no answer yet, by its path and body.
         private var unanswered: [String: String] = [:]
 
         /// A POST that moves money. While its answer is missing, asking again is the same request
-        /// to the platform, under the same Idempotency-Key: it is done once (docs/02 §1.4).
-        private func once<T: Decodable>(_ path: String, body: Data? = nil, within limit: Duration? = nil) async throws -> T {
+        /// to the platform, under the same Idempotency-Key: it is done once (docs/02 §1.4). With
+        /// `present`, somebody has just confirmed it and the phone says so (stepUp).
+        private func once<T: Decodable>(_ path: String, body: Data? = nil, within limit: Duration? = nil, present: Bool = false) async throws -> T {
             let request = path + "\n" + String(decoding: body ?? Data(), as: UTF8.self)
             let key = unanswered[request] ?? UUID().uuidString.lowercased()
             unanswered[request] = key
             var answered = false
             defer { if answered, unanswered[request] == key { unanswered[request] = nil } }
             do {
-                let out: T = try await call("POST", path, body: body, headers: [GoonersPayAPI.idempotencyKey: key], within: limit)
+                let out: T = try await call("POST", path, body: body, headers: [GoonersPayAPI.idempotencyKey: key], within: limit, present: present)
                 answered = true
                 return out
             } catch let e as APIError {
@@ -465,8 +477,9 @@ public final class GoonersPayAPI: Sendable {
             try await call("POST", "/v1/payouts/quotes", body: encode(QuoteRequest(accountId: session.accountId, amount: amount, destination: destination)))
         }
 
+        /// Sends the quoted payout, once somebody confirmed it on the phone.
         public func payout(quoteID: String) async throws -> Payout {
-            try await once("/v1/payouts", body: encode(PayoutRequest(quoteId: quoteID)))
+            try await once("/v1/payouts", body: encode(PayoutRequest(quoteId: quoteID)), present: true)
         }
 
         /// What became of a payout.
@@ -515,6 +528,23 @@ public final class GoonersPayAPI: Sendable {
 
         public func registerDevice(_ body: DeviceCreate) async throws -> Device {
             try await call("POST", "/v1/merchants/\(session.merchantId)/devices", body: encode(body))
+        }
+
+        /// The shop's phones: the ones that sell, then the last ones stopped (docs/02 §8.10).
+        public func devices() async throws -> [Device] {
+            let out: Devices = try await call("GET", "/v1/merchants/\(session.merchantId)/devices")
+            return out.data
+        }
+
+        /// Stops another phone of the shop at once, as somebody confirmed on this one. Payouts then wait for the owner.
+        public func stopDevice(_ id: String, reason: String) async throws -> Device { try await stop(id, reason, present: true) }
+
+        /// This phone leaves the shop, before its keys are erased.
+        @discardableResult
+        public func leave() async throws -> Device { try await stop(session.deviceId, "desparear", within: GoonersPayAPI.answerTime) }
+
+        private func stop(_ id: String, _ reason: String, within limit: Duration? = nil, present: Bool = false) async throws -> Device {
+            try await once("/v1/merchants/\(session.merchantId)/devices/\(id)/revoke", body: encode(StopRequest(reason: reason)), within: limit, present: present)
         }
     }
 }

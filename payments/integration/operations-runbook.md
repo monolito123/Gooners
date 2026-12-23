@@ -175,15 +175,25 @@ platform write-off -tenant T -merchant mer_… -reason "closed 2026-08; collecti
 
 ### 4.4 Lost or stolen device
 
-The partner revokes it through the API (`POST /v1/terminals/{id}/revoke` with a `reason`), or operations does, in the back-office (*Chaves e terminais*) or with:
+**A phone that runs the app.** Whoever is at the shop can stop it at once from any other phone of the shop, in *Aparelhos*: tell them that first ([02 §8.10](../docs/02-api-reference.md#810-stopping-a-phone)). If there is no other phone, the partner stops it in the console (*Terminais e aparelhos*, *Celulares da loja*) or through the API, and operations on the merchant's page in the back-office (*Parar*) or with:
+
+```bash
+platform device-revoke -tenant T -device dev_01JB9C4D5E6F7G8H9J0K1M2N3P -reason "reported stolen, ticket 512" -actor ana@goonerspay.example
+```
+
+It stops selling, refunding and sending money at that moment, and enrollment codes it made are void. Then look at what left the merchant's account since it was lost: a payout sent before that is not undone.
+
+- **Payouts wait** when another phone of the shop stopped it, until the owner confirms on their own phone, and for 24 hours at most. The merchant's page says so (*Saídas de dinheiro paradas*). Do not shorten it for a caller: it is there in case the phone that did the stopping is the stolen one. When the partner or operations stops a phone, nothing waits.
+- **It turned up.** The owner gives it back in *Aparelhos* (*Devolver*) or adds it again. If it is the owner's own phone, it comes back with a new enrollment code, made on another phone of the shop or by the partner, and keeps the root key.
+- **Nobody at the shop stopped it.** The merchant gets a message for each phone that stops. If they did not expect it, take it as a stolen phone that is putting the others out: stop the one that did it (`revoked_by_device`), and the owner gives the others back.
+
+If it was the **owner's phone** and they have the root key on paper, they need no operator: the partner issues a code (console, *Terminais e aparelhos*), and on the new phone the owner taps *Sou o dono e perdi o outro celular* and types the key. Without the key: §4.15.
+
+**A card reader without the app** is stopped by its terminal, by the partner (`POST /v1/terminals/{id}/revoke` with a `reason`) or by operations (*Chaves e terminais*, or the command below). Its certificate stops authenticating and its ID takes no authorizations. Register a new terminal for the replacement. If the terminal is a phone's, the phone stops with it.
 
 ```bash
 platform terminal-revoke -tenant T -terminal T7Q2M9KX -reason "reported stolen, ticket 512" -actor ana@goonerspay.example
 ```
-
-The terminal's certificate stops authenticating and its ID takes no authorizations. Register a new terminal for the replacement device.
-
-If it was the **owner's phone** and they have the root key on paper, they need no operator: the partner issues a code (console, *Terminais e aparelhos*), and on the new phone the owner taps *Sou o dono e perdi o outro celular* and types the key. Without the key: §4.15.
 
 ### 4.5 Leaked or expiring API key, leaked webhook secret
 
@@ -269,7 +279,7 @@ The platform lowers a merchant's risk tier one level for each open reason: it ad
 | `dispute_ratio` | The month's disputes: one product, one terminal, one kind of buyer? | The cause is gone (a faulty batch refunded, a clearer statement descriptor). A pattern calls for a restriction (§4.2) |
 | `fraud_spike` | The cards and terminals of the sales confirmed as fraud | The terminals involved are revoked and the week after is clean |
 | `ticket_shift` | Ask the merchant what changed; compare with its MCC | The new business is known, and its MCC and KYB still fit |
-| `journal_fork` | The terminal's journal ([03 §7.1](../docs/03-nostr-layer.md#71-hash-chained-journal)): a copied key, a restored backup or a fault | The device is accounted for. Its terminal stays revoked |
+| `journal_fork` | The terminal's journal ([03 §7.1](../docs/03-nostr-layer.md#71-hash-chained-journal)): a copied key, a restored backup or a fault. The phone neither sells by card nor sends money | The phone is accounted for, and paired again with a new key. Its old terminal stays revoked |
 | `kyb_change` | The difference shown, against the merchant's file | New partners passed KYB. A closed CNPJ calls for §4.3 |
 
 ```bash

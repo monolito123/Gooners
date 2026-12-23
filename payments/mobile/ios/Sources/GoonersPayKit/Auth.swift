@@ -1,16 +1,20 @@
 import Crypto
 import Foundation
 
-/// NIP-98 (kind 27235): the device signs the exact URL, method and body of its login.
+/// NIP-98 (kind 27235): the device signs the exact URL, method and body of its login, and of each
+/// request that somebody has to confirm on the phone (docs/02 §3.2). That one is tied to the
+/// request's Idempotency-Key, so sending it again repeats nothing.
 public enum NIP98 {
     public static let kind = 27235
 
-    public static func event(keys: NostrKeys, method: String, url: String, body: Data, createdAt: Int64, aux: Data? = nil) throws -> NostrEvent {
-        try NostrEvent(createdAt: createdAt, kind: kind, tags: [["u", url], ["method", method], ["payload", sha256(body).hex]], content: "")
-            .signed(by: keys, aux: aux)
+    public static func event(keys: NostrKeys, method: String, url: String, body: Data, createdAt: Int64, aux: Data? = nil,
+                             idempotencyKey: String? = nil) throws -> NostrEvent {
+        var tags = [["u", url], ["method", method], ["payload", sha256(body).hex]]
+        if let idempotencyKey { tags.append(["idempotency-key", idempotencyKey]) }
+        return try NostrEvent(createdAt: createdAt, kind: kind, tags: tags, content: "").signed(by: keys, aux: aux)
     }
 
-    /// The Authorization header value: "Nostr " + base64(event JSON).
+    /// The value of the Authorization header, or of Step-Up: "Nostr " + base64(event JSON).
     public static func header(_ event: NostrEvent) -> String { "Nostr " + Data(event.json().utf8).base64EncodedString() }
 }
 
@@ -116,13 +120,15 @@ public enum DeviceList {
 
 /// Why a new phone cannot become the owner's yet, in words for the owner.
 public enum OwnerPhoneError: LocalizedError, Equatable {
-    case tooManyPhones, unreadableKey, anotherMerchantsKey
+    case tooManyPhones, unreadableKey, anotherMerchantsKey, otherShopsCode, rootReplaced
 
     public var errorDescription: String? {
         switch self {
         case .tooManyPhones: "Uma loja tem até \(DeviceList.max) aparelhos. Desmarque pelo menos um."
         case .unreadableKey: "A chave digitada não confere. Ela começa com nsec1: compare letra por letra com o papel."
         case .anotherMerchantsKey: "Esta não é a chave desta loja. Confira se é o papel certo."
+        case .otherShopsCode: Wording.otherShop
+        case .rootReplaced: Wording.otherRoot
         }
     }
 }

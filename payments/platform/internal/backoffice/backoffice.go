@@ -142,9 +142,9 @@ func (s *Server) headers(next http.Handler) http.Handler {
 	})
 }
 
-// shared are the console's files the back-office serves as its own: the design, and the words of a
-// dispute's evidence.
-var shared = map[string]bool{"tokens.css": true, "style.css": true, "icons.js": true, "icon-paths.js": true, "evidence.js": true}
+// shared are the console's files the back-office serves as its own: the design, and the words for
+// a dispute's evidence and a phone's state.
+var shared = map[string]bool{"tokens.css": true, "style.css": true, "icons.js": true, "icon-paths.js": true, "evidence.js": true, "format.js": true}
 
 // designFiles is the console's tree reduced to those files: nothing else in it can be opened.
 type designFiles struct{ fs.FS }

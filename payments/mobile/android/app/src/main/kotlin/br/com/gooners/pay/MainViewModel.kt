@@ -22,7 +22,9 @@ import br.com.gooners.pay.core.api.PixDestination
 import br.com.gooners.pay.core.api.Quote
 import br.com.gooners.pay.core.auth.DeviceList
 import br.com.gooners.pay.core.auth.KeyAttestation
+import br.com.gooners.pay.core.auth.ShopPhone
 import br.com.gooners.pay.core.auth.WrittenRootKey
+import br.com.gooners.pay.core.auth.leadsBack
 import br.com.gooners.pay.core.api.Conversion
 import br.com.gooners.pay.core.api.ConversionRequest
 import br.com.gooners.pay.core.api.Holding
@@ -55,6 +57,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.IOException
+import java.security.GeneralSecurityException
 import java.time.LocalDate
 import java.time.ZoneId
 
@@ -67,8 +70,10 @@ sealed interface Screen {
     /**
      * A cashier phone waits for the owner's phone to add it to the device list. While its
      * pairing code is good, an owner who lost that phone can type the root key instead.
+     * [stopped] says who took a phone out of the shop that was in it; the owner's own, which still
+     * holds the root key, [comesBack] with a code.
      */
-    data class AwaitingApproval(val npub: String, val tradeName: String, val canTypeRoot: Boolean) : Screen
+    data class AwaitingApproval(val npub: String, val tradeName: String, val canTypeRoot: Boolean, val stopped: String? = null, val comesBack: Boolean = false) : Screen
     /** The owner's new phone, with the root key at hand: which of the merchant's phones stay (docs/03 §4.4). */
     data class KeepDevices(val tradeName: String, val devices: List<DeviceList.Entry>) : Screen
     data object Home : Screen
@@ -130,8 +135,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val assets: StateFlow<AssetsState> = _assets.asStateFlow()
     /** Shares, FIIs, ETFs and BDRs: what the merchant holds, and the order on the screen. */
     val investments = Investments(viewModelScope)
-    private val _devices = MutableStateFlow(settings.deviceList)
-    val devices: StateFlow<List<DeviceList.Entry>> = _devices.asStateFlow()
+    private val _phones = MutableStateFlow(listedPhones())
+    /** The shop's phones (docs/02 §8.10); until the platform answers, the ones on the owner's own list. */
+    val phones: StateFlow<List<ShopPhone>> = _phones.asStateFlow()
 
     private val session = MutableStateFlow<GoonersPayApi.Authed?>(null)
     /** Null until the phone logs in: without a connection the app opens all the same (docs/05 §2.5). */
@@ -200,6 +206,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _tab.value = t
         if (t == Tab.MONEY) refreshMoney()
         if (t == Tab.ASSETS) refreshAssets()
+        if (t == Tab.DEVICES) refreshPhones()
     }
 
     fun dismissMessage() {
@@ -217,7 +224,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             forget()
             _message.value = "As chaves deste aparelho foram invalidadas por uma mudança no bloqueio de tela. Pareie novamente."
         } catch (e: ApiException) {
-            if (!e.updateRequired) _message.value = Wording.calm(e.status, e.problem?.detail ?: e.problem?.title, code = e.problem?.code) // stopped has its own screen
+            when {
+                e.updateRequired -> {} // a stopped version has its own screen
+                e.deviceNotListed && _screen.value == Screen.Home -> _screen.value = stoppedPhone(e) // while the app was open
+                else -> _message.value = Wording.calm(e.status, e.problem?.detail ?: e.problem?.title, code = e.problem?.code)
+            }
         } catch (e: IOException) {
             _message.value = Wording.calm(0, null)
         } catch (e: Exception) {
@@ -243,9 +254,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         Screen.Home
     } catch (e: ApiException) {
         when {
-            // Removed by the owner, or by operations when a stolen root key was replaced: the
-            // owner can add it back, and unpairing leads to a new code.
-            e.deviceNotListed -> awaitingApproval().also { _message.value = Wording.REMOVED }
+            e.deviceNotListed -> stoppedPhone(e)
             e.status >= 500 -> Screen.Home
             else -> throw e
         }
@@ -260,6 +269,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun awaitingApproval() = Screen.AwaitingApproval(ownNpub.orEmpty(), settings.tradeName, canTypeRoot = pairing?.enrollment?.rootNpub != null)
+
+    /**
+     * Stopped by the owner, another phone, the partner or operations, or left out when a stolen root
+     * key was replaced: the owner can give it back, and the owner's own comes back with a code.
+     */
+    private fun stoppedPhone(e: ApiException) =
+        awaitingApproval().copy(stopped = Wording.removed(e.problem?.revokedAt, e.problem?.revokedBy, isOwner), comesBack = isOwner)
 
     /** Unwraps a key for one use and wipes it after. */
     private suspend fun <T> withKey(name: String, f: suspend (NostrKeys) -> T): T {
@@ -322,7 +338,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (isOwner) {
             c.vault.remove(KeyVault.ROOT)
             settings.deviceList = emptyList()
-            _devices.value = emptyList()
+            _phones.value = emptyList()
             _message.value = "A chave da loja foi trocada. Este aparelho continua vendendo; quem gerencia os aparelhos agora é o celular novo do dono."
         }
     }
@@ -333,13 +349,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * What a sale needs beforehand, now and every few hours while the app runs. The shop's Pix code,
      * for when the platform does not answer (docs/05 §2.5). And the terminal's certificate (docs/05
      * §2.4): its first one, then a renewal over mutual TLS whenever a third of its 30 days is left;
-     * a platform without a terminal CA (501) takes the sandbox's sales with the session.
+     * a platform without a terminal CA (501) takes the sandbox's sales with the session. And the
+     * shop's phones: one that another stopped waits for the owner's answer, and payouts with it.
      */
     private fun keepUpToDate(api: GoonersPayApi, a: GoonersPayApi.Authed) {
         keeper?.cancel()
         keeper = viewModelScope.launch {
             while (true) {
                 runCatching { if (a.live) a.pixCode(settings.pixCode).let { if (authed === a) settings.pixCode = it } }
+                runCatching { if (a.live) loadPhones(a) }
                 runCatching { c.terminalCertificates.ensure(api, a) }
                 delay(6 * 3600 * 1000L)
             }
@@ -349,11 +367,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Uploads signed journal entries; the platform's answer says what it still lacks. Refused, they wait. */
     private suspend fun uploadJournal(a: GoonersPayApi.Authed) {
         val st = try { a.syncJournal(journal() ?: return) } catch (_: ApiException) { return }
-        if (st?.status == "fork_detected") _message.value = "A goonersPAY bloqueou este terminal: o diário do aparelho foi duplicado. Fale com o suporte."
+        if (st?.status == "fork_detected") _message.value = Wording.FORKED
     }
 
-    /** A pairing under way: its code, and the root key the owner typed, until the phone is enrolled. */
-    private class Pairing(val code: String, val enrollment: Enrollment, var root: NostrKeys? = null)
+    /**
+     * A pairing under way: its code, and the root key the owner typed, until the phone is enrolled.
+     * The owner's own phone, stopped and found again, [holds] that key already.
+     */
+    private class Pairing(val code: String, val enrollment: Enrollment, var root: NostrKeys? = null, val holds: Boolean = false)
 
     private var pairing: Pairing? = null
 
@@ -405,6 +426,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (p.enrollment.devices.isEmpty()) enrollOwner(emptyList()) else _screen.value = keepDevicesScreen(p.enrollment)
     }
 
+    /**
+     * The owner's phone was stopped and is back in the owner's hands: with a new code, the root key
+     * it still holds signs a list that names it again, and leaves out whoever stopped it if need be.
+     */
+    fun comeBack(code: String) = run {
+        val e = c.api().lookupEnrollment(code.trim())
+        e.leadsBack(settings.merchantId, settings.merchantRootPub)
+        pairing = Pairing(code.trim(), e, holds = true)
+        if (e.devices.isEmpty()) enrollOwner(emptyList()) else _screen.value = keepDevicesScreen(e)
+    }
+
     /** The owner said which phones stay; the others lose access as this one is enrolled. */
     fun keepDevices(stay: List<DeviceList.Entry>) = run { enrollOwner(stay) }
 
@@ -414,25 +446,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val own = checkNotNull(c.vault.publicKey(KeyVault.DEVICE))
         val entries = DeviceList.first(DeviceList.Entry(own, "android", Build.MODEL), stay)
         val written = p.root
-        val root = written ?: NostrKeys.generate()
-        val now = System.currentTimeMillis() / 1000
+        val root = if (p.holds) unlocker.withKeys { c.vault.load(KeyVault.ROOT) } else written ?: NostrKeys.generate()
+        val now = maxOf(System.currentTimeMillis() / 1000, settings.deviceListAt + 1)
         try {
-            unlocker.withKeys { c.vault.store(KeyVault.ROOT, root) }
+            if (!p.holds) unlocker.withKeys { c.vault.store(KeyVault.ROOT, root) }
             val list = DeviceList.event(root, p.enrollment.merchantId, entries, now)
             settings.deviceId = c.api().enroll(p.code, DeviceCreate(Bech32.npub(own), "android", Build.MODEL, c.integrity.evidence(own), list)).id
         } catch (e: Exception) {
-            c.vault.remove(KeyVault.ROOT) // it authorized nothing; the code is good for another try
+            if (p.holds) root.wipe() else c.vault.remove(KeyVault.ROOT) // it authorized nothing; the code is good for another try
             throw e
         }
         pairing = null
         settings.merchantRootPub = root.publicKeyHex
         settings.deviceList = entries
         settings.deviceListAt = now
-        settings.rootBackedUp = written != null
-        _devices.value = entries
+        settings.rootBackedUp = written != null || p.holds
+        _phones.value = listedPhones()
         val nsec = root.nsec()
         root.wipe()
-        if (written == null) {
+        if (!settings.rootBackedUp) {
             _screen.value = Screen.Backup(nsec)
         } else {
             _screen.value = Screen.Loading // enrolled: a login that fails now is tried again from there
@@ -623,7 +655,55 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         checkout.refresh() // the keypad's long press sees the change at once
     }
 
-    // ---- devices (owner) ----
+    // ---- the shop's phones ----
+
+    /** The phones on the owner's own list, which is all this phone knows before the platform answers. */
+    private fun listedPhones(): List<ShopPhone> = ShopPhone.of(settings.deviceList, c.vault.publicKey(KeyVault.DEVICE).orEmpty())
+
+    fun refreshPhones() = run { loadPhones(authed ?: return@run) }
+
+    private suspend fun loadPhones(a: GoonersPayApi.Authed) {
+        val phones = ShopPhone.of(a.devices(), c.vault.publicKey(KeyVault.DEVICE).orEmpty())
+        if (authed === a) _phones.value = phones
+    }
+
+    /**
+     * Stops another phone, once somebody confirms it on this one. The owner's phone takes it off
+     * the list, as its root key signs; from any other phone, payouts then wait for the owner.
+     */
+    fun stopPhone(p: ShopPhone, reason: String) = run {
+        val a = authed()
+        val owner = isOwner
+        unlocker.confirm(UnlockReason.STOP)
+        if (owner) takeOff(a, p) else a.stopDevice(checkNotNull(p.id), reason)
+        _message.value = Wording.phoneStopped(p.name, owner)
+        runCatching { loadPhones(a) } // it is done, listed anew or not
+    }
+
+    /** The owner's answer to a phone that another one, the partner or support stopped: it stays out. */
+    fun confirmStop(p: ShopPhone) = run {
+        val a = authed()
+        takeOff(a, p)
+        runCatching { loadPhones(a) }
+    }
+
+    /** The other answer: it was found, or stopped by mistake, and sells again. */
+    fun giveBack(p: ShopPhone) = run {
+        val a = authed()
+        val entries = settings.deviceList.filter { it.pubkeyHex != p.pubkeyHex } + DeviceList.Entry(p.pubkeyHex, p.platform, p.name)
+        a.registerDevice(DeviceCreate(Bech32.npub(p.pubkeyHex), p.platform, authorizationEvent = signList(entries)))
+        saveList(entries)
+        runCatching { loadPhones(a) }
+    }
+
+    /** Signs a list without the phone: its sessions and its terminal end with it. */
+    private suspend fun takeOff(a: GoonersPayApi.Authed, p: ShopPhone) {
+        val own = checkNotNull(ownNpub)
+        check(!p.own) { "Para remover este aparelho, use Ajustes › Desparear." }
+        val entries = settings.deviceList.filter { it.pubkeyHex != p.pubkeyHex }
+        a.registerDevice(DeviceCreate(own, "android", authorizationEvent = signList(entries)))
+        saveList(entries)
+    }
 
     /** Adds a phone by its npub: the root key signs a new device list naming it. */
     fun addDevice(npub: String, platform: String, label: String) = run {
@@ -634,16 +714,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val entries = current + DeviceList.Entry(pub, platform, label.trim().ifEmpty { "Caixa" })
         a.registerDevice(DeviceCreate(npub.trim(), platform, authorizationEvent = signList(entries)))
         saveList(entries)
-    }
-
-    /** Removes a phone: a new list without it ends its sessions and revokes its terminal. */
-    fun removeDevice(pubkeyHex: String) = run {
-        val a = authed()
-        val own = c.vault.publicKey(KeyVault.DEVICE)
-        check(pubkeyHex != own) { "Para remover este aparelho, use Ajustes › Desparear." }
-        val entries = settings.deviceList.filter { it.pubkeyHex != pubkeyHex }
-        a.registerDevice(DeviceCreate(Bech32.npub(own!!), "android", authorizationEvent = signList(entries)))
-        saveList(entries)
+        runCatching { loadPhones(a) }
     }
 
     private suspend fun signList(entries: List<DeviceList.Entry>): Event {
@@ -654,7 +725,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun saveList(entries: List<DeviceList.Entry>) {
         settings.deviceList = entries
-        _devices.value = entries
+        _phones.value = listedPhones()
         _message.value = "Lista de aparelhos atualizada."
     }
 
@@ -668,9 +739,31 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** What unpairing would lose, in words. */
     fun unpairWarning(): String = Wording.unpair(isOwner, journal()?.cashNotCounted(LocalDate.MIN, LocalDate.MAX) ?: CashTotal())
 
+    /** Erases the keys; before, the phone tells the platform that it leaves, while it still can. */
     fun unpair() = run {
+        val sells = _screen.value == Screen.Home
+        val told = sells && try {
+            authed?.leave() != null
+        } catch (e: ApiException) {
+            e.deviceNotListed // it was out already
+        } catch (_: IOException) {
+            false
+        } catch (_: GeneralSecurityException) {
+            false // its keys are gone; only a finger that was asked for and not given keeps it paired
+        }
         forget()
         _screen.value = Screen.Setup
+        if (sells && !told) _message.value = Wording.LEFT_UNTOLD
+    }
+
+    /** Leaves a pairing halfway. The owner's own phone, on its way back, keeps its keys. */
+    fun cancelPairing() {
+        if (pairing?.holds == true) {
+            pairing = null
+            resume()
+        } else {
+            unpair()
+        }
     }
 
     private fun forget() {
@@ -686,7 +779,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         checkout.nextSale()
         checkout.openSales.clear()
         settings.clear()
-        _devices.value = emptyList()
+        _phones.value = emptyList()
         _money.value = MoneyState()
         _assets.value = AssetsState()
         investments.forget()

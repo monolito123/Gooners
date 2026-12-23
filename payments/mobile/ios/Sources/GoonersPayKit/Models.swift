@@ -11,6 +11,9 @@ public struct Problem: Codable, Sendable, Equatable {
     public var detail: String?
     /// With attestation_required: what App Attest must cover in the next login (AppAttest).
     public var attestationChallenge: String?
+    /// With the refused login of a phone that was stopped: when, and by whom (Device.revokedBy).
+    public var revokedAt: String?
+    public var revokedBy: String?
 }
 
 public struct Enrollment: Codable, Sendable, Equatable {
@@ -54,9 +57,26 @@ public struct Device: Codable, Sendable, Equatable {
     public var deviceNpub: String
     public var platform: String?
     public var label: String?
+    public var model: String?
     public var status: String
     public var capabilities: [String]?
     public var terminalId: String?
+    /// Its last login.
+    public var lastSeenAt: String?
+    /// Whether the owner's device list names it: stopped and still listed, it waits for the owner's answer.
+    public var listed: Bool?
+    public var revokedAt: String?
+    /// root_key, device, partner or operator; and the phone that asked, itself when it was unpaired.
+    public var revokedBy: String?
+    public var revokedByDevice: String?
+}
+
+struct Devices: Codable, Sendable {
+    var data: [Device]
+}
+
+struct StopRequest: Codable, Sendable {
+    var reason: String
 }
 
 struct LoginBody: Codable, Sendable {

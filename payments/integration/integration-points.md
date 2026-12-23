@@ -312,7 +312,7 @@ An operator runs `platform login` (the provider's device login), and `platform w
 
 The server runs the sign-in: the state, the nonce and the PKCE verifier are bound to a short-lived cookie. It verifies the ID token as the commands do, against the same domains and group. The browser gets only a session cookie (`__Host-`, `HttpOnly`, `SameSite=Strict`), and the database keeps only its SHA-256. A session ends after 8 hours, or after 30 minutes without use. Writes from other origins are refused.
 
-The screens show a queue per partner: KYB in review, open compliance cases, fraud reviews and reconciliation exceptions. Operators decide each one there, revoke API keys and terminals, and search and verify the audit trail. Each action calls the same method as its command and records the verified e-mail; sign-ins are audited too. What remains:
+The screens show a queue per partner: KYB in review, open compliance cases, fraud reviews and reconciliation exceptions. Operators decide each one there, stop phones, revoke API keys and terminals, and search and verify the audit trail. Each action calls the same method as its command and records the verified e-mail; sign-ins are audited too. What remains:
 
 - the other commands (issuing keys, imports, manual postings) still need database credentials, so reach them through a bastion.
 

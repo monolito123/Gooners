@@ -7,7 +7,7 @@ import * as verify from './verify.js';
 import { icon } from './icons.js';
 import { salesChart, methodMix } from './chart.js';
 import * as dispute from './evidence.js';
-import { chartFamily, dayView, methodName, parseQuantity, parseReais, parseShares, periodView, salesCount, statusOf } from './format.js';
+import { chartFamily, dayView, methodName, parseQuantity, parseReais, parseShares, periodView, phoneState, salesCount, statusOf } from './format.js';
 
 // ---------------------------------------------------------------- state and API
 
@@ -70,9 +70,11 @@ async function api(method, path, body) {
   return data;
 }
 
-// Why money may not leave a merchant whose root key was reported stolen or just replaced (docs/03 §4.4).
-const frozenUntil = (until) => (until ? `A chave raiz foi trocada; saques, transferências e envios voltam em ${when(until)}. As vendas continuam.`
-  : 'A chave raiz está sendo trocada pela operação da goonersPAY. As vendas continuam.');
+// Why money may not leave a merchant whose root key was reported stolen or just replaced (docs/03
+// §4.4), or one of whose phones was stopped from another one (§4.2).
+const frozenWhy = ({ reason, until }) => (reason === 'device_stopped' ? `Um celular da loja parou outro; saques, transferências e envios voltam quando o dono confirmar no app, ou em ${when(until)}. As vendas continuam.`
+  : until ? `A chave raiz foi trocada; saques, transferências e envios voltam em ${when(until)}. As vendas continuam.`
+    : 'A chave raiz está sendo trocada pela operação da goonersPAY. As vendas continuam.');
 
 /** What happened, what it means for the money, what to do next. */
 function explain(e) {
@@ -89,7 +91,7 @@ function explain(e) {
     case 409:
       if (e.body && e.body.code === 'market_closed') return ['A B3 está fechada.', `Nada foi pedido. ${opens((/ at (\S+Z)$/.exec(d) || [])[1])}`];
       if (e.body && e.body.code === 'investor_profile_unsuitable') return ['Seu perfil é conservador.', 'Nada foi comprado: ações, FIIs, ETFs e BDRs podem perder valor. Se isso mudou, responda o questionário de novo.'];
-      if (e.body && e.body.code === 'payouts_frozen') return ['As saídas de dinheiro deste lojista estão paradas.', 'Nada saiu. ' + frozenUntil((/until (\S+Z)/.exec(d) || [])[1])];
+      if (e.body && e.body.code === 'payouts_frozen') return ['As saídas de dinheiro deste lojista estão paradas.', 'Nada saiu. ' + frozenWhy({ reason: / was stopped$/.test(d) ? 'device_stopped' : '', until: (/until (\S+Z)/.exec(d) || [])[1] })];
       if (e.body && e.body.code === 'cancel_window_closed') return ['Esta venda não pode mais ser cancelada.', 'O cancelamento só vale no dia da venda. Faça um estorno: o cliente recebe o dinheiro de volta do mesmo jeito.'];
       if (e.body && e.body.code === 'already_paid') return ['O cliente já tinha pago.', 'A venda está concluída. Se for o caso, faça um estorno.'];
       if (/a dispute takes \d+ files/.test(d)) return ['Já são cinco documentos.', 'Apague um para juntar outro.'];
@@ -408,7 +410,7 @@ views.merchants = async () => {
   const status = { active: ['ativo', 'ok'], kyb_in_review: ['em análise', 'warn'], action_required: ['pendência', 'warn'], restricted: ['restrito', 'bad'], closed: ['encerrado', ''] };
   const list = card('Seus lojistas', known.length
     ? h('ul', { class: 'merchant-list' }, known.map((m) => h('li', {}, h('button', { type: 'button', onclick: () => choose(m) }, m.trade_name || m.id),
-      h('span', { class: 'muted small mono' }, ' ', m.id, ' '), m.status && status[m.status] ? badge(...status[m.status]) : null, m.payouts_frozen ? [' ', badge('saques parados', 'bad'), h('span', { class: 'muted small' }, ' ', frozenUntil(m.payouts_frozen.until))] : null,
+      h('span', { class: 'muted small mono' }, ' ', m.id, ' '), m.status && status[m.status] ? badge(...status[m.status]) : null, m.payouts_frozen ? [' ', badge('saques parados', 'bad'), h('span', { class: 'muted small' }, ' ', frozenWhy(m.payouts_frozen))] : null,
       S.merchant?.id === m.id ? badge('em uso', 'info') : null)))
     : h('p', { class: 'muted' }, 'Nenhum ainda. Cadastre um abaixo ou abra pelo ID.'),
     h('div', { class: 'row' }, field('Abrir pelo ID', open), h('div', {}, h('button', { type: 'button', onclick: async (ev) => {
@@ -443,13 +445,39 @@ function choose(m) {
   render();
 }
 
+/** The shop's phones: which sell for it, and which no longer do. A lost one stops here. */
+function phonesCard(phones) {
+  const why = select([['perdido ou roubado', 'Perdido ou roubado'], ['quem usava saiu da loja', 'Quem usava saiu da loja'], ['trocado por outro', 'Trocado por outro']]);
+  const name = (d) => d.label || d.model || d.platform;
+  const stop = (d) => async (ev) => {
+    if (!confirm(`Parar ${name(d)}? Na mesma hora ele deixa de vender, de estornar e de sacar.`)) return;
+    if (await act(ev.target, () => api('POST', `/v1/merchants/${S.merchant.id}/devices/${d.id}/revoke`, { reason: why.value }))) {
+      await render();
+      flash('success', `${name(d)} parou.`, 'Ele não vende, não estorna e não saca mais. Se aparecer, o dono o adiciona de novo pelo app.');
+    }
+  };
+  return card('Celulares da loja', h('p', { class: 'muted' }, 'Um celular perdido ou roubado para aqui, na hora. O dono e os outros celulares da loja também podem pará-lo pelo app.'),
+    phones.some((d) => d.status === 'active') ? h('div', { class: 'row' }, field('Motivo para parar um celular', why)) : null,
+    h('table', {},
+      h('thead', {}, h('tr', {}, ['Celular', 'Estado', ''].map((t) => h('th', {}, t)))),
+      h('tbody', {}, phones.map((d) => {
+        const [word, tone, by] = phoneState(d);
+        const line = (...text) => h('div', { class: 'muted small' }, ...text);
+        return h('tr', {}, h('td', {}, name(d), d.terminal_id ? line('Terminal ', h('span', { class: 'mono' }, d.terminal_id)) : null, line(d.last_seen_at ? `Último acesso ${when(d.last_seen_at)}` : 'Nunca entrou')),
+          h('td', {}, badge(word, tone), by ? line(`${by}${d.revoked_at ? `, em ${when(d.revoked_at)}` : ''}`) : null),
+          h('td', {}, d.status === 'active' ? h('button', { class: 'danger', type: 'button', onclick: stop(d) }, 'Parar') : null));
+      }))));
+}
+
 views.devices = async () => {
   if (!S.merchant) return needMerchant();
+  const phones = (await api('GET', `/v1/merchants/${S.merchant.id}/devices`)).data;
   const out = h('div', { class: 'stack' });
   const type = select([['mpoc_cots', 'Celular (MPoC / Tap to Pay)'], ['pos', 'Maquininha (POS)']]);
   const revokeId = input({ placeholder: 'T…' });
   const reason = input({ placeholder: 'aparelho perdido' });
   return [
+    phones.length ? phonesCard(phones) : null,
     card('Parear um celular', h('p', { class: 'muted' }, 'Gere um código de uso único (15 minutos) e digite-o no app goonersPAY do novo aparelho.'),
       h('div', { class: 'actions' }, h('button', { class: 'primary', type: 'button', onclick: async (ev) => {
         const c = await act(ev.target, () => api('POST', `/v1/merchants/${S.merchant.id}/enrollment-codes`));
@@ -465,7 +493,7 @@ views.devices = async () => {
         flash('success', 'Terminal registrado:', t.terminal_id);
       }
     } }, 'Registrar'))),
-    card('Revogar terminal', h('p', { class: 'muted' }, 'Revogar é definitivo: o terminal não autoriza mais nenhuma venda.'),
+    card('Revogar terminal', h('p', { class: 'muted' }, 'Revogar é definitivo: o terminal não autoriza mais nenhuma venda. Se for o de um celular, o celular para junto.'),
       h('div', { class: 'row' }, field('Terminal', revokeId), field('Motivo', reason)),
       h('div', { class: 'actions' }, h('button', { class: 'danger', type: 'button', onclick: (ev) => act(ev.target, () => api('POST', `/v1/terminals/${revokeId.value.trim()}/revoke`, { reason: reason.value }), 'Terminal revogado.') }, 'Revogar'))),
   ];

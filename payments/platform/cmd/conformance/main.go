@@ -114,6 +114,20 @@ func main() {
 	v["nip98"] = map[string]any{"url": "https://api.goonerspay.example/v1/auth/nostr", "method": "POST", "body": body, "aux": hex.EncodeToString(la[:]),
 		"event": login, "authorization_header": "Nostr " + base64.StdEncoding.EncodeToString(lb)}
 
+	// Step-Up: the device key signs a request of its session, and names its Idempotency-Key.
+	payout := `{"quote_id":"pq_01JBK7F6G7H8J9K0M1M2N3P4Q5"}`
+	psum := sha256.Sum256([]byte(payout))
+	stepUp := &nostr.Event{CreatedAt: 1793295968, Kind: mobileauth.KindHTTPAuth, Content: "", Tags: [][]string{{"u", "https://api.goonerspay.example/v1/payouts"},
+		{"method", "POST"}, {"payload", hex.EncodeToString(psum[:])}, {"idempotency-key", "5e1c9b0a-7f42-4d3e-9a86-2b7d1f0c4e58"}}}
+	var sa [32]byte
+	copy(sa[:], det("nip98/step-up"))
+	must(stepUp.Sign(device, &sa))
+	sb, _ := json.Marshal(stepUp)
+	stepUpHeader := "Nostr " + base64.StdEncoding.EncodeToString(sb)
+	must(mobileauth.VerifyStepUp(stepUpHeader, "POST", "https://api.goonerspay.example/v1/payouts", []byte(payout), "5e1c9b0a-7f42-4d3e-9a86-2b7d1f0c4e58", device.PubHex, time.Unix(1793295968, 0)))
+	v["step_up"] = map[string]any{"url": "https://api.goonerspay.example/v1/payouts", "method": "POST", "body": payout, "idempotency_key": "5e1c9b0a-7f42-4d3e-9a86-2b7d1f0c4e58",
+		"aux": hex.EncodeToString(sa[:]), "event": stepUp, "header": stepUpHeader}
+
 	// JWK thumbprint (RFC 7638).
 	jwk := mobileauth.JWK{Kty: "EC", Crv: "P-256", X: "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU", Y: "x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"}
 	v["jwk_thumbprint"] = map[string]any{"jwk": jwk, "thumbprint": jwk.Thumbprint()}

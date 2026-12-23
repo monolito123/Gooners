@@ -14,6 +14,7 @@ final class ConformanceTests: XCTestCase {
         struct TestKey: Decodable { var role, secret, pubkey, npub, nsec: String }
         struct Signed: Decodable { var name: String; var aux: String; var serialization: String; var event: NostrEvent }
         struct Nip98: Decodable { var method, url, body, aux, authorizationHeader: String; var event: NostrEvent }
+        struct StepUp: Decodable { var method, url, body, aux, idempotencyKey, header: String; var event: NostrEvent }
         struct Thumb: Decodable { var jwk: JWK; var thumbprint: String }
         struct ClientData: Decodable { var devicePubkey, challenge, clientData: String }
         struct List: Decodable { var aux: String; var event: NostrEvent }
@@ -24,6 +25,7 @@ final class ConformanceTests: XCTestCase {
         var testKeys: [TestKey]
         var events: [Signed]
         var nip98: Nip98
+        var stepUp: StepUp
         var jwkThumbprint: Thumb
         var appAttestClientData: ClientData
         var deviceList: List
@@ -84,6 +86,15 @@ final class ConformanceTests: XCTestCase {
                                       createdAt: x.event.createdAt, aux: Data(hex: x.aux)!)
         XCTAssertEqual(x.event, rebuilt)
         XCTAssertEqual(x.authorizationHeader, NIP98.header(rebuilt))
+    }
+
+    /// What the phone signs when somebody confirms a payout on it (docs/02 §3.2).
+    func testStepUpHeaderIsReproduced() throws {
+        let x = v.stepUp
+        let rebuilt = try NIP98.event(keys: key("merchant-device-android"), method: x.method, url: x.url, body: Data(x.body.utf8),
+                                      createdAt: x.event.createdAt, aux: Data(hex: x.aux)!, idempotencyKey: x.idempotencyKey)
+        XCTAssertEqual(x.event, rebuilt)
+        XCTAssertEqual(x.header, NIP98.header(rebuilt))
     }
 
     func testJWKThumbprint() {

@@ -9,7 +9,12 @@ import kotlinx.serialization.json.JsonObject
 // The subset of payments/api/openapi.yaml the merchant app uses.
 
 @Serializable
-data class Problem(val type: String = "", val title: String = "", val status: Int = 0, val code: String = "", val detail: String? = null)
+data class Problem(
+    val type: String = "", val title: String = "", val status: Int = 0, val code: String = "", val detail: String? = null,
+    /** With the refused login of a phone that was stopped: when, and by whom ([Device.revokedBy]). */
+    @SerialName("revoked_at") val revokedAt: String? = null,
+    @SerialName("revoked_by") val revokedBy: String? = null,
+)
 
 @Serializable
 data class Enrollment(
@@ -42,10 +47,25 @@ data class Device(
     @SerialName("device_npub") val deviceNpub: String,
     val platform: String = "",
     val label: String? = null,
+    val model: String? = null,
     val status: String,
     val capabilities: List<String> = emptyList(),
     @SerialName("terminal_id") val terminalId: String? = null,
+    /** Its last login. */
+    @SerialName("last_seen_at") val lastSeenAt: String? = null,
+    /** Whether the owner's device list names it: stopped and still listed, it waits for the owner's answer. */
+    val listed: Boolean = false,
+    @SerialName("revoked_at") val revokedAt: String? = null,
+    /** root_key, device, partner or operator; and the phone that asked, itself when it was unpaired. */
+    @SerialName("revoked_by") val revokedBy: String? = null,
+    @SerialName("revoked_by_device") val revokedByDevice: String? = null,
 )
+
+@Serializable
+data class Devices(val data: List<Device> = emptyList())
+
+@Serializable
+data class StopRequest(val reason: String)
 
 @Serializable
 data class LoginBody(

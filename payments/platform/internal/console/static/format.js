@@ -52,6 +52,11 @@ const STATUSES = {
 /** A payment's state as a word and a chip tone. */
 export const statusOf = (code) => STATUSES[code] || [String(code).replaceAll('_', ' '), ''];
 
+const STOPPED_BY = { root_key: 'retirado pelo dono', device: 'parado por outro aparelho da loja', partner: 'parado pelo parceiro', operator: 'parado pela operação da goonersPAY' };
+/** A phone's state as a word, a chip tone and, for one that no longer sells, who stopped it. */
+export const phoneState = (d) => (d.status === 'active' ? ['Vende', 'ok', '']
+  : ['Parado', '', d.revoked_by === 'device' && d.revoked_by_device === d.id ? 'saiu pelo próprio app' : STOPPED_BY[d.revoked_by] || '']);
+
 /** Whole-percent shares adding up to exactly 100 (largest remainder), in the order given. */
 export function shares(parts) {
   const total = parts.reduce((a, b) => a + b, 0);

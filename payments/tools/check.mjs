@@ -182,6 +182,15 @@ const loginDoc = docJson.find((j) => j.value.dpop_jwk && j.value.device_id);
 check(loginDoc && JSON.stringify(loginDoc.value) === nip98.request_body, 'NIP-98 login body in 02 §3.2 is the signed body');
 const header = docs.find((d) => d.rel.endsWith('02-api-reference.md')).text.match(/Authorization: Nostr ([A-Za-z0-9+/=]+)/)[1];
 check(nip98.authorization_header.slice(6).startsWith(header), 'NIP-98 header in 02 §3.2 is a prefix of the real header');
+{
+  const s = examples['27235-step-up.json'];
+  const tag = (name) => s.event.tags.find((t) => t[0] === name)?.[1];
+  const doc = docs.find((d) => d.rel.endsWith('02-api-reference.md')).text;
+  const [, key, shown] = doc.match(/Idempotency-Key: (\S+)\nStep-Up: (Nostr [A-Za-z0-9+/=]+)/) || [];
+  check(tag('payload') === bytesToHex(sha256(utf8ToBytes(s.request_body))) && tag('idempotency-key') === s.idempotency_key && authorized.includes(s.event.pubkey)
+    && JSON.stringify(JSON.parse(Buffer.from(s.step_up_header.slice(6), 'base64').toString())) === JSON.stringify(s.event), 'the step-up is signed by a listed phone, over its request and its Idempotency-Key');
+  check(shown === s.step_up_header && key === s.idempotency_key && doc.includes(s.request_body), 'the step-up in 02 §3.2 is the example');
+}
 
 // ---------------------------------------------------------------- 4. Payments arithmetic
 section('4. Pix BR Codes, webhook vector, fees, routing');
@@ -269,6 +278,7 @@ check(12990 - Math.round(12990 * 0.016) - (Math.round(12990 * 0.001) + 3) === 12
 // ---------------------------------------------------------------- 4b. API payloads vs OpenAPI
 section('4b. API payloads in 02 validate against openapi.yaml');
 const openapi = YAML.parse(readFileSync(join(root, 'api', 'openapi.yaml'), 'utf8'));
+check(new RegExp(openapi.components.parameters.StepUp.schema.pattern).test(examples['27235-step-up.json'].step_up_header), "the step-up's header is as the contract says");
 const oas = new Ajv2020({ strict: false, allErrors: true });
 addFormats(oas);
 oas.addSchema({ $id: 'oas', components: openapi.components });
@@ -504,6 +514,12 @@ if (existsSync(vecFile)) {
     && schnorr.verify(hexToBytes(x.event.sig), hexToBytes(x.event.id), hexToBytes(x.event.pubkey))), `${vec.events.length} NIP-01 serializations (escaping edge cases) and signatures`);
   const nip98 = JSON.parse(Buffer.from(vec.nip98.authorization_header.slice(6), 'base64').toString());
   check(nip98.id === vec.nip98.event.id && verifyEventStrict(nip98).length === 0 && nip98.tags.find((t) => t[0] === 'payload')[1] === bytesToHex(sha256(utf8ToBytes(vec.nip98.body))), 'NIP-98 login vector');
+  {
+    const e = JSON.parse(Buffer.from(vec.step_up.header.slice(6), 'base64').toString());
+    const tags = [['u', vec.step_up.url], ['method', vec.step_up.method], ['payload', bytesToHex(sha256(utf8ToBytes(vec.step_up.body)))], ['idempotency-key', vec.step_up.idempotency_key]];
+    check(verifyEventStrict(e).length === 0 && JSON.stringify(e) === JSON.stringify(vec.step_up.event) && JSON.stringify(e.tags) === JSON.stringify(tags) && e.id === examples['27235-step-up.json'].event.id,
+      'step-up vector: the request and its Idempotency-Key, signed as in the example of 02 §3.2');
+  }
   check(verifyEventStrict(vec.device_list.event).length === 0, 'kind 17710 device list vector');
   check(vec.canonical_json.every((c) => canonicalJson(JSON.parse(c.json)) === c.canonical), `${vec.canonical_json.length} canonical JSON vectors match JavaScript's canonicalJson`);
   {
@@ -618,6 +634,17 @@ if (existsSync(consoleFormat)) {
     const asked = Object.keys(openapi.components.schemas.SuitabilityAnswers.properties);
     check(same(w, k) && same(w, s) && same(w.map(([name]) => name).sort(), asked.sort()) && w.every(([, words]) => words.length === 4),
       'the console and both apps ask the same three suitability questions, those of the API, with the same answers');
+  }
+  check(same(f.phoneState({ id: 'dev_1', status: 'active' }), ['Vende', 'ok', '']) && Object.entries({ root_key: 'retirado pelo dono', device: 'parado por outro aparelho da loja', partner: 'parado pelo parceiro', operator: 'parado pela operação da goonersPAY' })
+    .every(([by, words]) => same(f.phoneState({ id: 'dev_1', status: 'revoked', revoked_by: by, revoked_by_device: by === 'device' ? 'dev_2' : null }), ['Parado', '', words]))
+    && same(f.phoneState({ id: 'dev_1', status: 'revoked', revoked_by: 'device', revoked_by_device: 'dev_1' }), ['Parado', '', 'saiu pelo próprio app']) && same(f.phoneState({ id: 'dev_1', status: 'revoked' }), ['Parado', '', ''])
+    && same(openapi.components.schemas.StoppedBy.enum, ['root_key', 'device', 'partner', 'operator']), 'a phone that stopped says who stopped it, for every answer the contract allows');
+  {
+    // Why somebody stops a phone goes to the audit trail as it is written on the screen.
+    const reasons = (file, block, one) => [...(readFileSync(join(root, ...file.split('/')), 'utf8').match(block)?.[1] ?? '').matchAll(one)].map((m) => m[1]);
+    const w = reasons('platform/internal/console/static/app.js', /const why = select\(\[(\['perdido.*)\]\);/, /\['([^']+)', '[^']+'\]/g);
+    check(w.length === 3 && same(w, reasons('mobile/android/core/src/main/kotlin/br/com/gooners/pay/core/wording/Wording.kt', /val STOP_REASONS = listOf\((.*)\)/, /"([^"]+)"/g))
+      && same(w, reasons('mobile/ios/Sources/GoonersPayKit/Wording.swift', /let stopReasons = \[(.*)\]/, /"([^"]+)"/g)), 'the console and both apps offer the same reasons to stop a phone');
   }
   check(same(f.ticks(0), [0, 10000]) && same(f.ticks(50), [0, 100]) && same(f.ticks(12000), [0, 5000, 10000, 15000]) && same(f.ticks(1000000), [0, 500000, 1000000])
     && same(f.ticks(1200000), [0, 500000, 1000000, 1500000]) && same(f.axis(24), [0, 6, 12, 18, 23]) && same(f.axis(7), [0, 1, 2, 3, 4, 5, 6]) && same(f.axis(30), [0, 6, 12, 18, 24, 29]),

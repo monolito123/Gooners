@@ -77,7 +77,7 @@
                 "nostr"
               ]
             },
-            "description": "Exchange a NIP-98 event for a DPoP-bound session\n\nA device that has to attest first (a phone the owner added) is refused with 401 and\nattestation_required; it logs in again with its evidence in attestation. An iPhone's\nevidence covers the attestation_challenge the refusal brings, good for one login within\nfive minutes. Once attested with App Attest, an iPhone signs every login's exact body\n(App-Attest-Assertion); without it the login is refused with 403 assertion_invalid.\n",
+            "description": "Exchange a NIP-98 event for a DPoP-bound session\n\nA device that has to attest first (a phone the owner added) is refused with 401 and\nattestation_required; it logs in again with its evidence in attestation. An iPhone's\nevidence covers the attestation_challenge the refusal brings, good for one login within\nfive minutes. Once attested with App Attest, an iPhone signs every login's exact body\n(App-Attest-Assertion); without it the login is refused with 403 assertion_invalid. A\nphone that was stopped is refused with 401, which says when and by whom (revoked_at,\nrevoked_by).\n",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"dpop_jwk\": {\n    \"kty\": \"EC\",\n    \"crv\": \"P-256\",\n    \"x\": \"f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU\",\n    \"y\": \"x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0\"\n  },\n  \"device_id\": \"dev_01JB9A2B3C4D5E6F7G8H9J0K1M\"\n}",
@@ -494,6 +494,37 @@
           }
         },
         {
+          "name": "The merchant's phones",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Api-Version",
+                "value": "2026-10-01"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/merchants/:id/devices",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "merchants",
+                ":id",
+                "devices"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": ""
+                }
+              ]
+            },
+            "description": "The merchant's phones\n\nThe phones that sell for the merchant, newest first, then the last twenty that no longer do\nand who stopped each. A merchant's phone sees its own merchant's (merchants:write).\n"
+          }
+        },
+        {
           "name": "Bind a device key authorized by the merchant root key",
           "request": {
             "method": "POST",
@@ -533,6 +564,60 @@
             "body": {
               "mode": "raw",
               "raw": "{\n  \"device_npub\": \"npub1dg3wg0xfhkl044l50narr545m2j2za3ygkmygvzm3kdfp7m7ml3q22cfxr\",\n  \"platform\": \"android\",\n  \"model\": \"Pixel 9\",\n  \"attestation\": {\n    \"type\": \"android_key_attestation\",\n    \"certificate_chain\": [\n      \"MIICyjCCAm+gAwIBAgIBATAKBggqhkjOPQQDAjA5MQwwCgYDVQQMDANURUUxKTAnBgNVBAUTIGQ0Y2Q2…\"\n    ],\n    \"play_integrity_token\": \"eyJhbGciOiJBMjU2S1ciLCJlbmMiOiJBMjU2R0NNIn0…\"\n  },\n  \"authorization_event\": {\n    \"id\": \"eeb8fda719fa5813d637989236a770842af723e978911f8c8506f14f4923e8bf\",\n    \"pubkey\": \"f8a0ec16b67563d55336c381b5703960ef8b379c1e1a6ad2824efd26f1cfbfb0\",\n    \"created_at\": 1793275930,\n    \"kind\": 17710,\n    \"tags\": [\n      [\n        \"v\",\n        \"1\"\n      ],\n      [\n        \"merchant\",\n        \"mer_01JB8Z2K5D6F7G8H9J0K1M2N3P\"\n      ],\n      [\n        \"device\",\n        \"6a22e43cc9bdbefad7f47cfa31d2b4daa4a1762445b644305b8d9a90fb7edfe2\",\n        \"android\",\n        \"Caixa 1\",\n        \"1793275930\"\n      ],\n      [\n        \"device\",\n        \"68c56c9650ef52109ce0b18e95f24b0082da5fcb8bb7aed70728b086960a0510\",\n        \"ios\",\n        \"iPad balcão\",\n        \"1793275930\"\n      ]\n    ],\n    \"content\": \"\",\n    \"sig\": \"b19a1314953b8b64b8bc51bdac2ef1d9350d64e6b8818d28bd23d394a51c35239dadfdcc491ac62379d86587af0123317ce08f81ad6fb8dd244911abbef222ad\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Stop a merchant's lost or stolen phone",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Api-Version",
+                "value": "2026-10-01"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/merchants/:id/devices/:device/revoke",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "merchants",
+                ":id",
+                "devices",
+                ":device",
+                "revoke"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": ""
+                },
+                {
+                  "key": "device",
+                  "value": ""
+                }
+              ]
+            },
+            "description": "Stop a merchant's lost or stolen phone\n\nAt once, without the owner's root key: the phone's sessions end, its terminal takes no more\nsales, and the enrollment codes it made are void (docs/03 §4.2). A partner asks for it with\nits key; another phone of the merchant's from its session, with a Step-Up; a phone takes\nitself out without one. A phone already stopped answers 409.\n\nStopped from another phone, the merchant's money waits (payouts_frozen, device_stopped)\nuntil the owner's root key says so too, with a device list that leaves the phone out, or\nbrings it back; and for 24 hours at most. Sales go on. A phone comes back like a new one:\nPOST /v1/merchants/{id}/devices with a newer list that names it, from another phone or the\npartner, or with an enrollment code. Sends device.revoked.\n",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"perdido ou roubado\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -665,10 +750,10 @@
                 }
               ]
             },
-            "description": "Revoke a terminal (lost, stolen or decommissioned device)\n\nThe terminal's certificate stops authenticating and its terminal ID takes no further\nauthorizations. Revocation is permanent and recorded in the audit trail; register a new\nterminal for a replacement device. Sends terminal.revoked.\n",
+            "description": "Revoke a terminal (lost, stolen or decommissioned device)\n\nThe terminal's certificate stops authenticating and its terminal ID takes no further\nauthorizations. Revocation is permanent and recorded in the audit trail; register a new\nterminal for a replacement device. The terminal of a merchant's phone takes the phone with\nit: a stolen one could still refund and pay out. Sends terminal.revoked, and device.revoked\nfor the phone.\n",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"reason\": \"\"\n}",
+              "raw": "{\n  \"reason\": \"perdido ou roubado\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
