@@ -10,17 +10,22 @@ import br.com.gooners.pay.core.nostr.NostrKeys
 import br.com.gooners.pay.core.sha256
 import br.com.gooners.pay.core.toHex
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import okhttp3.CertificatePinner
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -84,13 +89,15 @@ class GoonersPayApi(
     private val clock: Clock = SystemClock,
     /** What this phone runs, for the platform's kill switch. */
     private val version: AppVersion? = null,
+    /** Whether the platform answered the last request at all: the keypad says so while it does not. */
+    private val reached: MutableStateFlow<Boolean> = MutableStateFlow(true),
 ) {
     val baseUrl: String = baseUrl.trimEnd('/')
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false; encodeDefaults = true }
 
     private suspend fun <T> send(
         method: String, path: String, body: String?, headers: Map<String, String>, out: KSerializer<T>,
-        base: String = baseUrl, client: OkHttpClient = http,
+        base: String = baseUrl, client: OkHttpClient = http, within: Long? = null,
     ): T = withContext(Dispatchers.IO) {
         // OkHttp refuses a POST without a body: a bodiless call (cancel, enrollment code) sends an empty one.
         val payload = body?.toRequestBody(JSON) ?: if (method == "POST" || method == "PUT") ByteArray(0).toRequestBody(null) else null
@@ -98,13 +105,28 @@ class GoonersPayApi(
         headers.forEach { (k, v) -> rb.header(k, v) }
         version?.let { rb.header(AppVersion.HEADER, it.header) }
         if (method == "POST" && IDEMPOTENCY_KEY !in headers) rb.header(IDEMPOTENCY_KEY, UUID.randomUUID().toString())
-        client.newCall(rb.build()).execute().use { resp ->
-            val text = resp.body.string()
-            if (!resp.isSuccessful) {
-                throw ApiException(resp.code, runCatching { json.decodeFromString(Problem.serializer(), text) }.getOrNull()).also { version?.refused(it) }
-            }
-            json.decodeFromString(out, text)
+        val call = client.newCall(rb.build())
+        within?.let { call.timeout().timeout(it, TimeUnit.MILLISECONDS) }
+        val (status, text) = try {
+            call.execute().use { it.code to it.body.string() }
+        } catch (e: IOException) {
+            reached.value = false
+            throw e
         }
+        val problem = if (status in 200..299) null else runCatching { json.decodeFromString(Problem.serializer(), text) }.getOrNull()
+        reached.value = status < 500 || problem != null // an error of the platform's own says that it is there; a gateway's does not
+        if (status !in 200..299) throw ApiException(status, problem).also { version?.refused(it) }
+        json.decodeFromString(out, text)
+    }
+
+    /** Asks whether the platform is there at all: without a session, and so without anybody's finger. */
+    suspend fun reachable(): Boolean {
+        try {
+            send("GET", "/healthz", null, emptyMap(), JsonElement.serializer(), within = ANSWER_MILLIS)
+        } catch (e: Exception) { // any answer will do
+            currentCoroutineContext().ensureActive()
+        }
+        return reached.value
     }
 
     // ---- enrollment and login (no session yet) ----
@@ -116,10 +138,10 @@ class GoonersPayApi(
         send("POST", "/v1/enrollment", json.encodeToString(DeviceCreate.serializer(), body), mapOf("Authorization" to "Enrollment $code"), Device.serializer())
 
     /** POST /v1/auth/nostr: the body is sent exactly as its hash was signed. */
-    suspend fun login(device: NostrKeys, dpop: P256Signer, deviceId: String? = null, attestation: JsonObject? = null): Session {
+    suspend fun login(device: NostrKeys, dpop: P256Signer, deviceId: String? = null, attestation: JsonObject? = null, within: Long? = null): Session {
         val body = json.encodeToString(LoginBody.serializer(), LoginBody(dpop.publicJwk, deviceId, attestation))
         val event = Nip98.event(device, "POST", "$baseUrl/v1/auth/nostr", body.toByteArray(Charsets.UTF_8), clock.now())
-        return send("POST", "/v1/auth/nostr", body, mapOf("Authorization" to Nip98.header(event)), Session.serializer()).also { version?.loggedIn(it) }
+        return send("POST", "/v1/auth/nostr", body, mapOf("Authorization" to Nip98.header(event)), Session.serializer(), within = within).also { version?.loggedIn(it) }
     }
 
     /**
@@ -141,7 +163,7 @@ class GoonersPayApi(
         private val deviceKey: suspend () -> NostrKeys,
         private val dpop: P256Signer,
         initial: Session,
-        /** Runs while the device key is unwrapped for a login: signs pending journal entries. */
+        /** Runs while the device key is unwrapped for a login, whatever comes of that: signs pending journal entries. */
         private val onKey: (NostrKeys) -> Unit = {},
         /** Play Integrity tokens for card sales; null where the phone has none to give. */
         private val integrity: IntegrityTokens? = null,
@@ -156,12 +178,12 @@ class GoonersPayApi(
         /** The session is good: a call now does not ask for the device key, nor for the finger that unlocks it. */
         val live: Boolean get() = clock.now() < expiresAt - 30
 
-        private suspend fun current(): Session = mutex.withLock {
+        private suspend fun current(within: Long?): Session = mutex.withLock {
             if (!live) {
                 val key = deviceKey()
                 try {
-                    session = login(key, dpop, session.deviceId)
                     runCatching { onKey(key) }
+                    session = login(key, dpop, session.deviceId, within = within)
                 } finally {
                     key.wipe()
                 }
@@ -171,18 +193,18 @@ class GoonersPayApi(
         }
 
         private suspend fun <T> call(
-            method: String, path: String, body: String?, out: KSerializer<T>, extra: Map<String, String> = emptyMap(),
+            method: String, path: String, body: String?, out: KSerializer<T>, extra: Map<String, String> = emptyMap(), within: Long? = null,
         ): T {
             suspend fun attempt(s: Session): T {
                 val proof = Dpop.proof(dpop, method, baseUrl + path, s.token, clock.now())
-                return send(method, path, body, extra + mapOf("Authorization" to "DPoP ${s.token}", "DPoP" to proof), out)
+                return send(method, path, body, extra + mapOf("Authorization" to "DPoP ${s.token}", "DPoP" to proof), out, within = within)
             }
             return try {
-                attempt(current())
+                attempt(current(within))
             } catch (e: ApiException) {
                 if (e.status != 401) throw e
                 mutex.withLock { expiresAt = 0 } // the session was revoked or expired early: log in again once
-                attempt(current())
+                attempt(current(within))
             }
         }
 
@@ -193,11 +215,11 @@ class GoonersPayApi(
          * A POST that moves money. While its answer is missing, asking again is the same request
          * to the platform, under the same Idempotency-Key: it is done once (docs/02 §1.4).
          */
-        private suspend fun <T> once(path: String, body: String?, out: KSerializer<T>): T {
+        private suspend fun <T> once(path: String, body: String?, out: KSerializer<T>, within: Long? = null): T {
             val request = path + "\n" + body.orEmpty()
             val key = unanswered.computeIfAbsent(request) { UUID.randomUUID().toString() }
             return try {
-                call("POST", path, body, out, mapOf(IDEMPOTENCY_KEY to key))
+                call("POST", path, body, out, mapOf(IDEMPOTENCY_KEY to key), within)
             } catch (e: ApiException) {
                 // A refusal is an answer, unless it is about the phone or the moment and not the request.
                 if (e.status in 400..499 && e.status !in NO_ANSWER && !e.inProgress) unanswered.remove(request, key)
@@ -207,12 +229,29 @@ class GoonersPayApi(
 
         suspend fun merchant(): Merchant = call("GET", "/v1/merchants/${session.merchantId}", null, Merchant.serializer())
 
-        suspend fun createIntent(req: IntentCreate): PaymentIntent =
-            call("POST", "/v1/payment-intents", json.encodeToString(IntentCreate.serializer(), req), PaymentIntent.serializer())
+        /** With [within], a request that has no answer after so many milliseconds fails as one without a connection does. */
+        suspend fun createIntent(req: IntentCreate, within: Long? = null): PaymentIntent =
+            call("POST", "/v1/payment-intents", json.encodeToString(IntentCreate.serializer(), req), PaymentIntent.serializer(), within = within)
 
         suspend fun intent(id: String): PaymentIntent = call("GET", "/v1/payment-intents/$id", null, PaymentIntent.serializer())
 
-        suspend fun confirmPix(id: String): PaymentIntent = once("/v1/payment-intents/$id/confirm", """{"payment_method_type":"pix"}""", PaymentIntent.serializer())
+        /**
+         * What the shop's static Pix codes are made of (docs/02 §8.9), for sales while the platform
+         * cannot be reached: its answer, or [kept] without one. Null once it says that there are none.
+         */
+        suspend fun pixCode(kept: PixCode?): PixCode? = try {
+            call("GET", "/v1/merchants/${session.merchantId}/pix-code", null, PixCode.serializer())
+        } catch (e: ApiException) {
+            if (e.status in NO_ANSWER || (e.status >= 500 && e.problem?.code != "not_configured")) kept else null
+        } catch (e: IOException) {
+            kept
+        }
+
+        /** The payments a static code brought, the newest first. */
+        suspend fun paidWith(txid: String): List<PaymentIntent> = call("GET", "/v1/payment-intents?txid=$txid", null, PaymentIntents.serializer()).data
+
+        suspend fun confirmPix(id: String, within: Long? = null): PaymentIntent =
+            once("/v1/payment-intents/$id/confirm", """{"payment_method_type":"pix"}""", PaymentIntent.serializer(), within)
 
         suspend fun cancel(id: String): PaymentIntent = once("/v1/payment-intents/$id/cancel", null, PaymentIntent.serializer())
 
@@ -320,6 +359,12 @@ class GoonersPayApi(
 
     companion object {
         private const val IDEMPOTENCY_KEY = "Idempotency-Key"
+
+        /** How long somebody at the counter waits for an answer the sale can do without. */
+        const val ANSWER_MILLIS = 8_000L
+
+        /** How long the app waits for its login before it opens without one (docs/05 §2.5). */
+        const val LOGIN_MILLIS = 15_000L
 
         /** Refusals that say nothing of an earlier attempt: a session to renew, a version stopped, a wait. */
         private val NO_ANSWER = setOf(401, 403, 408, 429)

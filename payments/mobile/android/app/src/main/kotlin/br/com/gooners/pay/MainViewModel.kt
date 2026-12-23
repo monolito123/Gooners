@@ -10,6 +10,7 @@ import br.com.gooners.pay.core.statements.Statement
 import br.com.gooners.pay.core.api.Settlement
 import br.com.gooners.pay.core.api.ApiException
 import br.com.gooners.pay.core.api.Balance
+import br.com.gooners.pay.core.api.CashTotal
 import br.com.gooners.pay.core.api.DaySummary
 import br.com.gooners.pay.core.api.PeriodSummary
 import br.com.gooners.pay.core.api.DeviceCreate
@@ -28,7 +29,9 @@ import br.com.gooners.pay.core.api.Holding
 import br.com.gooners.pay.core.api.InternationalAccount
 import br.com.gooners.pay.core.api.Portfolio
 import br.com.gooners.pay.core.checkout.CheckoutController
+import br.com.gooners.pay.core.checkout.Connection
 import br.com.gooners.pay.core.checkout.CryptoChoice
+import br.com.gooners.pay.core.checkout.watchConnection
 import br.com.gooners.pay.core.journal.Journal
 import br.com.gooners.pay.core.nostr.Bech32
 import br.com.gooners.pay.core.nostr.Event
@@ -50,6 +53,9 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.IOException
+import java.time.LocalDate
+import java.time.ZoneId
 
 /** Where the app is. */
 sealed interface Screen {
@@ -84,6 +90,11 @@ data class MoneyState(
     val period: Int = 1,
     /** The last 7 or 30 days, once loaded for the period chosen. */
     val range: PeriodSummary? = null,
+    /** What this phone sold for cash today, by its own journal. */
+    val cash: List<Journal.CashSale> = emptyList(),
+    /** The part of this phone's cash that today and range lack, because the platform has not heard of it. */
+    val cashToday: CashTotal = CashTotal(),
+    val cashRange: CashTotal = CashTotal(),
 )
 
 /** Crypto, foreign currency and B3 (docs/09). */
@@ -120,11 +131,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _devices = MutableStateFlow(settings.deviceList)
     val devices: StateFlow<List<DeviceList.Entry>> = _devices.asStateFlow()
 
-    private var authed: GoonersPayApi.Authed? = null
+    private val session = MutableStateFlow<GoonersPayApi.Authed?>(null)
+    /** Null until the phone logs in: without a connection the app opens all the same (docs/05 §2.5). */
+    private val authed: GoonersPayApi.Authed? get() = session.value
     private var journal: Journal? = null
+    private var journalStarted = false
+
+    /** The session, for what the merchant asked for and cannot do without one. */
+    private fun authed(): GoonersPayApi.Authed = authed ?: error(Wording.NO_SESSION)
 
     val checkout = CheckoutController(
-        api = { authed ?: error("Sessão encerrada. Abra o app novamente.") },
+        api = { authed() },
         reader = { c.reader() },
         stan = settings.stan,
         scope = viewModelScope,
@@ -134,7 +151,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         cryptoOffer = { if (settings.acceptsCrypto) CryptoChoice() else null },
         version = c.version,
         sales = settings.sales,
+        connected = { authed != null },
+        pixCode = { settings.pixCode },
     )
+
+    /** What the app says while the platform does not answer, or while it has no session. */
+    val connection: StateFlow<Connection?> = combine(session, c.reached) { a, reached -> Connection.of(a != null, reached, settings.pixCode != null) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    /** While the app is on screen and the platform does not answer, asks now and then whether it does again. */
+    suspend fun lookForPlatform() = watchConnection(c.reached) { c.api() }
 
     /** Operations stopped this version of the app: the update screen, once no sale is under way (docs/05 §2.4). */
     val stopped: StateFlow<Boolean> = combine(c.version.mustUpdate, checkout.state) { stop, sale -> stop && sale.idle }
@@ -190,7 +216,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             _message.value = "As chaves deste aparelho foram invalidadas por uma mudança no bloqueio de tela. Pareie novamente."
         } catch (e: ApiException) {
             if (!e.updateRequired) _message.value = Wording.calm(e.status, e.problem?.detail ?: e.problem?.title) // stopped has its own screen
-        } catch (e: java.io.IOException) {
+        } catch (e: IOException) {
             _message.value = Wording.calm(0, null)
         } catch (e: Exception) {
             _message.value = e.message ?: e.toString()
@@ -199,23 +225,36 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Where to start when the app opens, and again when that failed (no connection). */
+    /** Where to start when the app opens, and again when that failed. */
     fun resume() = run {
         _screen.value = when {
             !c.vault.has(KeyVault.DEVICE) -> Screen.Setup
             isOwner && !settings.rootBackedUp -> Screen.Backup(withKey(KeyVault.ROOT) { it.nsec() })
             settings.deviceId.isEmpty() -> awaitingApproval()
-            else -> try {
-                login()
-                Screen.Home
-            } catch (e: ApiException) {
-                // Removed by the owner, or by operations when a stolen root key was replaced: the
-                // owner can add it back, and unpairing leads to a new code.
-                if (!e.deviceNotListed) throw e
-                _message.value = Wording.REMOVED
-                awaitingApproval()
-            }
+            else -> enter()
         }
+    }
+
+    /** The keypad, with a session or, while the platform does not answer, without one (docs/05 §2.5). */
+    private suspend fun enter(): Screen = try {
+        login()
+        Screen.Home
+    } catch (e: ApiException) {
+        when {
+            // Removed by the owner, or by operations when a stolen root key was replaced: the
+            // owner can add it back, and unpairing leads to a new code.
+            e.deviceNotListed -> awaitingApproval().also { _message.value = Wording.REMOVED }
+            e.status >= 500 -> Screen.Home
+            else -> throw e
+        }
+    } catch (_: IOException) {
+        Screen.Home
+    }
+
+    /** "Conectar": the finger is asked for only when the platform is there to answer. */
+    fun connect() = run {
+        if (c.api().reachable() && authed == null) _screen.value = enter()
+        if (_screen.value == Screen.Home && authed == null) _message.value = Wording.STILL_OFFLINE
     }
 
     private fun awaitingApproval() = Screen.AwaitingApproval(ownNpub.orEmpty(), settings.tradeName, canTypeRoot = pairing?.enrollment?.rootNpub != null)
@@ -233,29 +272,39 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun login() {
         val api = c.api()
         val dpop = c.vault.dpopSigner()
-        journal()?.append("session_start")
-        val session = withKey(KeyVault.DEVICE) { key ->
+        startJournal()
+        val within = GoonersPayApi.LOGIN_MILLIS
+        val logged = withKey(KeyVault.DEVICE) { key ->
+            journal()?.signPending(key) // before the login: without a connection the finger still signs what was sold
             val deviceId = settings.deviceId.ifEmpty { null }
             try {
-                api.login(key, dpop, deviceId)
+                api.login(key, dpop, deviceId, within = within)
             } catch (e: ApiException) {
                 // A phone the owner added (or a platform that turned strict attestation on)
                 // proves itself at login: once, with its key attestation.
                 if (e.status != 401 || e.problem?.detail?.contains("attestation_required") != true) throw e
-                api.login(key, dpop, deviceId, c.integrity.evidence(key.publicKeyHex))
-            }.also { journal()?.signPending(key) }
+                api.login(key, dpop, deviceId, c.integrity.evidence(key.publicKeyHex), within)
+            }
         }
-        val a = api.Authed({ unlocker.withKeys { c.vault.load(KeyVault.DEVICE) } }, dpop, session,
+        val a = api.Authed({ unlocker.withKeys { c.vault.load(KeyVault.DEVICE) } }, dpop, logged,
             onKey = { journal()?.signPending(it) }, integrity = c.playIntegrity, terminal = { c.terminalCertificates.link() })
-        authed = a
+        session.value = a
         // Play prepares its token provider in seconds; doing it now spares the first sale the wait.
         c.playIntegrity?.let { play -> viewModelScope.launch { runCatching { play.prepare() } } }
-        keepTerminalCertificate(api, a)
-        settings.deviceId = session.deviceId
-        settings.merchantId = session.merchantId
-        learnRoot(session.rootNpub)
+        keepUpToDate(api, a)
+        settings.deviceId = logged.deviceId
+        settings.merchantId = logged.merchantId
+        learnRoot(logged.rootNpub)
+        checkout.refresh() // cards are on the sheet again
         checkout.openSales.nudge() // what became of the sales that had no answer when the app closed
-        syncJournal()
+        viewModelScope.launch { runCatching { uploadJournal(a) } }
+    }
+
+    /** One entry each time the app starts, however often it logs in. */
+    private fun startJournal() {
+        if (journalStarted) return
+        journal()?.append("session_start") ?: return
+        journalStarted = true
     }
 
     /**
@@ -266,11 +315,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun learnRoot(npub: String?) {
         val root = Bech32.decode("npub", npub ?: return).toHex()
         if (root == settings.merchantRootPub) return
-        val first = settings.merchantRootPub.isEmpty()
         settings.merchantRootPub = root
         journal = null
-        val j = journal()
-        if (first) j?.append("session_start")
+        startJournal()
         if (isOwner) {
             c.vault.remove(KeyVault.ROOT)
             settings.deviceList = emptyList()
@@ -279,30 +326,29 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private var certificateKeeper: Job? = null
+    private var keeper: Job? = null
 
     /**
-     * The terminal's certificate (docs/05 §2.4): its first one now, then a renewal over mutual
-     * TLS whenever a third of its 30 days is left, checked every few hours while the app runs. A
-     * platform without a terminal CA (501) takes the sandbox's sales with the session.
+     * What a sale needs beforehand, now and every few hours while the app runs. The shop's Pix code,
+     * for when the platform does not answer (docs/05 §2.5). And the terminal's certificate (docs/05
+     * §2.4): its first one, then a renewal over mutual TLS whenever a third of its 30 days is left;
+     * a platform without a terminal CA (501) takes the sandbox's sales with the session.
      */
-    private fun keepTerminalCertificate(api: GoonersPayApi, a: GoonersPayApi.Authed) {
-        certificateKeeper?.cancel()
-        certificateKeeper = viewModelScope.launch {
+    private fun keepUpToDate(api: GoonersPayApi, a: GoonersPayApi.Authed) {
+        keeper?.cancel()
+        keeper = viewModelScope.launch {
             while (true) {
+                runCatching { if (a.live) a.pixCode(settings.pixCode).let { if (authed === a) settings.pixCode = it } }
                 runCatching { c.terminalCertificates.ensure(api, a) }
                 delay(6 * 3600 * 1000L)
             }
         }
     }
 
-    /** Uploads signed journal entries; the platform's answer says what it still lacks. */
-    private fun syncJournal() = viewModelScope.launch {
-        val a = authed ?: return@launch
-        val j = journal() ?: return@launch
-        runCatching { a.syncJournal(j) }.onSuccess { st ->
-            if (st?.status == "fork_detected") _message.value = "A goonersPAY bloqueou este terminal: o diário do aparelho foi duplicado. Fale com o suporte."
-        }
+    /** Uploads signed journal entries; the platform's answer says what it still lacks. Refused, they wait. */
+    private suspend fun uploadJournal(a: GoonersPayApi.Authed) {
+        val st = try { a.syncJournal(journal() ?: return) } catch (_: ApiException) { return }
+        if (st?.status == "fork_detected") _message.value = "A goonersPAY bloqueou este terminal: o diário do aparelho foi duplicado. Fale com o suporte."
     }
 
     /** A pairing under way: its code, and the root key the owner typed, until the phone is enrolled. */
@@ -414,14 +460,32 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- money ----
 
+    /** What this phone's journal says of its cash, beside what the platform said of the rest. */
+    private fun withCash(m: MoneyState): MoneyState {
+        val j = journal() ?: return m
+        val today = LocalDate.now(Brasilia)
+        fun missing(from: String, to: String) = j.cashNotCounted(LocalDate.parse(from), LocalDate.parse(to))
+        return m.copy(cash = j.cashSales(today, today), cashToday = m.today?.let { missing(it.date, it.date) } ?: CashTotal(),
+            cashRange = m.range?.let { missing(it.from, it.to) } ?: CashTotal())
+    }
+
+    /** Takes back a sale this phone noted down as paid in cash. */
+    fun undoCash(id: String) {
+        val undone = runCatching { checkNotNull(journal()).undoCashSale(id) }.isSuccess
+        _message.value = if (undone) Wording.CASH_UNDONE else Wording.CASH_KEPT
+        _money.update(::withCash)
+    }
+
     fun refreshMoney() = run {
+        _money.update(::withCash)
         val a = authed ?: return@run
+        uploadJournal(a) // so that the platform's totals have this phone's cash
         val balance = a.balance()
         // An older platform has no day summary: the screen simply shows no "Hoje" card.
         val today = try { a.daySummary() } catch (e: ApiException) { if (e.status == 404) null else throw e }
         val entries = a.entries(20).data
         val settlements = a.settlements().data
-        _money.update { it.copy(balance = balance, today = today, entries = entries, settlements = settlements) }
+        _money.update { withCash(it.copy(balance = balance, today = today, entries = entries, settlements = settlements)) }
         if (_money.value.period > 1) loadRange(a, _money.value.period)
     }
 
@@ -433,14 +497,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun loadRange(a: GoonersPayApi.Authed, days: Int) {
-        val today = java.time.LocalDate.now(java.time.ZoneId.of("America/Sao_Paulo"))
+        val today = LocalDate.now(Brasilia)
         val range = a.periodSummary(from = today.minusDays(days - 1L).toString(), to = today.toString())
-        _money.update { if (it.period == days) it.copy(range = range) else it }
+        _money.update { if (it.period == days) withCash(it.copy(range = range)) else it }
     }
 
     /** Opens a day's statement: fetched, then checked against the public root on the phone. */
     fun openStatement(s: Settlement) = run {
-        val a = authed ?: return@run
+        val a = authed()
         val keys = BuildConfig.PLATFORM_KEYS.split(',').map { it.trim() }.filter { it.length == 64 }.toSet()
         _money.update { it.copy(statement = a.verifiedStatement(s, keys)) }
     }
@@ -448,7 +512,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun closeStatement() = _money.update { it.copy(statement = null) }
 
     fun quotePayout(amount: Money, keyType: String, key: String) = run {
-        val a = authed ?: return@run
+        val a = authed()
         val destination = PixDestination(keyType = keyType, key = key.trim())
         val quote = a.quote(amount.centavos, destination)
         _money.update { it.copy(quote = quote, destination = destination, lastPayout = null) }
@@ -458,7 +522,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Sends the quoted payout after a fresh biometric confirmation. */
     fun confirmPayout() = run {
-        val a = authed ?: return@run
+        val a = authed()
         val q = _money.value.quote ?: return@run
         unlocker.confirm(UnlockReason.PAYOUT)
         var p = a.payout(q.id)
@@ -487,7 +551,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Buy spends reais (amount in reais); sell spends the asset (amount in the asset). */
     fun quoteConversion(side: String, asset: String, amount: String) = run {
-        val a = authed ?: return@run
+        val a = authed()
         val req = if (side == "buy") {
             val brl = Money.parseReais(amount) ?: error("Digite o valor em reais, por exemplo 150,00.")
             ConversionRequest(side, asset, brlAmount = brl.centavos)
@@ -499,14 +563,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The sandbox's stand-in for the customer's wallet. */
     fun simulateCrypto(intentId: String) = run {
-        authed?.simulateCryptoPayment(intentId)
+        authed().simulateCryptoPayment(intentId)
     }
 
     fun cancelConversion() = _assets.update { it.copy(quote = null) }
 
     /** Executes the quoted conversion after a fresh biometric confirmation, as a payout. */
     fun confirmConversion() = run {
-        val a = authed ?: return@run
+        val a = authed()
         val q = _assets.value.quote ?: return@run
         unlocker.confirm(UnlockReason.PAYOUT)
         var x = a.executeConversion(q.id)
@@ -542,7 +606,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Adds a phone by its npub: the root key signs a new device list naming it. */
     fun addDevice(npub: String, platform: String, label: String) = run {
-        val a = authed ?: return@run
+        val a = authed()
         val pub = Bech32.decode("npub", npub.trim()).toHex()
         val current = settings.deviceList
         check(current.none { it.pubkeyHex == pub }) { "Este aparelho já está autorizado." }
@@ -553,7 +617,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Removes a phone: a new list without it ends its sessions and revokes its terminal. */
     fun removeDevice(pubkeyHex: String) = run {
-        val a = authed ?: return@run
+        val a = authed()
         val own = c.vault.publicKey(KeyVault.DEVICE)
         check(pubkeyHex != own) { "Para remover este aparelho, use Ajustes › Desparear." }
         val entries = settings.deviceList.filter { it.pubkeyHex != pubkeyHex }
@@ -574,11 +638,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun newEnrollmentCode() = run {
-        val a = authed ?: return@run
+        val a = authed()
         _message.value = "Código para o novo aparelho: ${a.createEnrollmentCode().code}. Vale 15 minutos e uma única vez."
     }
 
     // ---- settings ----
+
+    /** What unpairing would lose, in words. */
+    fun unpairWarning(): String = Wording.unpair(isOwner, journal()?.cashNotCounted(LocalDate.MIN, LocalDate.MAX) ?: CashTotal())
 
     fun unpair() = run {
         forget()
@@ -588,10 +655,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun forget() {
         pairing?.root?.wipe()
         pairing = null
-        certificateKeeper?.cancel()
+        keeper?.cancel()
         c.terminalCertificates.forget()
-        authed = null
+        session.value = null
         journal = null
+        journalStarted = false
         c.journalStore.delete()
         c.vault.wipe()
         checkout.nextSale()
@@ -600,5 +668,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _devices.value = emptyList()
         _money.value = MoneyState()
         _assets.value = AssetsState()
+    }
+
+    private companion object {
+        val Brasilia: ZoneId = ZoneId.of("America/Sao_Paulo")
     }
 }

@@ -10,6 +10,7 @@ import br.com.gooners.pay.core.api.Installments
 import br.com.gooners.pay.core.api.IntentCreate
 import br.com.gooners.pay.core.api.OnlinePin
 import br.com.gooners.pay.core.api.PaymentIntent
+import br.com.gooners.pay.core.api.PixCode
 import br.com.gooners.pay.core.api.Sred
 import br.com.gooners.pay.core.api.SystemClock
 import br.com.gooners.pay.core.api.TerminalAuthorization
@@ -37,12 +38,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import java.io.IOException
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 
 /** How the customer pays. */
-enum class PayMethod(val label: String) { CREDIT("Crédito"), DEBIT("Débito"), PIX("Pix"), CRYPTO("Cripto") }
+enum class PayMethod(val label: String) { CREDIT("Crédito"), DEBIT("Débito"), PIX("Pix"), CASH("Dinheiro"), CRYPTO("Cripto") }
 
 /** Remembers the last method, so the sheet puts it first and a long press repeats it (docs/06 §5). */
 interface MethodMemory {
@@ -60,8 +62,11 @@ data class CryptoChoice(val asset: String = "USDT", val network: String = "tron"
 sealed interface CheckoutState {
     /** The keypad. repeat is the method a long press on Cobrar starts. */
     data class Entering(val amount: Money = Money.zero(), val repeat: PayMethod? = null) : CheckoutState
-    /** The method sheet, the last method first. cardsOff: this version may not take cards (AppVersion). */
-    data class ChoosingMethod(val amount: Money, val methods: List<PayMethod>, val cardsOff: Boolean = false) : CheckoutState
+    /**
+     * The method sheet, the last method first. cardsOff: this version may not take cards
+     * (AppVersion). offline: the phone has no session, so only what works without one is here.
+     */
+    data class ChoosingMethod(val amount: Money, val methods: List<PayMethod>, val cardsOff: Boolean = false, val offline: Boolean = false) : CheckoutState
     /** The sale is being opened at the platform; a second tap on the sheet finds nothing to start. */
     data class Preparing(val amount: Money) : CheckoutState
     /** pin: the bank asked for the card's PIN, so the customer taps again and types it. */
@@ -74,6 +79,12 @@ sealed interface CheckoutState {
     data class Checking(val amount: Money, val unanswered: Boolean = false) : CheckoutState
     /** offline: the platform does not answer; the customer may pay all the same. */
     data class PixQr(val amount: Money, val intentId: String, val brCode: String, val offline: Boolean = false) : CheckoutState
+    /**
+     * A static code the phone made because the platform did not answer: the customer pays it all the
+     * same, and the cashier looks at the customer's phone (Wording.CODE_CHECK). offline: this phone
+     * still cannot see the payment come; once it can, the screen changes by itself.
+     */
+    data class StaticQr(val amount: Money, val brCode: String, val offline: Boolean = true) : CheckoutState
     /** Send exactly units of asset on network to address before expiresAt. */
     data class CryptoQr(
         val amount: Money, val intentId: String, val asset: String, val network: String, val units: String,
@@ -81,7 +92,8 @@ sealed interface CheckoutState {
     ) : CheckoutState
     /**
      * returnsInMillis: the keypad comes back by itself after this long (null: it waits, as
-     * when the sale was held and the message needs reading).
+     * when the sale was held and the message needs reading). A sale in cash is one too: intentId
+     * is its journal entry.
      */
     data class Approved(
         val amount: Money, val method: String, val claimUrl: String?, val netAvailable: Long?, val instant: Boolean, val held: Boolean = false,
@@ -118,7 +130,8 @@ fun interface StanSource {
  * Runs one sale at a time: the keypad, then a card through the reader and
  * POST /v1/terminal/authorizations, or a dynamic Pix QR or a crypto transfer polled until it
  * is paid. Two taps from amount to payment, one with a long press (docs/06 §5). A sale whose
- * answer is lost is never guessed at: the platform is asked (docs/05 §2.3).
+ * answer is lost is never guessed at: the platform is asked (docs/05 §2.3). While it cannot be
+ * reached, Pix goes on with codes the phone makes, and cash as ever (docs/05 §2.5).
  */
 class CheckoutController(
     private val api: () -> GoonersPayApi.Authed,
@@ -142,11 +155,17 @@ class CheckoutController(
     /** How long a check goes on before the cashier is told that nobody knows yet. */
     private val unansweredMillis: Long = 20_000,
     private val clock: Clock = SystemClock,
+    /** Whether the phone has a session: without one, only Pix by the shop's code and cash go on. */
+    private val connected: () -> Boolean = { true },
+    /** What the shop's static Pix codes are made of; null when this phone was never told. */
+    private val pixCode: () -> PixCode? = { null },
+    /** How long a Pix charge waits for each answer before the phone makes the code itself. */
+    private val answerMillis: Long = GoonersPayApi.ANSWER_MILLIS,
 ) {
     private val _state = MutableStateFlow<CheckoutState>(entering())
     val state: StateFlow<CheckoutState> = _state.asStateFlow()
     /** The sales that may have been paid without this phone knowing: the keypad shows them. */
-    val openSales = OpenSales(api, sales, scope, pixPollMillis, ::endedElsewhere)
+    val openSales = OpenSales(api, sales, scope, pixPollMillis, clock, ::endedElsewhere)
     /** The open sale the screen follows. */
     private var onScreen: OpenSale? = null
     private var job: Job? = null
@@ -158,11 +177,13 @@ class CheckoutController(
 
     /** The methods this phone offers, the last one used first. */
     fun methods(): List<PayMethod> {
+        val online = connected()
         val all = PayMethod.entries.filter {
             when (it) {
-                PayMethod.CREDIT, PayMethod.DEBIT -> !cardsOff
-                PayMethod.PIX -> true
-                PayMethod.CRYPTO -> cryptoOffer() != null
+                PayMethod.CREDIT, PayMethod.DEBIT -> online && !cardsOff
+                PayMethod.PIX -> online || pixCode() != null
+                PayMethod.CASH -> journal() != null
+                PayMethod.CRYPTO -> online && cryptoOffer() != null
             }
         }
         val last = memory.last?.takeIf { it in all } ?: return all
@@ -198,7 +219,7 @@ class CheckoutController(
         choose(last)
     }
 
-    private fun choosing(amount: Money) = CheckoutState.ChoosingMethod(amount, methods(), cardsOff)
+    private fun choosing(amount: Money) = CheckoutState.ChoosingMethod(amount, methods(), cardsOff, offline = !connected())
 
     /** Tap 2: the method. Credit in parcelas when installments > 1. */
     fun choose(method: PayMethod, installments: Int = 1) {
@@ -212,6 +233,7 @@ class CheckoutController(
             PayMethod.CREDIT -> card(EmvApplication.CREDIT, installments)
             PayMethod.DEBIT -> card(EmvApplication.DEBIT)
             PayMethod.PIX -> pix()
+            PayMethod.CASH -> cash()
             PayMethod.CRYPTO -> crypto()
         }
     }
@@ -222,12 +244,9 @@ class CheckoutController(
         _state.value = entering(amountOf(_state.value))
     }
 
-    private fun log(type: String, intentId: String, amount: Money, vararg extra: Pair<String, String>) {
+    private fun log(type: String, amount: Money, vararg fields: Pair<String, String>) {
         val j = journal() ?: return
-        runCatching {
-            j.append(type, JsonObject(mapOf("payment_intent_id" to JsonPrimitive(intentId), "amount" to Journal.amount(amount.centavos)) +
-                extra.associate { (k, v) -> k to JsonPrimitive(v) }))
-        }
+        runCatching { j.append(type, JsonObject(mapOf("amount" to Journal.amount(amount.centavos)) + fields.associate { (k, v) -> k to JsonPrimitive(v) })) }
     }
 
     fun nextSale() {
@@ -267,7 +286,7 @@ class CheckoutController(
     /**
      * "Cancelar venda" on the result screen, instead of a confirmation on every right sale
      * (docs/06 §5): a card sale is reversed on its day and refunded after it; a Pix sale, which
-     * cannot be reversed, is refunded to the payer.
+     * cannot be reversed, is refunded to the payer; a sale in cash is taken off the journal's count.
      */
     fun cancelSale() {
         val sale = when (val s = _state.value) {
@@ -276,6 +295,11 @@ class CheckoutController(
             else -> return
         }
         autoReturn?.cancel()
+        if (sale.paidWith == PayMethod.CASH) {
+            val undone = runCatching { checkNotNull(journal()).undoCashSale(sale.intentId) }.isSuccess
+            _state.value = CheckoutState.Cancelled(sale.amount, undone, if (undone) Wording.CASH_UNDONE else Wording.CASH_KEPT, sale.takeIf { !undone })
+            return
+        }
         if (sale.paidWith == PayMethod.CRYPTO) {
             // Crypto goes back only to an address the customer gives, and its price has moved.
             _state.value = CheckoutState.Cancelled(sale.amount, false, CRYPTO_RETURN)
@@ -401,20 +425,53 @@ class CheckoutController(
         val amount = s.amount
         _state.value = CheckoutState.Preparing(amount)
         job = scope.launch {
-            try {
+            val (sale, code) = try {
                 val authed = api()
-                val created = authed.createIntent(IntentCreate(amount = amount.centavos, paymentMethodTypes = listOf("pix")))
+                val created = authed.createIntent(IntentCreate(amount = amount.centavos, paymentMethodTypes = listOf("pix")), answerMillis)
                 val sale = open(OpenSale(created.id, amount.centavos, PayMethod.PIX, clock.now()))
-                val confirmed = authed.confirmPix(created.id)
+                val confirmed = authed.confirmPix(created.id, answerMillis)
                 val code = confirmed.nextAction?.brCode ?: return@launch noCharge(amount, "O Pix não está disponível agora. Nenhum valor foi cobrado. Use o cartão.")
                 val decoded = BrCode.decode(code) // a corrupt or foreign code is never shown to the customer
                 if (decoded.amount != null && decoded.amount != amount.decimal()) return@launch noCharge(amount, "O QR Code não confere com o valor. Nenhum valor foi cobrado.")
-                awaitPayment(sale, CheckoutState.PixQr(amount, created.id, code))
+                sale to code
             } catch (e: Exception) {
                 ensureActive()
-                noCharge(amount, stopped(e) ?: "Não foi possível gerar o Pix agora. Nenhum valor foi cobrado. Tente de novo.")
+                leave() // a charge that was made after all: nobody will see its code
+                val shop = pixCode()?.takeIf { unanswered(e) && amount.centavos <= it.maxAmount }
+                    ?: return@launch fail(amount, stopped(e) ?: "Não foi possível gerar o Pix agora. Nenhum valor foi cobrado. Tente de novo.")
+                return@launch pixByCode(amount, shop)
             }
+            awaitPayment(sale, CheckoutState.PixQr(amount, sale.intentId, code))
         }
+    }
+
+    /** The platform did not answer, or the phone has no session to ask with; a refusal is an answer. */
+    private fun unanswered(e: Exception): Boolean = !connected() || e is IOException || (e is ApiException && e.status >= 500)
+
+    /**
+     * Pix without the platform (docs/02 §4.4): a static code with an identifier no other sale has.
+     * The customer pays it from their own phone; this one hears of it once there is a connection.
+     */
+    private suspend fun pixByCode(amount: Money, shop: PixCode) {
+        val txid = BrCode.saleTxid(shop)
+        val sale = open(OpenSale(txid, amount.centavos, PayMethod.PIX, clock.now(), byCode = true))
+        log("pix_static_shown", amount, "txid" to txid)
+        awaitPayment(sale, CheckoutState.StaticQr(amount, BrCode.static(shop, txid, amount.centavos)))
+    }
+
+    /** "Vi o Pix feito": the cashier saw it on the customer's phone and goes on; the keypad says when it has come. */
+    fun sawThePix() {
+        val sale = onScreen?.takeIf { it.byCode } ?: return
+        onScreen = null
+        openSales.release(sale.intentId)
+        nextSale()
+    }
+
+    /** A sale in cash: the phone's journal keeps it, and needs no connection for that (docs/03 §7.1). */
+    fun cash() {
+        val s = _state.value as? CheckoutState.ChoosingMethod ?: return
+        val entry = runCatching { checkNotNull(journal()).cashSale(s.amount.centavos) }.getOrNull() ?: return fail(s.amount, Wording.CASH_NOT_KEPT)
+        show(CheckoutState.Approved(s.amount, PayMethod.CASH.label, null, null, false, intentId = entry.id, paidWith = PayMethod.CASH))
     }
 
     /** A crypto charge: the customer sends a stablecoin; the merchant receives reais (docs/09). */
@@ -455,13 +512,14 @@ class CheckoutController(
                 when {
                     step != null -> CheckoutState.Arriving(sale.amount, step, offline = !heard)
                     it is CheckoutState.PixQr -> it.copy(offline = !heard)
+                    it is CheckoutState.StaticQr -> it.copy(offline = !heard)
                     it is CheckoutState.CryptoQr -> it.copy(offline = !heard)
                     else -> it
                 }
             }
         }
         val end = qrEnd(sale.copy(step = openSales.step(sale.intentId)), pi)
-        close(sale, qrResult(end))
+        close(sale, qrResult(end), pi)
         show(end)
     }
 
@@ -479,8 +537,8 @@ class CheckoutController(
     }
 
     /** The sale on screen has ended: its result goes to the journal. */
-    private fun close(sale: OpenSale, result: String) {
-        logResult(sale, result)
+    private fun close(sale: OpenSale, result: String, pi: PaymentIntent? = null) {
+        logResult(sale, result, pi)
         openSales.done(sale.intentId)
         onScreen = null
     }
@@ -502,7 +560,7 @@ class CheckoutController(
             if (!sale.logged) logResult(sale, journalResult(r.status))
             return cardEnd(sale, r)
         }
-        return qrEnd(sale, pi).also { if (!sale.logged) logResult(sale, qrResult(it)) }
+        return qrEnd(sale, pi).also { if (!sale.logged) logResult(sale, qrResult(it), pi) }
     }
 
     /** On the keypad: opens the result of a sale that ended meanwhile, or takes its card away when nothing was sold. */
@@ -513,8 +571,11 @@ class CheckoutController(
         if (end is CheckoutState.Approved) _state.value = end
     }
 
-    private fun logResult(sale: OpenSale, result: String) =
-        log("auth_result", sale.intentId, sale.amount, *listOfNotNull("result" to result, sale.stan?.let { "stan" to it }).toTypedArray())
+    /** A static code's entry names the payment it brought; a code nobody paid has none, and no result. */
+    private fun logResult(sale: OpenSale, result: String, pi: PaymentIntent? = null) {
+        if (!sale.byCode) return log("auth_result", sale.amount, "payment_intent_id" to sale.intentId, "result" to result, *listOfNotNull(sale.stan?.let { "stan" to it }).toTypedArray())
+        if (pi != null && pi.id.isNotEmpty()) log("auth_result", Money(pi.amount), "payment_intent_id" to pi.id, "result" to result, "txid" to sale.intentId)
+    }
 
     /** The sentence for a sale refused because operations stopped this version; null for another failure. */
     private fun stopped(e: Exception): String? = when {
@@ -575,13 +636,14 @@ class CheckoutController(
         private fun qrEnd(sale: OpenSale, pi: PaymentIntent): CheckoutState = when (pi.status) {
             "processing" -> CheckoutState.Reviewing(sale.amount, CRYPTO_REVIEW)
             "canceled", "failed" -> CheckoutState.Declined(sale.amount, when {
+                sale.byCode -> Wording.CODE_UNPAID
                 sale.method == PayMethod.PIX -> "O Pix expirou sem pagamento. Nenhum valor entrou. Gere um novo QR Code."
                 pi.latestAttempt?.status == "blocked" -> Wording.BLOCKED
                 sale.step != null -> Wording.UNCONFIRMED
                 else -> "A cobrança em cripto expirou sem pagamento. Nenhum valor entrou. Gere outra."
             })
-            else -> CheckoutState.Approved(sale.amount, sale.label.ifEmpty { sale.method.label }, pi.receipt?.claimUrl, null, true,
-                intentId = sale.intentId, paidWith = sale.method)
+            else -> CheckoutState.Approved(if (sale.byCode) Money(pi.amount) else sale.amount, sale.label.ifEmpty { sale.method.label }, pi.receipt?.claimUrl, null, true,
+                intentId = pi.id, paidWith = sale.method, note = if (sale.byCode && pi.amount != sale.centavos) Wording.otherAmount(sale.amount) else null)
         }
 
         private fun qrResult(end: CheckoutState): String = when (end) {
@@ -608,6 +670,7 @@ class CheckoutController(
             is CheckoutState.Authorizing -> s.amount
             is CheckoutState.Checking -> Money.zero() // it may have been charged: the next sale starts afresh
             is CheckoutState.PixQr -> s.amount
+            is CheckoutState.StaticQr -> s.amount
             is CheckoutState.CryptoQr -> s.amount
             is CheckoutState.Approved -> Money.zero()
             is CheckoutState.Undoing -> Money.zero()

@@ -137,6 +137,30 @@ data class PaymentIntent(
     @SerialName("latest_attempt") val latestAttempt: Attempt? = null,
 )
 
+/** A page of payments, the newest first. */
+@Serializable
+data class PaymentIntents(val data: List<PaymentIntent>, @SerialName("has_more") val hasMore: Boolean = false)
+
+/**
+ * What a shop's static Pix codes are made of, and the one for its counter (docs/02 §8.9). The
+ * phone keeps it, to sell while the platform cannot be reached.
+ */
+@Serializable
+data class PixCode(
+    /** The Pix key of every code, the platform's. */
+    val key: String,
+    /** What tells the payer which shop it is. */
+    val description: String = "",
+    @SerialName("merchant_name") val merchantName: String,
+    @SerialName("merchant_city") val merchantCity: String,
+    /** The txid of the counter's code, and the start of the txid of a code for one sale. */
+    @SerialName("txid_prefix") val txidPrefix: String,
+    /** The most one payment may be, in centavos. */
+    @SerialName("max_amount") val maxAmount: Long,
+    /** The code for the counter: the customer types the amount. */
+    @SerialName("br_code") val brCode: String,
+)
+
 /** The card of a payment and, when it failed, why. */
 @Serializable
 data class Attempt(
@@ -444,6 +468,8 @@ data class DaySummary(
     val net: Long = 0,
     @SerialName("average_ticket") val averageTicket: Long = 0,
     @SerialName("by_method") val byMethod: List<MethodTotal> = emptyList(),
+    /** What the shop's phones wrote down as sold for cash; no other total counts it. */
+    val cash: CashTotal = CashTotal(),
     /** The gross captured in each hour, 0 to 23. */
     val hourly: List<Long> = emptyList(),
     @SerialName("last_week") val lastWeek: LastWeek? = null,
@@ -453,6 +479,12 @@ data class DaySummary(
 
 @Serializable
 data class MethodTotal(val method: String, val sales: Long = 0, val gross: Long = 0)
+
+/** Sales paid in cash, without those taken back. */
+@Serializable
+data class CashTotal(val sales: Long = 0, val gross: Long = 0) {
+    operator fun plus(o: CashTotal) = CashTotal(sales + o.sales, gross + o.gross)
+}
 
 @Serializable
 data class LastWeek(
@@ -492,6 +524,7 @@ data class PeriodSummary(
     val net: Long = 0,
     @SerialName("average_ticket") val averageTicket: Long = 0,
     @SerialName("by_method") val byMethod: List<MethodTotal> = emptyList(),
+    val cash: CashTotal = CashTotal(),
     val daily: List<DayTotal> = emptyList(),
     val previous: PreviousPeriod,
 )

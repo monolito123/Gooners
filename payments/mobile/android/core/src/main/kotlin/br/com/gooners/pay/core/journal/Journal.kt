@@ -1,5 +1,7 @@
 package br.com.gooners.pay.core.journal
 
+import br.com.gooners.pay.core.Money
+import br.com.gooners.pay.core.api.CashTotal
 import br.com.gooners.pay.core.api.Clock
 import br.com.gooners.pay.core.api.SystemClock
 import br.com.gooners.pay.core.nostr.CanonicalJson
@@ -12,8 +14,12 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
@@ -132,6 +138,48 @@ class Journal(
         save(state.copy(entries = entries))
     }
 
+    /** A sale paid in cash. The entry's ID is what takes it back. */
+    fun cashSale(centavos: Long): Event = append(CASH_SALE, JsonObject(mapOf("amount" to amount(centavos))))
+
+    /** Takes a cash sale back. */
+    fun undoCashSale(id: String): Event = append(CASH_VOIDED, JsonObject(mapOf("voids" to JsonPrimitive(id))))
+
+    /** A cash sale this phone wrote down. */
+    data class CashSale(val id: String, val amount: Money, val at: Instant)
+
+    private data class Cash(val sale: CashSale, val counted: Boolean, val undone: Boolean, val undoneCounted: Boolean)
+
+    /** The cash sales from one Brasília day to another, with what the platform has heard of each. */
+    @Synchronized
+    private fun cash(from: LocalDate, to: LocalDate): List<Cash> {
+        val undone = HashMap<String, Boolean>()
+        val sales = ArrayList<Pair<Entry, Long>>()
+        for (e in state.entries) {
+            if (CASH_SALE !in e.event.content) continue // of either type: the name of one starts the other's
+            val c = json.parseToJsonElement(e.event.content).jsonObject
+            when (c["type"]?.jsonPrimitive?.content) {
+                CASH_SALE -> c["amount"]?.jsonObject?.get("value")?.jsonPrimitive?.longOrNull?.let { sales += e to it }
+                CASH_VOIDED -> c["voids"]?.jsonPrimitive?.content?.let { undone[it] = undone[it] == true || e.uploaded }
+            }
+        }
+        return sales.map { (e, centavos) ->
+            Cash(CashSale(e.event.id, Money(centavos), Instant.ofEpochSecond(e.event.createdAt)), e.uploaded, e.event.id in undone, undone[e.event.id] == true)
+        }.filter { it.sale.at.atZone(BRASILIA).toLocalDate() in from..to }
+    }
+
+    /** What this phone sold for cash and did not take back, the newest first. */
+    fun cashSales(from: LocalDate, to: LocalDate): List<CashSale> = cash(from, to).filter { !it.undone }.map { it.sale }.reversed()
+
+    /** What the platform's cash total for those days lacks: what this phone has not uploaded yet. */
+    fun cashNotCounted(from: LocalDate, to: LocalDate): CashTotal = cash(from, to).fold(CashTotal()) { sum, c ->
+        val counts = c.counted && !c.undoneCounted
+        when {
+            !c.undone && !counts -> sum + CashTotal(1, c.sale.amount.centavos)
+            c.undone && counts -> sum + CashTotal(-1, -c.sale.amount.centavos)
+            else -> sum
+        }
+    }
+
     val head: String? get() = state.head
     val lastSeq: Long get() = state.seq
     val unsignedCount: Int @Synchronized get() = state.entries.count { it.event.sig.isEmpty() }
@@ -139,6 +187,9 @@ class Journal(
 
     companion object {
         const val KIND = 7714
+        private const val CASH_SALE = "cash_sale"
+        private const val CASH_VOIDED = "cash_sale_voided"
+        private val BRASILIA = ZoneId.of("America/Sao_Paulo")
         const val MAX_BATCH = 500
         private const val KEEP_UPLOADED = 1000
 

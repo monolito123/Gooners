@@ -21,6 +21,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/btcsuite/btcd/btcec/v2/schnorr"
 
@@ -144,9 +145,9 @@ func main() {
 	}
 	v["canonical_json"] = canon
 
-	// A terminal journal (kind 7714): hash-chained entries signed by the device key. The last
-	// three are written without a connection: a Pix code of the phone's own, a cash sale, and the
-	// same sale undone.
+	// A terminal journal (kind 7714): hash-chained entries signed by the device key. After the
+	// tap come three written without a connection (a Pix code of the phone's own, a cash sale, and
+	// the same sale undone), then what the phone finds once it is back: the payment of that code.
 	var chain []map[string]any
 	prev := any(nil)
 	brl := func(centavos int64) map[string]any {
@@ -158,6 +159,7 @@ func main() {
 		{"type": "pix_static_shown", "txid": "GPA43WG9TM7C7K3M9QZ2AB", "amount": brl(4500), "local_time": "2026-10-29T14:51:30-03:00"},
 		{"type": "cash_sale", "amount": brl(1250), "local_time": "2026-10-29T14:53:02-03:00"},
 		{"type": "cash_sale_voided", "local_time": "2026-10-29T14:53:09-03:00"},
+		{"type": "auth_result", "payment_intent_id": "pi_01JBK4QF2M9V7T3X5R8N0C6HDA", "amount": brl(4500), "result": "approved", "txid": "GPA43WG9TM7C7K3M9QZ2AB", "local_time": "2026-10-29T14:58:40-03:00"},
 	} {
 		f["v"], f["seq"], f["prev"], f["app"] = 1, i+1, prev, map[string]any{"version": "0.1.0"}
 		if f["type"] == "cash_sale_voided" {
@@ -165,7 +167,9 @@ func main() {
 		}
 		content, err := nostr.CanonicalJSON(f)
 		must(err)
-		ev := &nostr.Event{CreatedAt: int64(1793295000 + 60*i), Kind: 7714, Tags: [][]string{{"merchant", root.PubHex}}, Content: content}
+		at, err := time.Parse(time.RFC3339, f["local_time"].(string))
+		must(err)
+		ev := &nostr.Event{CreatedAt: at.Unix(), Kind: 7714, Tags: [][]string{{"merchant", root.PubHex}}, Content: content}
 		var a [32]byte
 		copy(a[:], det(fmt.Sprintf("journal/%d", i+1)))
 		must(ev.Sign(device, &a))

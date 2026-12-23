@@ -1,6 +1,7 @@
 package br.com.gooners.pay.core.wording
 
 import br.com.gooners.pay.core.Money
+import br.com.gooners.pay.core.api.CashTotal
 import br.com.gooners.pay.core.api.Conversion
 import br.com.gooners.pay.core.api.InvestmentOrder
 import br.com.gooners.pay.core.api.Payout
@@ -81,6 +82,41 @@ object Wording {
 
     /** Under a QR code while there is no connection. */
     const val QR_OFFLINE = "Sem resposta da goonersPAY. O cliente pode pagar mesmo assim; a tela muda quando a conexão voltar."
+
+    /** The phone cannot reach the platform (docs/05 §2.5): what goes on without it, and how to come back. */
+    fun offline(pix: Boolean): String = if (pix) "Sem resposta da goonersPAY. O cartão precisa da internet; Pix e dinheiro continuam."
+        else "Sem resposta da goonersPAY. Cartão e Pix precisam da internet; dinheiro continua."
+    const val BACK_ONLINE = "A goonersPAY voltou a responder. Conecte para vender no cartão e ver seu dinheiro."
+    const val STILL_OFFLINE = "Ainda sem resposta da goonersPAY. Confira a internet deste celular."
+    const val OFFLINE_SHEET = "O cartão precisa da internet. Para conectar, volte ao teclado."
+    const val NO_SESSION = "Sem conexão com a goonersPAY. Toque em Conectar e tente de novo."
+
+    /** Pix by a static code, made on the phone (docs/02 §4.4): on screen, then on the keypad. */
+    const val CODE_CHECK = "Este celular não vê o pagamento chegar. Confira no app do banco do cliente, não em foto: Pix feito (agendado não vale), valor certo e hora de agora."
+    const val CODE_WATCHED = "A goonersPAY voltou a responder: a tela muda sozinha quando o Pix chegar."
+    const val CODE_WAITING = "Pix por código, a confirmar. O app avisa aqui quando ele chegar."
+    const val CODE_MISSING = "Este Pix ainda não chegou. O cliente pode ter só agendado o pagamento. O app continua procurando."
+    const val CODE_PAID = "O Pix chegou, e a venda está confirmada."
+    fun codesWaiting(n: Int, total: Money): String = "$n Pix por código a confirmar, ${total.format()} no total. O app avisa aqui quando chegarem."
+    fun codesPaid(n: Int, total: Money): String = "$n Pix por código chegaram, ${total.format()} no total."
+    const val CODE_UNPAID = "Este Pix não chegou em um dia. Nenhum valor entrou por este código. Se o cliente mostrou o comprovante, fale com o suporte."
+    /** The code for the shop's counter, as in the console. */
+    const val COUNTER_CODE = "Imprima e deixe no caixa. O cliente digita o valor no app do banco, e cada Pix vira uma venda, aqui e nos outros celulares. " +
+        "Confira o valor antes de entregar: quem paga escolhe quanto."
+    fun otherAmount(asked: Money): String = "O cliente pagou um valor diferente do pedido, que era ${asked.format()}."
+
+    /** A sale in cash (docs/03 §7.1). */
+    const val CASH_UNDONE = "Venda em dinheiro desfeita. Devolva o valor ao cliente."
+    const val CASH_KEPT = "Não deu para desfazer a venda neste celular. Ela continua anotada."
+    fun undoCash(amount: Money, time: String): String = "Desfazer a venda de ${amount.format()} em dinheiro, das $time? Ela sai do total do dia."
+    const val CASH_NOT_KEPT = "Não deu para anotar a venda neste celular. Tente de novo."
+
+    /** Before the phone is unpaired: what is lost with its keys. unsent: the cash sales only this phone knows of. */
+    fun unpair(owner: Boolean, unsent: CashTotal): String = listOfNotNull(
+        "As chaves deste aparelho serão apagadas.",
+        "Sem a chave raiz anotada, você não poderá autorizar novos aparelhos.".takeIf { owner },
+        "Vendas em dinheiro que a goonersPAY ainda não recebeu se perdem: ${Money(unsent.gross).format()}. Para guardá-las, conecte antes.".takeIf { unsent.sales > 0 },
+    ).joinToString(" ")
 
     /** A crypto payment the customer has sent, by the step it is at (Attempt.status, docs/02 §11.1). */
     fun arrivingTitle(step: String?): String = if (step == "selling") "Pagamento recebido" else "Aguardando a rede"

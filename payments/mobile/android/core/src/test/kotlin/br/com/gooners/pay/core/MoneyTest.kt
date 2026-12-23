@@ -53,6 +53,14 @@ class MoneyTest {
         assertTrue(w.calm(422, "insufficient funds: the wallet holds less than 10").startsWith("Saldo insuficiente."))
         assertEquals("Quantia pequena demais. Nada foi cobrado. O mínimo na corretora é 0,00001 BTC e R$ 10,00.",
             w.calm(422, "invalid request: the amount is too small to convert: the exchange trades at least 0.00001 BTC and R$ 10.00"))
+        // Without the platform.
+        assertEquals("Sem resposta da goonersPAY. O cartão precisa da internet; Pix e dinheiro continuam.", w.offline(pix = true))
+        assertEquals("Sem resposta da goonersPAY. Cartão e Pix precisam da internet; dinheiro continua.", w.offline(pix = false))
+        assertEquals("O cliente pagou um valor diferente do pedido, que era R$ 45,00.", w.otherAmount(Money(4_500)).replace('\u00a0', ' '))
+        assertEquals("As chaves deste aparelho serão apagadas.", w.unpair(false, br.com.gooners.pay.core.api.CashTotal()))
+        assertEquals("As chaves deste aparelho serão apagadas. Sem a chave raiz anotada, você não poderá autorizar novos aparelhos. " +
+            "Vendas em dinheiro que a goonersPAY ainda não recebeu se perdem: R$ 42,50. Para guardá-las, conecte antes.",
+            w.unpair(true, br.com.gooners.pay.core.api.CashTotal(2, 4_250)).replace('\u00a0', ' '))
         // What became of a conversion, of an order at B3 and of a payout.
         val bought = br.com.gooners.pay.core.api.Conversion("cv_1", "buy", "BTC", "0.00143", 50_000, 500, 0, 50_500, "350000", status = "executed", expiresAt = "")
         assertEquals("Comprado: 0,00143 BTC.", w.conversion(bought))

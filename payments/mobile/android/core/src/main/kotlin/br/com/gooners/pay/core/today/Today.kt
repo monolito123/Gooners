@@ -1,5 +1,6 @@
 package br.com.gooners.pay.core.today
 
+import br.com.gooners.pay.core.api.CashTotal
 import br.com.gooners.pay.core.api.DaySummary
 import br.com.gooners.pay.core.api.MethodTotal
 import br.com.gooners.pay.core.api.PeriodSummary
@@ -165,11 +166,17 @@ object Today {
         val shares: List<Int>,
         val waitingCount: Long,
         val waitingAmount: Long,
+        /** Sold for cash, by the phones' own records: apart from everything else here. */
+        val cash: CashTotal,
         val empty: String,
     )
 
-    /** A day by hour, against the same weekday last week. */
-    fun dayView(d: DaySummary, today: Boolean): SalesView {
+    /** After the amount sold for cash: "em dinheiro (4 vendas), pelo que os celulares anotaram. Fora dos totais acima." */
+    fun cash(c: CashTotal): String =
+        "em dinheiro (${if (c.sales == 1L) "1 venda" else "${c.sales} vendas"}), pelo que os celulares anotaram. Fora dos totais acima."
+
+    /** A day by hour, against the same weekday last week. uncounted: this phone's cash sales the platform has not heard of. */
+    fun dayView(d: DaySummary, today: Boolean, uncounted: CashTotal = CashTotal()): SalesView {
         val lw = d.lastWeek
         val buckets = d.hourly.ifEmpty { List(24) { 0L } }
         val compare = lw?.hourly?.takeIf { it.size == buckets.size }.orEmpty()
@@ -189,13 +196,13 @@ object Today {
             axis = axis(buckets.size),
             ticks = ticks(maxOf(buckets.maxOrNull() ?: 0, compare.maxOrNull() ?: 0)),
             byMethod = parts, shares = shares(parts.map { it.gross }),
-            waitingCount = d.waiting.count, waitingAmount = d.waiting.amount,
+            waitingCount = d.waiting.count, waitingAmount = d.waiting.amount, cash = d.cash + uncounted,
             empty = if (today) "Nenhuma venda ainda hoje. A primeira aparece aqui na hora." else "Nenhuma venda neste dia.",
         )
     }
 
     /** A period by day, against the period just before. */
-    fun periodView(p: PeriodSummary, today: LocalDate): SalesView {
+    fun periodView(p: PeriodSummary, today: LocalDate, uncounted: CashTotal = CashTotal()): SalesView {
         val endsToday = p.to == today.toString()
         val buckets = p.daily.map { it.gross }
         val compare = p.previous.daily.takeIf { it.size == buckets.size }.orEmpty()
@@ -217,7 +224,7 @@ object Today {
             axis = axis(buckets.size),
             ticks = ticks(maxOf(buckets.maxOrNull() ?: 0, compare.maxOrNull() ?: 0)),
             byMethod = parts, shares = shares(parts.map { it.gross }),
-            waitingCount = 0, waitingAmount = 0,
+            waitingCount = 0, waitingAmount = 0, cash = p.cash + uncounted,
             empty = "Nenhuma venda nestes ${p.days} dias.",
         )
     }

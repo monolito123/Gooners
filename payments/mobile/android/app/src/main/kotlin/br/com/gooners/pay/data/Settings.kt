@@ -2,6 +2,7 @@ package br.com.gooners.pay.data
 
 import android.content.Context
 import androidx.core.content.edit
+import br.com.gooners.pay.core.api.PixCode
 import br.com.gooners.pay.core.auth.DeviceList
 import br.com.gooners.pay.core.checkout.MethodMemory
 import br.com.gooners.pay.core.checkout.PayMethod
@@ -83,6 +84,11 @@ class Settings(context: Context) {
     var acceptsCrypto: Boolean
         get() = prefs.getBoolean("accepts_crypto", false)
         set(v) = prefs.edit { putBoolean("accepts_crypto", v) }
+
+    /** What the shop's static Pix codes are made of, for sales while the platform does not answer (docs/05 §2.5). */
+    var pixCode: PixCode?
+        get() = prefs.getString("pix_code", null)?.let { runCatching { Json.decodeFromString(PixCode.serializer(), it) }.getOrNull() }
+        set(v) = prefs.edit { if (v == null) remove("pix_code") else putString("pix_code", Json.encodeToString(PixCode.serializer(), v)) }
 
     /** The sales without an end yet, on disk before a card is sent (docs/05 §2.3). */
     val sales = object : SaleMemory {

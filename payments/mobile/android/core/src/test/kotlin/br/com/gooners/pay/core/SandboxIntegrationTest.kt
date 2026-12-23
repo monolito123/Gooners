@@ -311,6 +311,43 @@ class SandboxIntegrationTest {
         withTimeout(10_000) { controller.openSales.list.first { it.isEmpty() } } // taken away, so canceled at the platform
         assertEquals("canceled", authed.intent(qr.intentId).status)
 
+        // Without the platform (docs/05 §2.5): the phone makes the Pix code itself, the customer pays it at
+        // their bank, and the phone finds the sale once it can ask. Cash goes in the journal; one sale is undone.
+        val shop = authed.pixCode(null)!!
+        assertEquals("Padaria Kotlin", shop.merchantName)
+        var up = false
+        val alone = CheckoutController({ if (up) authed else error("no session") }, { error("no reader") }, { error("no card") }, this, pixPollMillis = 200,
+            journal = { journal }, connected = { up }, pixCode = { shop })
+        fun sellAlone(centavos: Long, method: PayMethod) {
+            alone.set(Money(centavos))
+            alone.charge()
+            assertEquals(listOf(PayMethod.PIX, PayMethod.CASH), alone.methods().sorted())
+            alone.choose(method)
+        }
+        sellAlone(4_500, PayMethod.PIX)
+        val static = withTimeout(5_000) { alone.state.first { it is CheckoutState.StaticQr } } as CheckoutState.StaticQr
+        fun customerPays(brCode: String) = http.newCall(Request.Builder().url("$base/v1/sandbox/pix/payments").header("Authorization", "Bearer $apiKey").header("Idempotency-Key", UUID.randomUUID().toString())
+            .post("""{"br_code":"$brCode"}""".toRequestBody("application/json".toMediaType())).build()).execute().use { it.code to Json.parseToJsonElement(it.body.string()).jsonObject }
+        val (status, sale) = customerPays(static.brCode)
+        assertEquals("$sale", 200, status)
+        alone.sawThePix()
+        val before = authed.daySummary()
+        sellAlone(1_250, PayMethod.CASH)
+        alone.nextSale()
+        sellAlone(9_900, PayMethod.CASH)
+        alone.cancelSale()
+        assertTrue((alone.state.value as CheckoutState.Cancelled).done)
+        alone.nextSale()
+        up = true
+        alone.openSales.nudge()
+        val found = withTimeout(10_000) { alone.openSales.list.first { l -> l.any { it.end != null } } }.single()
+        alone.see(found)
+        val byCode = alone.state.value as CheckoutState.Approved
+        assertEquals(sale["id"]!!.jsonPrimitive.content, byCode.intentId)
+        assertTrue(byCode.amount == Money(4_500) && byCode.claimUrl!!.contains("#k="))
+        val here = java.time.LocalDate.parse(before.date)
+        assertEquals(1_250L, journal.cashNotCounted(here, here).gross)
+
         // The journal: signed with the key unwrapped for login, uploaded in order, linked from the sale.
         journal.signPending(device)
         val sent = journal.toUpload()
@@ -324,6 +361,10 @@ class SandboxIntegrationTest {
         val evidence = http.newCall(Request.Builder().url("$base/v1/payment-intents/$saleId/journal").header("Authorization", "Bearer $apiKey").build())
             .execute().use { Json.parseToJsonElement(it.body.string()).jsonObject["data"]!!.jsonArray.size }
         assertEquals(2, evidence) // tap_started and auth_result: the device's own signed view of the sale
+        assertEquals(before.cash.gross + 1_250, authed.daySummary().cash.gross) // the platform counts the cash now, and the phone adds nothing
+        assertEquals(0L, journal.cashNotCounted(here, here).gross)
+        alone.cancelSale() // a Pix by the phone's own code goes back as any other
+        assertEquals(Wording.RETURNED_PIX, (withTimeout(10_000) { alone.state.first { it is CheckoutState.Cancelled } } as CheckoutState.Cancelled).message)
 
         // The day at a glance counts the sale.
         val day = authed.daySummary()

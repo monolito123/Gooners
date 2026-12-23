@@ -370,9 +370,9 @@
       {
         "aux": "edfd65d3450ab5817438aaa9e7837a96727487fcc8d7a58bd53fce8308bd1c7a",
         "event": {
-          "id": "bc9d7a8570b5060a5453d08d76bd2b4f47815d81c6534451acf9052e78854f0f",
+          "id": "b7d974f11ceb2b34355d76bdf6c49c639d499de78041881e401af25a469129b8",
           "pubkey": "6a22e43cc9bdbefad7f47cfa31d2b4daa4a1762445b644305b8d9a90fb7edfe2",
-          "created_at": 1793295060,
+          "created_at": 1793295729,
           "kind": 7714,
           "tags": [
             [
@@ -381,7 +381,7 @@
             ]
           ],
           "content": "{\"amount\":{\"currency\":\"BRL\",\"exponent\":2,\"value\":12990},\"app\":{\"version\":\"0.1.0\"},\"local_time\":\"2026-10-29T14:42:09-03:00\",\"payment_intent_id\":\"pi_01JBK3Z9Y8X7W6V5T4S3R2Q1P0\",\"prev\":\"6e53d19d8c0c8ceee99735c1cdcb45e0b5889063fa2159725fc39cad4b167c9a\",\"seq\":2,\"terminal_id\":\"TP000418\",\"type\":\"tap_started\",\"v\":1}",
-          "sig": "2bda708e9abdeb3b8989b7391cb0127ba6fad7ae3196d539e746a5018e9ae9b54c4eda51740176d76682a66c00c988a568c75ca0b4c0b3aa8460d24a57537d3c"
+          "sig": "e132b5a494cdc136ff12873d47fce0fcc6e8814496029df2aa13ddcd1013fbbeaf9e666e77b7597b51c3244158f13bfd242653f1db3c4f7e9b39747333e89969"
         },
         "fields": {
           "amount": {
@@ -404,9 +404,9 @@
       {
         "aux": "f99bfa8ec730db77d7d4ed69837e7f2c0a6efcbe7e4089355414f6742542085d",
         "event": {
-          "id": "f3b9ee6cfc604eb126c256613905cd6c6061fbbcc3bf90a7ab94ef9c8510cdd8",
+          "id": "8790b269d192acd1aed1914266ed65e298e1a02beb48608d9603976bcdc4604c",
           "pubkey": "6a22e43cc9bdbefad7f47cfa31d2b4daa4a1762445b644305b8d9a90fb7edfe2",
-          "created_at": 1793295120,
+          "created_at": 1793296290,
           "kind": 7714,
           "tags": [
             [
@@ -414,8 +414,8 @@
               "f8a0ec16b67563d55336c381b5703960ef8b379c1e1a6ad2824efd26f1cfbfb0"
             ]
           ],
-          "content": "{\"amount\":{\"currency\":\"BRL\",\"exponent\":2,\"value\":4500},\"app\":{\"version\":\"0.1.0\"},\"local_time\":\"2026-10-29T14:51:30-03:00\",\"prev\":\"bc9d7a8570b5060a5453d08d76bd2b4f47815d81c6534451acf9052e78854f0f\",\"seq\":3,\"txid\":\"GPA43WG9TM7C7K3M9QZ2AB\",\"type\":\"pix_static_shown\",\"v\":1}",
-          "sig": "55e276313692e00b2b89d41b683830da2b3835a1f652f1d2de97eac3b35d2594788db24a6c96f497ba5a12bd6ff4b45cf5064a11f2e959cafd6ca65932c9607d"
+          "content": "{\"amount\":{\"currency\":\"BRL\",\"exponent\":2,\"value\":4500},\"app\":{\"version\":\"0.1.0\"},\"local_time\":\"2026-10-29T14:51:30-03:00\",\"prev\":\"b7d974f11ceb2b34355d76bdf6c49c639d499de78041881e401af25a469129b8\",\"seq\":3,\"txid\":\"GPA43WG9TM7C7K3M9QZ2AB\",\"type\":\"pix_static_shown\",\"v\":1}",
+          "sig": "e3d098f179ddf834a2f7bcb7e73cdd657fba054b28f217bcafbc76b52ecff43449efac7c86ab4dcb8a41619c417f46051d40d6e4278294c1bbb5ca983798f310"
         },
         "fields": {
           "amount": {
@@ -427,7 +427,7 @@
             "version": "0.1.0"
           },
           "local_time": "2026-10-29T14:51:30-03:00",
-          "prev": "bc9d7a8570b5060a5453d08d76bd2b4f47815d81c6534451acf9052e78854f0f",
+          "prev": "b7d974f11ceb2b34355d76bdf6c49c639d499de78041881e401af25a469129b8",
           "seq": 3,
           "txid": "GPA43WG9TM7C7K3M9QZ2AB",
           "type": "pix_static_shown",
@@ -437,9 +437,9 @@
       {
         "aux": "ae64c5f5a3fb12da97e12fc74e9f3802e0bd74b423cc1e6ee1a67806db537ed4",
         "event": {
-          "id": "44d6d4fca0084b2fe4f77e5d2e8bc649f78f69da053d696866199a4990ac6635",
+          "id": "f697ee63988af11d9624ae2e03389d941fd17bc8b95e98d23a9a450772bbd86a",
           "pubkey": "6a22e43cc9bdbefad7f47cfa31d2b4daa4a1762445b644305b8d9a90fb7edfe2",
-          "created_at": 1793295180,
+          "created_at": 1793296382,
           "kind": 7714,
           "tags": [
             [
@@ -447,8 +447,8 @@
               "f8a0ec16b67563d55336c381b5703960ef8b379c1e1a6ad2824efd26f1cfbfb0"
             ]
           ],
-          "content": "{\"amount\":{\"currency\":\"BRL\",\"exponent\":2,\"value\":1250},\"app\":{\"version\":\"0.1.0\"},\"local_time\":\"2026-10-29T14:53:02-03:00\",\"prev\":\"f3b9ee6cfc604eb126c256613905cd6c6061fbbcc3bf90a7ab94ef9c8510cdd8\",\"seq\":4,\"type\":\"cash_sale\",\"v\":1}",
-          "sig": "8045af90fbc591224535ff2df21995769e2007f2aa2388e43b83ebe33667c44670bd6b950caa7312cae8f87272fa50fdc3a51f3c2480bebeba63377cd2ca24d0"
+          "content": "{\"amount\":{\"currency\":\"BRL\",\"exponent\":2,\"value\":1250},\"app\":{\"version\":\"0.1.0\"},\"local_time\":\"2026-10-29T14:53:02-03:00\",\"prev\":\"8790b269d192acd1aed1914266ed65e298e1a02beb48608d9603976bcdc4604c\",\"seq\":4,\"type\":\"cash_sale\",\"v\":1}",
+          "sig": "d2e727e63975152d15574bfe2a919f396892d32c731ed31b2bd73840c6584b1220497008a69c218813413d0780c66f451a6845864741b634ccf6d2bae4e86bb5"
         },
         "fields": {
           "amount": {
@@ -460,7 +460,7 @@
             "version": "0.1.0"
           },
           "local_time": "2026-10-29T14:53:02-03:00",
-          "prev": "f3b9ee6cfc604eb126c256613905cd6c6061fbbcc3bf90a7ab94ef9c8510cdd8",
+          "prev": "8790b269d192acd1aed1914266ed65e298e1a02beb48608d9603976bcdc4604c",
           "seq": 4,
           "type": "cash_sale",
           "v": 1
@@ -469,9 +469,9 @@
       {
         "aux": "876b349c9002aa6ad33a3a014cb3c687b5cfc586bb316b17e31ef6ef5bfa611b",
         "event": {
-          "id": "f3b62a09b221f159b1de6539e9be7bec559549cd25e6e5badb66cc5504042812",
+          "id": "cf2507de20e4672d695b14142ab52abc2f9bbfffacbe43a5dcb94fff1a858cae",
           "pubkey": "6a22e43cc9bdbefad7f47cfa31d2b4daa4a1762445b644305b8d9a90fb7edfe2",
-          "created_at": 1793295240,
+          "created_at": 1793296389,
           "kind": 7714,
           "tags": [
             [
@@ -479,19 +479,54 @@
               "f8a0ec16b67563d55336c381b5703960ef8b379c1e1a6ad2824efd26f1cfbfb0"
             ]
           ],
-          "content": "{\"app\":{\"version\":\"0.1.0\"},\"local_time\":\"2026-10-29T14:53:09-03:00\",\"prev\":\"44d6d4fca0084b2fe4f77e5d2e8bc649f78f69da053d696866199a4990ac6635\",\"seq\":5,\"type\":\"cash_sale_voided\",\"v\":1,\"voids\":\"44d6d4fca0084b2fe4f77e5d2e8bc649f78f69da053d696866199a4990ac6635\"}",
-          "sig": "0f8dc70b41f4aa79096af6e42d167334267940982cd1fa5ff660ab86d51927021e9029f1e5961e8b5d993aaeba76a51646ffe803418cf5d98d302c16d427b57f"
+          "content": "{\"app\":{\"version\":\"0.1.0\"},\"local_time\":\"2026-10-29T14:53:09-03:00\",\"prev\":\"f697ee63988af11d9624ae2e03389d941fd17bc8b95e98d23a9a450772bbd86a\",\"seq\":5,\"type\":\"cash_sale_voided\",\"v\":1,\"voids\":\"f697ee63988af11d9624ae2e03389d941fd17bc8b95e98d23a9a450772bbd86a\"}",
+          "sig": "01cd180964cb96e0ddc8b97c4d879ca4023ec9b9361c6147ecf3fd309bda8033264ae0cc096f2b6aeab16bd4e547f219246c32f734a204afc39f9ac520521165"
         },
         "fields": {
           "app": {
             "version": "0.1.0"
           },
           "local_time": "2026-10-29T14:53:09-03:00",
-          "prev": "44d6d4fca0084b2fe4f77e5d2e8bc649f78f69da053d696866199a4990ac6635",
+          "prev": "f697ee63988af11d9624ae2e03389d941fd17bc8b95e98d23a9a450772bbd86a",
           "seq": 5,
           "type": "cash_sale_voided",
           "v": 1,
-          "voids": "44d6d4fca0084b2fe4f77e5d2e8bc649f78f69da053d696866199a4990ac6635"
+          "voids": "f697ee63988af11d9624ae2e03389d941fd17bc8b95e98d23a9a450772bbd86a"
+        }
+      },
+      {
+        "aux": "2e7dcd3d7e1bce68081127ff5bebae0ae20f7dff37e1491a0d970c39d57661d4",
+        "event": {
+          "id": "89dfe4123d6cabfdea63de392d42f5ad0a3c52a1387cf2d54e3cb0313673d0b1",
+          "pubkey": "6a22e43cc9bdbefad7f47cfa31d2b4daa4a1762445b644305b8d9a90fb7edfe2",
+          "created_at": 1793296720,
+          "kind": 7714,
+          "tags": [
+            [
+              "merchant",
+              "f8a0ec16b67563d55336c381b5703960ef8b379c1e1a6ad2824efd26f1cfbfb0"
+            ]
+          ],
+          "content": "{\"amount\":{\"currency\":\"BRL\",\"exponent\":2,\"value\":4500},\"app\":{\"version\":\"0.1.0\"},\"local_time\":\"2026-10-29T14:58:40-03:00\",\"payment_intent_id\":\"pi_01JBK4QF2M9V7T3X5R8N0C6HDA\",\"prev\":\"cf2507de20e4672d695b14142ab52abc2f9bbfffacbe43a5dcb94fff1a858cae\",\"result\":\"approved\",\"seq\":6,\"txid\":\"GPA43WG9TM7C7K3M9QZ2AB\",\"type\":\"auth_result\",\"v\":1}",
+          "sig": "8787d3eb89f4b2f76cc88aa446a7ea0a14e6f3c7020df99b6089f69530145cdab1aa1955e35126fcbb96376e99c0a42440cbb403627cbb3477f5bd654bc87fbf"
+        },
+        "fields": {
+          "amount": {
+            "currency": "BRL",
+            "exponent": 2,
+            "value": 4500
+          },
+          "app": {
+            "version": "0.1.0"
+          },
+          "local_time": "2026-10-29T14:58:40-03:00",
+          "payment_intent_id": "pi_01JBK4QF2M9V7T3X5R8N0C6HDA",
+          "prev": "cf2507de20e4672d695b14142ab52abc2f9bbfffacbe43a5dcb94fff1a858cae",
+          "result": "approved",
+          "seq": 6,
+          "txid": "GPA43WG9TM7C7K3M9QZ2AB",
+          "type": "auth_result",
+          "v": 1
         }
       }
     ],

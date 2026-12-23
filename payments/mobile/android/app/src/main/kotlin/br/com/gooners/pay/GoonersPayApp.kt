@@ -21,6 +21,7 @@ import br.com.gooners.pay.security.KeyVault
 import br.com.gooners.pay.security.PlayIntegrityTokens
 import br.com.gooners.pay.security.TerminalCertificates
 import br.com.gooners.pay.security.Unlocker
+import kotlinx.coroutines.flow.MutableStateFlow
 import java.io.File
 
 class GoonersPayApp : Application() {
@@ -48,11 +49,14 @@ class AppContainer(context: Context) {
         listOfNotNull("android/${BuildConfig.VERSION_CODE}", runCatching { reader() }.getOrNull()?.product).joinToString(" ")
     }
 
+    /** Whether the platform answered the last request (docs/05 §2.5). */
+    val reached = MutableStateFlow(true)
+
     fun api(url: String = settings.apiUrl): GoonersPayApi {
         val pins = BuildConfig.API_PINS.split(',').map { it.trim() }.filter { it.startsWith("sha256/") }
         val host = runCatching { java.net.URI(url).host }.getOrNull()
-        if (pins.isNotEmpty() && host == BuildConfig.PINNED_HOST) return GoonersPayApi(url, GoonersPayApi.defaultClient(host, pins), version = version)
-        return GoonersPayApi(url, version = version)
+        if (pins.isNotEmpty() && host == BuildConfig.PINNED_HOST) return GoonersPayApi(url, GoonersPayApi.defaultClient(host, pins), version = version, reached = reached)
+        return GoonersPayApi(url, version = version, reached = reached)
     }
 
     /**

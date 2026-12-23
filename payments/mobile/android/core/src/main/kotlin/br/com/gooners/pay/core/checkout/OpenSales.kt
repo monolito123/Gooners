@@ -2,8 +2,10 @@ package br.com.gooners.pay.core.checkout
 
 import br.com.gooners.pay.core.Money
 import br.com.gooners.pay.core.api.ApiException
+import br.com.gooners.pay.core.api.Clock
 import br.com.gooners.pay.core.api.GoonersPayApi
 import br.com.gooners.pay.core.api.PaymentIntent
+import br.com.gooners.pay.core.api.SystemClock
 import br.com.gooners.pay.core.wording.Wording
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -20,6 +22,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 import kotlinx.serialization.json.Json
+import java.io.IOException
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -33,6 +36,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 @Serializable
 data class OpenSale(
+    /** The payment's ID; of a static Pix code its txid, until the payment it brings says its own. */
     val intentId: String,
     val centavos: Long,
     val method: PayMethod,
@@ -48,6 +52,10 @@ data class OpenSale(
     val logged: Boolean = false,
     /** Where a crypto payment the customer has sent stands: confirming or selling (docs/02 §11.1). */
     val step: String? = null,
+    /** Pix by a static code the phone made, because the platform did not answer. */
+    val byCode: Boolean = false,
+    /** The platform says that the Pix of a static code has not come, long after it should have. */
+    val missing: Boolean = false,
     /** The checkout screen follows it. */
     @Transient val onScreen: Boolean = false,
     /** How it ended while the cashier was doing something else. */
@@ -67,8 +75,30 @@ data class OpenSale(
     }
 
     /** What the keypad says of it. */
-    val words: String get() = Wording.openSale(isCard, givenUp, end is CheckoutState.Approved,
-        (end as? CheckoutState.Declined)?.message ?: (end as? CheckoutState.Reviewing)?.message, step)
+    val words: String get() = when {
+        byCode && !givenUp && end is CheckoutState.Approved -> listOfNotNull(Wording.CODE_PAID, end.note).joinToString(" ")
+        byCode && end == null -> if (missing) Wording.CODE_MISSING else Wording.CODE_WAITING
+        else -> Wording.openSale(isCard, givenUp, end is CheckoutState.Approved,
+            (end as? CheckoutState.Declined)?.message ?: (end as? CheckoutState.Reviewing)?.message, step)
+    }
+}
+
+/**
+ * What the keypad shows of the open sales. Without a connection there may be dozens of static
+ * codes: those still to come make one card, and so do those that came as the cashier expected.
+ * One that should have come by now, or came in another amount, has a card of its own.
+ */
+data class KeypadSales(val waiting: List<OpenSale>, val paid: List<OpenSale>, val others: List<OpenSale>) {
+    companion object {
+        fun of(sales: List<OpenSale>): KeypadSales {
+            val shown = sales.filter { it.showsOnKeypad }
+            val waiting = shown.filter { it.byCode && it.end == null && !it.missing }.takeIf { it.size > 1 }.orEmpty()
+            val paid = shown.filter { it.byCode && !it.givenUp && it.end is CheckoutState.Approved && it.end.note == null }.takeIf { it.size > 1 }.orEmpty()
+            return KeypadSales(waiting, paid, shown - waiting.toSet() - paid.toSet())
+        }
+
+        fun total(sales: List<OpenSale>) = Money(sales.sumOf { it.centavos })
+    }
 }
 
 /** Keeps the open sales, as text, while the app is closed. A set text is on disk when set returns. */
@@ -81,13 +111,15 @@ class InMemorySales(@Volatile override var text: String = "") : SaleMemory
 /**
  * The open sales of this phone (docs/05 §2.3). The checkout follows the one on its screen; the
  * others are asked about until each has ended: a card whose answer was lost, a QR code taken
- * away without a connection, whatever was under way when the app was closed.
+ * away without a connection, a static code whose Pix this phone could not see, whatever was
+ * under way when the app was closed.
  */
 class OpenSales(
     private val api: () -> GoonersPayApi.Authed,
     private val memory: SaleMemory,
     private val scope: CoroutineScope,
     private val pollMillis: Long,
+    private val clock: Clock = SystemClock,
     /** What the result screen shows of a sale that ended. */
     private val ended: (OpenSale, PaymentIntent) -> CheckoutState,
 ) {
@@ -128,7 +160,8 @@ class OpenSales(
     fun add(s: OpenSale) = edit { it + s.copy(onScreen = true) }
 
     /** The cashier has seen how it ended. */
-    fun done(id: String) = edit { l -> l.filter { it.intentId != id } }
+    fun done(id: String) = done(setOf(id))
+    fun done(ids: Set<String>) = edit { l -> l.filter { it.intentId !in ids } }
 
     /** The cashier took the QR code away; the platform hears of it now, or once there is a connection. */
     fun giveUp(id: String) = change(id) { it.copy(givenUp = true, onScreen = false) }
@@ -149,6 +182,7 @@ class OpenSales(
     private suspend fun look(s: OpenSale, mayAsk: Boolean): PaymentIntent? {
         val a = api()
         check(mayAsk || a.live) { "the session expired" }
+        if (s.byCode) return byCode(s, a.paidWith(s.intentId))
         var pi = a.intent(s.intentId)
         if (pi.status == "requires_payment_method" || (s.givenUp && pi.status == "requires_action")) {
             // The card never reached the platform, or nobody wants this QR code paid. It ends
@@ -170,11 +204,26 @@ class OpenSales(
     }
 
     /**
+     * The payment a static code brought: the first one of the amount asked, or else the first (each
+     * other one is a sale of its own in Vendas). A Pix takes seconds, so one that has not come after
+     * a day never will.
+     */
+    private fun byCode(s: OpenSale, found: List<PaymentIntent>): PaymentIntent? {
+        val came = found.filter { it.status !in UNDECIDED } // the newest first
+        (came.lastOrNull { it.amount == s.centavos } ?: came.lastOrNull())?.let { return it }
+        val age = clock.now() - s.at
+        if (age > CODE_ENDS) return PaymentIntent(id = "", status = "canceled", amount = s.centavos, merchantId = "")
+        if (age > CODE_LATE && !s.missing) change(s.intentId) { it.copy(missing = true) }
+        return null
+    }
+
+    /**
      * Asks about the sale on screen until it has ended; [heard] says whether the platform
-     * answered. An expired session is renewed once; after that, only when the cashier taps.
+     * answered. An expired session is renewed once; after that, only when the cashier taps. A
+     * static code is there because the platform did not answer, so nobody is asked for a finger again.
      */
     suspend fun follow(s: OpenSale, heard: (Boolean) -> Unit): PaymentIntent {
-        var mayAsk = true
+        var mayAsk = !s.byCode
         var nudge = nudges.value
         while (true) {
             try {
@@ -206,15 +255,20 @@ class OpenSales(
     private suspend fun watch(sales: List<OpenSale>) {
         var mayAsk = tapped.getAndSet(false)
         var wait = pollMillis
+        var queue = sales
+        val asked = HashMap<String, Long>()
         while (true) {
-            for (s in sales) {
+            for ((i, s) in queue.withIndex()) {
                 currentCoroutineContext().ensureActive() // one of them ended: the others are watched anew
+                if (s.byCode && !due(s, asked[s.intentId])) continue
                 val pi = try {
-                    look(s, mayAsk) ?: continue
+                    look(s, mayAsk).also { asked[s.intentId] = clock.now() } ?: continue
                 } catch (e: Exception) {
                     currentCoroutineContext().ensureActive()
                     if (e is ApiException && e.status == 404) done(s.intentId) // this merchant has no such payment
-                    continue
+                    if (e !is IOException) continue
+                    queue = queue.drop(i + 1) + queue.take(i + 1) // no connection for this one, nor for the others now
+                    break
                 } finally {
                     mayAsk = false // the session is good now, or the finger was not given
                 }
@@ -227,10 +281,16 @@ class OpenSales(
         }
     }
 
+    /** A static code is asked about ever less often: its Pix comes within seconds, or perhaps never. */
+    private fun due(s: OpenSale, askedAt: Long?): Boolean = askedAt == null || clock.now().let { it - askedAt >= (it - s.at) / 20 }
+
     private companion object {
         val json = Json { ignoreUnknownKeys = true }
         val ARRIVING = setOf("confirming", "selling")
         val UNDECIDED = setOf("requires_payment_method", "requires_confirmation", "requires_action", "processing", "authorized")
         const val MAX_WAIT_MILLIS = 15_000L
+        /** After so many seconds a Pix by a static code should have come, and after so many it never will. */
+        const val CODE_LATE = 10 * 60L
+        const val CODE_ENDS = 24 * 3600L
     }
 }

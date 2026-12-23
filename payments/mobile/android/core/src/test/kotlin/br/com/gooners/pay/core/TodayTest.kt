@@ -1,11 +1,13 @@
 package br.com.gooners.pay.core
 
+import br.com.gooners.pay.core.api.CashTotal
 import br.com.gooners.pay.core.api.DaySummary
 import br.com.gooners.pay.core.api.PeriodSummary
 import br.com.gooners.pay.core.today.Today
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** The "Hoje" card's words and figures; TodayTests.swift holds the iOS kit to the same cases. */
@@ -76,6 +78,13 @@ class TodayTest {
         assertEquals("11h", day.labels[11])
         assertEquals("23h às 0h", day.spoken[23])
         assertEquals(listOf(0, 6, 12, 18, 23), day.axis)
+        // Cash stands apart from the totals, with what this phone has not told the platform yet.
+        val cash = json.decodeFromString(DaySummary.serializer(), example("8.5")).cash
+        assertTrue(cash.sales > 0 && cash.gross > 0)
+        assertEquals(cash, day.cash)
+        assertEquals(CashTotal(cash.sales - 1, cash.gross - 100), Today.dayView(json.decodeFromString(DaySummary.serializer(), example("8.5")), today = true, uncounted = CashTotal(-1, -100)).cash)
+        assertEquals("em dinheiro (1 venda), pelo que os celulares anotaram. Fora dos totais acima.", Today.cash(CashTotal(1, 100)))
+        assertEquals("em dinheiro (4 vendas), pelo que os celulares anotaram. Fora dos totais acima.", Today.cash(CashTotal(4, 100)))
 
         val period = Today.periodView(json.decodeFromString(PeriodSummary.serializer(), example("8.6")), java.time.LocalDate.parse("2026-11-06"))
         assertEquals("Últimos 7 dias", period.title)
@@ -88,6 +97,8 @@ class TodayTest {
         assertEquals(listOf(0L, 50_000L, 100_000L, 150_000L), period.ticks)
         assertEquals((0..6).toList(), period.axis)
         assertEquals(7, period.compare.size)
+        assertEquals(json.decodeFromString(PeriodSummary.serializer(), example("8.6")).cash, period.cash)
+        assertTrue(period.cash.sales > 0)
     }
 
     @Test fun decodesTheApiExample() {

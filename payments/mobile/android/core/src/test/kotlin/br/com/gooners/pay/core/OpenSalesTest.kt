@@ -1,16 +1,23 @@
 package br.com.gooners.pay.core
 
 import br.com.gooners.pay.core.api.ApiException
+import br.com.gooners.pay.core.api.Clock
 import br.com.gooners.pay.core.api.GoonersPayApi
+import br.com.gooners.pay.core.api.PixCode
 import br.com.gooners.pay.core.api.Session
+import br.com.gooners.pay.core.api.SystemClock
 import br.com.gooners.pay.core.checkout.CheckoutController
 import br.com.gooners.pay.core.checkout.CheckoutState
+import br.com.gooners.pay.core.checkout.Connection
 import br.com.gooners.pay.core.checkout.CryptoChoice
 import br.com.gooners.pay.core.checkout.InMemorySales
+import br.com.gooners.pay.core.checkout.KeypadSales
 import br.com.gooners.pay.core.checkout.OpenSale
 import br.com.gooners.pay.core.checkout.PayMethod
+import br.com.gooners.pay.core.checkout.watchConnection
 import br.com.gooners.pay.core.journal.Journal
 import br.com.gooners.pay.core.journal.MemoryJournalStore
+import br.com.gooners.pay.core.nostr.NostrKeys
 import br.com.gooners.pay.core.pix.BrCode
 import br.com.gooners.pay.core.sandbox.SandboxCardReader
 import br.com.gooners.pay.core.wording.Wording
@@ -20,9 +27,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -59,6 +68,8 @@ class OpenSalesTest {
     @Volatile private var payment = intent("requires_payment_method")
     /** Answers that differ from the usual one, by "METHOD /path"; LOST cuts the connection instead. */
     private val answers = java.util.concurrent.ConcurrentHashMap<String, () -> MockResponse>()
+    /** The payments that static codes brought, the newest first, by txid. */
+    private val came = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     @After
     fun stop() {
@@ -90,6 +101,7 @@ class OpenSalesTest {
                         ok(payment)
                     }
                     "GET $PAYMENT" -> ok(payment)
+                    "GET /v1/payment-intents" -> ok("""{"data":[${came[request.url.queryParameter("txid")].orEmpty()}],"has_more":false}""")
                     "POST $PAYMENT/cancel" -> {
                         payment = intent("canceled")
                         ok(payment)
@@ -116,11 +128,15 @@ class OpenSalesTest {
         .map { Json.parseToJsonElement(it.jsonObject["event"]!!.jsonObject["content"]!!.jsonPrimitive.content).jsonObject }
         .filter { it["type"]!!.jsonPrimitive.content == "auth_result" }.map { it["result"]!!.jsonPrimitive.content }
 
-    private fun phone(authed: () -> GoonersPayApi.Authed, unanswered: Long = 60_000): CheckoutController {
+    private fun phone(
+        authed: () -> GoonersPayApi.Authed, unanswered: Long = 60_000, connected: () -> Boolean = { true }, code: PixCode? = null,
+        answer: Long = GoonersPayApi.ANSWER_MILLIS, clock: Clock = SystemClock,
+    ): CheckoutController {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         scopes += scope
         return CheckoutController(authed, { SandboxCardReader(ByteArray(32)) }, { "000007" }, scope, pixPollMillis = 20,
-            journal = { journal }, cryptoOffer = { CryptoChoice() }, autoReturnMillis = 60_000, sales = memory, unansweredMillis = unanswered)
+            journal = { journal }, cryptoOffer = { CryptoChoice() }, autoReturnMillis = 60_000, sales = memory, unansweredMillis = unanswered,
+            clock = clock, connected = connected, pixCode = { code }, answerMillis = answer)
     }
 
     private fun CheckoutController.sell(method: PayMethod, installments: Int = 1) {
@@ -531,6 +547,348 @@ class OpenSalesTest {
         session = again(api) // any other call renewed it
         c.ended()
         Unit
+    }
+
+    // ---- without the platform (docs/05 §2.5) ----
+
+    private val shop = PixCode("12345678000195", "Banca", "Banca", "Natal", "GPA43WG9TM7C", 100_000_00, "the counter's")
+
+    /** The journal's entries of a type, in order. */
+    private fun entries(type: String): List<JsonObject> = store.read()?.let { Json.parseToJsonElement(it).jsonObject["entries"]!!.jsonArray }.orEmpty()
+        .map { Json.parseToJsonElement(it.jsonObject["event"]!!.jsonObject["content"]!!.jsonPrimitive.content).jsonObject }.filter { it.s("type") == type }
+    private fun JsonObject.s(k: String) = this[k]!!.jsonPrimitive.content
+
+    /** The customer pays a static code, and the platform makes a sale of it. */
+    private fun paid(txid: String, id: String = "pi_9", amount: Int = 4_500) =
+        """{"id":"$id","status":"captured","amount":$amount,"merchant_id":"mer_1","channel":"pix","receipt":{"claim_url":"https://r.example/c#k=9"}}""".also { came.merge(txid, it) { old, new -> "$new,$old" } }
+
+    /** The platform is gone: every request is cut. */
+    private fun gone() = listOf("POST /v1/payment-intents", "GET /v1/payment-intents", "POST $PAYMENT/confirm", "GET $PAYMENT").forEach { answers[it] = { lost() } }
+
+    /** No answer to a Pix charge: the phone makes a code of its own, and finds the payment once it can ask. */
+    @Test
+    fun pixGoesOnWithoutThePlatform() = runBlocking {
+        val a = authed()
+        val c = phone({ a }, code = shop)
+        gone()
+        c.sell(PayMethod.PIX)
+        val qr = c.reaches<CheckoutState.StaticQr>()
+        assertTrue(qr.offline && !qr.idle)
+        val code = BrCode.decode(qr.brCode)
+        assertEquals(listOf<Any?>(false, "12345678000195", "45.00", "Banca"), listOf(code.dynamic, code.key, code.amount, code.merchantName))
+        val shown = entries("pix_static_shown").single()
+        val txid = shown.s("txid")
+        assertTrue(txid, txid.startsWith("GPA43WG9TM7C") && "0522$txid" in qr.brCode)
+        assertEquals("4500", shown["amount"]!!.jsonObject.s("value"))
+        assertTrue(memory.text, txid in memory.text) // on disk while it is on screen
+
+        answers.clear() // the connection is back, and then the Pix comes
+        withTimeout(5_000) { c.state.first { it is CheckoutState.StaticQr && !it.offline } }
+        paid(txid)
+        val sold = c.reaches<CheckoutState.Approved>()
+        assertEquals(CheckoutState.Approved(Money(4_500), "Pix", "https://r.example/c#k=9", null, true, intentId = "pi_9", paidWith = PayMethod.PIX, returnsInMillis = 60_000), sold)
+        val result = entries("auth_result").single()
+        assertEquals(listOf("approved", "pi_9", txid), listOf(result.s("result"), result.s("payment_intent_id"), result.s("txid")))
+        assertEquals("[]", memory.text)
+        assertEquals(0, logins.get())
+        c.cancelSale() // the real payment is what goes back
+        assertEquals(Wording.RETURNED_PIX, c.reaches<CheckoutState.Cancelled>().message)
+    }
+
+    /** What the platform refuses is not sold behind its back, nor what no code can carry. */
+    @Test
+    fun aRefusalIsNoOutage() = runBlocking {
+        val a = authed()
+        val c = phone({ a }, code = shop)
+        for ((status, code) in listOf(403 to "app_update_required", 409 to "merchant_not_active", 422 to "invalid_request")) {
+            answers["POST /v1/payment-intents"] = { refused(status, code) }
+            c.sell(PayMethod.PIX)
+            c.reaches<CheckoutState.Declined>()
+            c.nextSale()
+        }
+        answers["POST /v1/payment-intents"] = { refused(503, "upstream_unavailable") } // the bank is away: the code goes on
+        c.sell(PayMethod.PIX)
+        c.reaches<CheckoutState.StaticQr>()
+        c.back()
+        assertEquals(CheckoutState.Entering(Money(4_500), PayMethod.PIX), c.state.value)
+        val small = phone({ a }, code = shop.copy(maxAmount = 4_499))
+        small.sell(PayMethod.PIX)
+        assertTrue(small.reaches<CheckoutState.Declined>().message.startsWith("Não foi possível gerar o Pix agora."))
+        val untold = phone({ a })
+        untold.sell(PayMethod.PIX)
+        untold.reaches<CheckoutState.Declined>()
+        assertEquals(1, entries("pix_static_shown").size)
+    }
+
+    /** The charge was made, and its code came too late: the customer sees one code only, and the late one is canceled. */
+    @Test
+    fun aLateChargeIsCanceled() = runBlocking {
+        val a = authed()
+        val c = phone({ a }, code = shop, answer = 200)
+        val late = CountDownLatch(1)
+        answers["POST $PAYMENT/confirm"] = { payment = intent("requires_action"); late.await(5, TimeUnit.SECONDS); ok(payment) }
+        val from = System.nanoTime()
+        c.sell(PayMethod.PIX)
+        c.reaches<CheckoutState.StaticQr>()
+        assertTrue((System.nanoTime() - from) / 1_000_000 < 4_000)
+        until { asked("POST $PAYMENT/cancel") == 1 }
+        late.countDown()
+        withTimeout(5_000) { c.openSales.list.first { it.size == 1 } }
+        assertTrue(c.openSales.list.value.single().byCode)
+        delay(100)
+        assertTrue(c.state.value is CheckoutState.StaticQr)
+    }
+
+    /** The cashier saw the Pix on the customer's phone and goes on; the keypad says when it has come, also after a restart. */
+    @Test
+    fun aPixSeenOnTheCustomersPhoneIsConfirmedLater() = runBlocking {
+        val a = authed()
+        val before = phone({ a }, code = shop)
+        gone()
+        before.sell(PayMethod.PIX)
+        before.reaches<CheckoutState.StaticQr>()
+        before.sawThePix()
+        assertEquals(CheckoutState.Entering(Money.zero(), PayMethod.PIX), before.state.value)
+        val open = before.openSales.list.value.single()
+        assertTrue(open.showsOnKeypad)
+        assertEquals(Wording.CODE_WAITING, open.words)
+        before.sawThePix() // nothing is on screen any more
+        assertEquals(1, before.openSales.list.value.size)
+        scopes.forEach { it.cancel() }
+
+        answers.clear()
+        val c = phone({ a }, code = shop)
+        paid(open.intentId)
+        val found = c.ended()
+        assertEquals(Wording.CODE_PAID, found.words)
+        c.see(found)
+        assertEquals("pi_9", (c.state.value as CheckoutState.Approved).intentId)
+        assertEquals(listOf("approved"), results())
+        assertEquals("[]", memory.text)
+        assertEquals(0, asked("POST $PAYMENT/cancel"))
+    }
+
+    /** "Não pagou": the keypad forgets it, and speaks up if the money comes after all, or comes in another amount. */
+    @Test
+    fun aCodeNobodyPaidIsStillWatched() = runBlocking {
+        val a = authed()
+        val c = phone({ a }, code = shop)
+        gone()
+        c.sell(PayMethod.PIX)
+        c.reaches<CheckoutState.StaticQr>()
+        c.back()
+        assertEquals(CheckoutState.Entering(Money(4_500), PayMethod.PIX), c.state.value)
+        val open = c.openSales.list.value.single()
+        assertTrue(open.givenUp && !open.showsOnKeypad)
+        answers.clear()
+        paid(open.intentId, amount = 4_000)
+        val found = c.ended()
+        assertTrue(found.showsOnKeypad)
+        assertTrue(found.words, found.words.startsWith("O cliente pagou depois de você cancelar."))
+        c.see(found)
+        val shown = c.state.value as CheckoutState.Approved
+        assertEquals(Money(4_000), shown.amount)
+        assertEquals("O cliente pagou um valor diferente do pedido, que era R$ 45,00.", shown.note!!.replace('\u00a0', ' '))
+        assertEquals("4000", entries("auth_result").single()["amount"]!!.jsonObject.s("value"))
+
+        // Paid twice, or first something else: the sale is the first one of its amount.
+        c.nextSale()
+        gone()
+        c.sell(PayMethod.PIX)
+        c.reaches<CheckoutState.StaticQr>()
+        val txid = entries("pix_static_shown").last().s("txid")
+        paid(txid, "pi_10", 100)
+        paid(txid, "pi_11")
+        paid(txid, "pi_12")
+        answers.clear()
+        assertEquals("pi_11", c.reaches<CheckoutState.Approved>().intentId)
+    }
+
+    /** A Pix that does not come: said after a while, asked about ever less often, and over after a day. */
+    @Test
+    fun aPixThatNeverCameIsSaid() = runBlocking {
+        val a = authed()
+        val now = java.util.concurrent.atomic.AtomicLong(1_793_295_000)
+        val c = phone({ a }, code = shop, clock = { now.get() })
+        gone()
+        c.sell(PayMethod.PIX)
+        c.reaches<CheckoutState.StaticQr>()
+        c.sawThePix()
+        now.addAndGet(3_600)
+        delay(100)
+        assertEquals(Wording.CODE_WAITING, c.openSales.list.value.single().words) // nobody could be asked: nothing is known
+        answers.clear()
+        withTimeout(5_000) { c.openSales.list.first { it.single().missing } }
+        assertEquals(Wording.CODE_MISSING, c.openSales.list.value.single().words)
+        delay(100)
+        val polls = asked("GET /v1/payment-intents")
+        delay(300)
+        assertEquals("an hour later it is asked about every three minutes", polls, asked("GET /v1/payment-intents"))
+        now.addAndGet(200)
+        until { asked("GET /v1/payment-intents") > polls }
+        delay(100)
+        assertEquals(polls + 1, asked("GET /v1/payment-intents"))
+        now.addAndGet(24 * 3_600)
+        val over = c.ended()
+        assertEquals(Wording.CODE_UNPAID, over.words)
+        c.see(over) // "OK"
+        assertTrue(c.openSales.list.value.isEmpty())
+        assertTrue(c.state.value is CheckoutState.Entering)
+        assertTrue(results().isEmpty()) // no payment, so no result
+    }
+
+    /** Opened without a connection: Pix by code and cash, nobody is asked for a finger, and it all comes together at the login. */
+    @Test
+    fun aPhoneWithoutASessionSellsWhatItCan() = runBlocking {
+        val a = authed()
+        var session: GoonersPayApi.Authed? = null
+        val c = phone({ session ?: error("Sessão encerrada") }, connected = { session != null }, code = shop)
+        listOf(4, 5, 0, 0).forEach(c::digit)
+        c.charge()
+        assertEquals(CheckoutState.ChoosingMethod(Money(4_500), listOf(PayMethod.PIX, PayMethod.CASH), offline = true), c.state.value)
+        c.choose(PayMethod.CREDIT)
+        assertTrue(c.state.value is CheckoutState.ChoosingMethod)
+        c.choose(PayMethod.PIX)
+        c.reaches<CheckoutState.StaticQr>()
+        c.sawThePix()
+        assertEquals(0, seen.size)
+        assertEquals(0, logins.get())
+        assertEquals(listOf(PayMethod.CASH), phone({ error("Sessão encerrada") }, connected = { false }).methods())
+        session = a
+        paid(c.openSales.list.value.single().intentId)
+        c.openSales.nudge()
+        assertEquals(Wording.CODE_PAID, c.ended().words)
+        assertEquals(listOf(PayMethod.PIX, PayMethod.CREDIT, PayMethod.DEBIT, PayMethod.CASH, PayMethod.CRYPTO), c.methods())
+    }
+
+    /** With no connection, one failure speaks for every open sale: they are not all tried in vain, and none is left behind. */
+    @Test
+    fun oneFailureSpeaksForAll() = runBlocking {
+        val a = authed()
+        val c = phone({ a }, code = shop)
+        gone()
+        repeat(3) {
+            c.sell(PayMethod.PIX)
+            c.reaches<CheckoutState.StaticQr>()
+            c.sawThePix()
+        }
+        val sales = c.openSales.list.value.map { it.intentId }
+        // On the keypad they are one card, whether they are to come or have come; one by itself keeps its own.
+        var keypad = KeypadSales.of(c.openSales.list.value)
+        assertEquals(sales, keypad.waiting.map { it.intentId })
+        assertEquals("3 Pix por código a confirmar, R$ 135,00 no total. O app avisa aqui quando chegarem.",
+            Wording.codesWaiting(3, KeypadSales.total(keypad.waiting)).replace('\u00a0', ' '))
+        assertTrue(keypad.paid.isEmpty() && keypad.others.isEmpty())
+        val late = c.openSales.list.value.map { if (it.intentId == sales[0]) it.copy(missing = true) else it }
+        assertEquals(sales.drop(1) to sales.take(1), KeypadSales.of(late).let { k -> k.waiting.map { it.intentId } to k.others.map { it.intentId } })
+        answers.clear()
+        sales.forEach { paid(it, "pi_$it") }
+        withTimeout(5_000) { c.openSales.list.first { l -> l.all { it.end != null } } }
+        assertEquals(3, results().size)
+        c.openSales.list.value.forEach { assertEquals("pi_" + it.intentId, (it.end as CheckoutState.Approved).intentId) }
+        keypad = KeypadSales.of(c.openSales.list.value)
+        assertEquals(3, keypad.paid.size)
+        assertEquals("3 Pix por código chegaram, R$ 135,00 no total.", Wording.codesPaid(3, KeypadSales.total(keypad.paid)).replace('\u00a0', ' '))
+        assertTrue(keypad.waiting.isEmpty() && keypad.others.isEmpty())
+        val one = c.openSales.list.value.first()
+        assertEquals(listOf(one), KeypadSales.of(listOf(one)).others)
+        val odd = one.copy(end = (one.end as CheckoutState.Approved).copy(note = "outro valor"))
+        assertEquals(listOf(odd), KeypadSales.of(c.openSales.list.value.drop(1) + odd).others) // what is to be read has a card of its own
+        c.openSales.done(keypad.paid.map { it.intentId }.toSet())
+        assertEquals("[]", memory.text)
+    }
+
+    /** A session that ended without a connection: the finger is given once, and signs the journal although the login fails. */
+    @Test
+    fun aFailedLoginStillSignsTheJournal() = runBlocking {
+        authed()
+        val device = NostrKeys.generate()
+        val own = Journal(MemoryJournalStore(), device.publicKeyHex, "bb".repeat(32), "1")
+        own.cashSale(1_250)
+        val a = api.Authed({ logins.incrementAndGet(); NostrKeys(device.exportSecret()) }, SoftwareSigner(), Session("tok", "DPoP", 0, "mer_1", "dev_1", "T0000001", "acc_1"),
+            onKey = { own.signPending(it) })
+        answers["POST /v1/auth/nostr"] = { lost() }
+        assertTrue(runCatching { a.balance() }.exceptionOrNull() is java.io.IOException)
+        assertEquals(1, own.toUpload().size)
+        val c = phone({ a }, code = shop)
+        c.sell(PayMethod.PIX)
+        c.reaches<CheckoutState.StaticQr>()
+        delay(100)
+        assertEquals("asked once for the sale, and not again for the code", 2, logins.get())
+    }
+
+    /** Cash needs nobody: the journal keeps the sale, and "Desfazer" takes it back. */
+    @Test
+    fun cashIsWrittenDownAndUndone() = runBlocking {
+        val c = phone({ error("no session") }, connected = { false })
+        c.sell(PayMethod.CASH)
+        val sold = c.state.value as CheckoutState.Approved
+        val entry = entries("cash_sale").single()
+        assertEquals("4500", entry["amount"]!!.jsonObject.s("value"))
+        assertEquals(CheckoutState.Approved(Money(4_500), "Dinheiro", null, null, false, intentId = journal.head!!, paidWith = PayMethod.CASH, returnsInMillis = 60_000), sold)
+        c.cancelSale()
+        assertEquals(CheckoutState.Cancelled(Money(4_500), true, Wording.CASH_UNDONE), c.state.value)
+        assertEquals(sold.intentId, entries("cash_sale_voided").single().s("voids"))
+        c.nextSale()
+        assertEquals(CheckoutState.Entering(Money.zero(), PayMethod.CASH), c.state.value)
+        assertTrue(c.openSales.list.value.isEmpty() && results().isEmpty())
+        assertEquals(0, seen.size)
+    }
+
+    /** What the last request came to says whether the platform is there; while it is not, it is asked now and then. */
+    @Test
+    fun thePlatformIsAskedForWhileItIsAway() = runBlocking {
+        authed()
+        val reached = kotlinx.coroutines.flow.MutableStateFlow(true)
+        val far = GoonersPayApi(server.url("/").toString(), OkHttpClient(), reached = reached)
+        val a = far.Authed({ error("no finger") }, SoftwareSigner(), Session("tok", "DPoP", 3_600, "mer_1", "dev_1", "T0000001", "acc_1"))
+        a.intent("pi_1")
+        assertTrue(reached.value)
+        answers["GET $PAYMENT"] = { refused(500, "internal") } // its own error: it is there
+        runCatching { a.intent("pi_1") }
+        assertTrue(reached.value)
+        answers["GET $PAYMENT"] = { MockResponse.Builder().code(502).body("<html>").build() } // somebody else's
+        runCatching { a.intent("pi_1") }
+        assertFalse(reached.value)
+        answers["GET /healthz"] = { MockResponse.Builder().code(503).build() }
+        assertFalse(far.reachable())
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default).also { scopes += it }
+        scope.launch { watchConnection(reached, everyMillis = 20) { far } }
+        until { asked("GET /healthz") >= 3 }
+        assertFalse(reached.value)
+        answers["GET /healthz"] = { MockResponse.Builder().code(200).build() }
+        withTimeout(5_000) { reached.first { it } }
+        delay(50)
+        val asked = asked("GET /healthz")
+        delay(150)
+        assertEquals("it is there: nobody asks any more", asked, asked("GET /healthz"))
+        answers["GET $PAYMENT"] = { lost() }
+        runCatching { a.intent("pi_1") }
+        until { asked("GET /healthz") > asked }
+
+        // What the app says of it, and when it offers to connect.
+        assertNull(Connection.of(session = true, reached = true, pix = true))
+        assertEquals(Connection(Wording.offline(true), false), Connection.of(session = true, reached = false, pix = true))
+        assertEquals(Connection(Wording.offline(false), true), Connection.of(session = false, reached = false, pix = false))
+        assertEquals(Connection(Wording.BACK_ONLINE, true), Connection.of(session = false, reached = true, pix = true))
+    }
+
+    /** The shop's code is kept while nobody answers, and forgotten once the platform says there is none. */
+    @Test
+    fun theShopsCodeIsKeptWhileNobodyAnswers() = runBlocking {
+        val a = authed()
+        val line = "GET /v1/merchants/mer_1/pix-code"
+        answers[line] = { ok("""{"merchant_id":"mer_1","key":"12345678000195","description":"Banca","merchant_name":"Banca","merchant_city":"Natal",""" +
+            """"txid_prefix":"GPA43WG9TM7C","max_amount":10000000,"br_code":"the counter's"}""") }
+        assertEquals(shop, a.pixCode(null))
+        for (answer in listOf({ lost() }, { refused(503, "upstream_unavailable") }, { refused(500, "internal") }, { refused(429, "rate_limited") })) {
+            answers[line] = answer
+            assertEquals(shop, a.pixCode(shop))
+        }
+        for ((status, code) in listOf(404 to "not_found", 409 to "merchant_not_active", 503 to "not_configured")) {
+            answers[line] = { refused(status, code) }
+            assertNull(a.pixCode(shop))
+        }
     }
 
     // ---- "Cancelar venda" ----

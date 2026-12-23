@@ -44,8 +44,12 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.unit.IntOffset
 import br.com.gooners.pay.AssetsState
 import br.com.gooners.pay.MoneyState
+import br.com.gooners.pay.core.api.PixCode
 import br.com.gooners.pay.core.checkout.CheckoutController
+import br.com.gooners.pay.core.checkout.Connection
+import br.com.gooners.pay.core.checkout.KeypadSales
 import br.com.gooners.pay.core.checkout.PayMethod
+import br.com.gooners.pay.core.journal.Journal
 import br.com.gooners.pay.core.today.Today
 import br.com.gooners.pay.core.wording.Wording
 import kotlinx.coroutines.delay
@@ -54,6 +58,7 @@ import java.math.RoundingMode
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -328,8 +333,12 @@ private val TabIcons = mapOf(AppTab.CHARGE to AppIcons.Charge, AppTab.MONEY to A
 @Composable
 private fun HomeScreen(vm: MainViewModel) {
     val tab by vm.tab.collectAsStateWithLifecycle()
+    val connection by vm.connection.collectAsStateWithLifecycle()
+    val busy by vm.busy.collectAsStateWithLifecycle()
     val tabs = AppTab.entries.filter { it != AppTab.DEVICES || vm.isOwner }
     Column(Modifier.fillMaxSize()) {
+        // On the keypad it stands among the open sales, and a sale under way is left alone.
+        if (tab != AppTab.CHARGE) connection?.let { Box(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) { ConnectionCard(it, busy, vm::connect) } }
         Box(Modifier.weight(1f)) {
             when (tab) {
                 AppTab.CHARGE -> ChargeTab(vm)
@@ -348,6 +357,13 @@ private fun HomeScreen(vm: MainViewModel) {
             }
         }
     }
+}
+
+/** The platform does not answer, or the phone has no session: what goes on, and the way back (docs/05 §2.5). */
+@Composable
+private fun ConnectionCard(c: Connection, busy: Boolean, connect: () -> Unit) = SectionCard {
+    Text(c.words, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+    if (c.canConnect) SecondaryButton("Conectar", enabled = !busy, onClick = connect)
 }
 
 /**
@@ -378,7 +394,10 @@ private fun ChargeTab(vm: MainViewModel) {
         when (val s = state) {
             is CheckoutState.Entering -> {
                 val open by co.openSales.list.collectAsStateWithLifecycle()
-                open.filter { it.showsOnKeypad }.forEach { OpenSaleCard(it, co) }
+                val connection by vm.connection.collectAsStateWithLifecycle()
+                val busy by vm.busy.collectAsStateWithLifecycle()
+                connection?.let { ConnectionCard(it, busy, vm::connect) }
+                OpenSaleCards(open, co, canAsk = connection?.canConnect != true)
                 Amount(s.amount)
                 if (s.amount.isZero) QuickAmounts(co::set)
                 Spacer(Modifier.weight(1f))
@@ -401,6 +420,7 @@ private fun ChargeTab(vm: MainViewModel) {
                     }
                     if (i == 0) PrimaryButton(label) { co.choose(m, parcelas) } else SecondaryButton(label) { co.choose(m, parcelas) }
                 }
+                if (s.offline) Hint(Wording.OFFLINE_SHEET)
                 if (s.cardsOff) {
                     Hint(Wording.CARDS_OFF)
                     UpdateButton { label, open -> SecondaryButton(label, onClick = open) }
@@ -442,6 +462,15 @@ private fun ChargeTab(vm: MainViewModel) {
                 Awaiting("Aguardando o pagamento. A tela muda sozinha quando cair.", s.offline, co)
                 Spacer(Modifier.weight(1f))
                 TextButton(co::back, Modifier.fillMaxWidth(), border = controlBorder) { Text("Cancelar") }
+            }
+            is CheckoutState.StaticQr -> {
+                Amount(s.amount)
+                Hint("Peça ao cliente para ler o QR com o app do banco.")
+                QrCode(s.brCode, "QR Code Pix de ${s.amount.spoken()}")
+                Text(if (s.offline) Wording.CODE_CHECK else Wording.CODE_WATCHED, textAlign = TextAlign.Center, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                Spacer(Modifier.weight(1f))
+                PrimaryButton("Vi o Pix feito", onClick = co::sawThePix)
+                TextButton(co::back, Modifier.fillMaxWidth(), border = controlBorder) { Text("Não pagou") }
             }
             is CheckoutState.CryptoQr -> {
                 Amount(s.amount)
@@ -492,15 +521,44 @@ private fun ChargeTab(vm: MainViewModel) {
     }
 }
 
-/** A sale that went on without the cashier: nobody knows yet how it ended, or it ended while they were selling (docs/05 §2.3). */
+/** The sales that went on without the cashier. Without a session (canAsk false) nobody can be asked about them. */
 @Composable
-private fun OpenSaleCard(s: OpenSale, co: CheckoutController) = SectionCard {
+private fun OpenSaleCards(sales: List<OpenSale>, co: CheckoutController, canAsk: Boolean) {
+    val k = KeypadSales.of(sales)
+    if (k.waiting.isNotEmpty()) SectionCard {
+        var each by rememberSaveable { mutableStateOf(false) }
+        Text(Wording.codesWaiting(k.waiting.size, KeypadSales.total(k.waiting)), modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        if (each) k.waiting.forEach { s ->
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(s.title(Brasilia), Modifier.weight(1f))
+                TextButton({ co.openSales.giveUp(s.intentId) }, border = controlBorder) { Text("Não pagou") }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (canAsk) TextButton(co.openSales::checkNow, border = controlBorder) { Text("Conferir agora") }
+            TextButton({ each = !each }, border = controlBorder) { Text(if (each) "Ocultar" else "Ver cada um") }
+        }
+    }
+    if (k.paid.isNotEmpty()) SectionCard {
+        Text(Wording.codesPaid(k.paid.size, KeypadSales.total(k.paid)), modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        TextButton({ co.openSales.done(k.paid.map { it.intentId }.toSet()) }, Modifier.fillMaxWidth(), border = controlBorder) { Text("OK") }
+    }
+    k.others.forEach { OpenSaleCard(it, co, canAsk) }
+}
+
+/** One of them: nobody knows yet how it ended, or it ended while they were selling (docs/05 §2.3). */
+@Composable
+private fun OpenSaleCard(s: OpenSale, co: CheckoutController, canAsk: Boolean) = SectionCard {
     Text(s.title(Brasilia), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
     Text(s.words, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
     when {
         s.end is CheckoutState.Approved -> SecondaryButton("Ver venda") { co.see(s) }
         s.end != null -> TextButton({ co.see(s) }, Modifier.fillMaxWidth(), border = controlBorder) { Text("OK") }
-        s.isCard || s.step != null -> TextButton(co.openSales::checkNow, Modifier.fillMaxWidth(), border = controlBorder) { Text("Conferir agora") }
+        s.byCode -> {
+            if (canAsk) TextButton(co.openSales::checkNow, Modifier.fillMaxWidth(), border = controlBorder) { Text("Conferir agora") }
+            TextButton({ co.openSales.giveUp(s.intentId) }, Modifier.fillMaxWidth(), border = controlBorder) { Text("Não pagou") }
+        }
+        s.isCard || s.step != null -> if (canAsk) TextButton(co.openSales::checkNow, Modifier.fillMaxWidth(), border = controlBorder) { Text("Conferir agora") }
         else -> TextButton({ co.openSales.giveUp(s.intentId) }, Modifier.fillMaxWidth(), border = controlBorder) { Text("Cancelar cobrança") }
     }
 }
@@ -585,8 +643,9 @@ private fun ColumnScope.ApprovedView(s: CheckoutState.Approved, co: CheckoutCont
             bounce.animateTo(1f, tween(downMillis))
         }
     }
+    val cash = s.paidWith == PayMethod.CASH
     CheckMark(draw.value)
-    Text("Aprovado", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary,
+    Text(if (cash) "Venda anotada" else "Aprovado", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary,
         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive })
     Amount(s.amount, scale = bounce.value)
     Hint(s.method)
@@ -604,7 +663,7 @@ private fun ColumnScope.ApprovedView(s: CheckoutState.Approved, co: CheckoutCont
     Spacer(Modifier.weight(1f))
     s.returnsInMillis?.let { ReturnBar(s.intentId, it) }
     PrimaryButton("Nova venda", onClick = co::nextSale)
-    TextButton(co::cancelSale, Modifier.fillMaxWidth().heightIn(min = Tokens.TouchMin), border = controlBorder) { Text("Cancelar venda", color = MaterialTheme.colorScheme.error) }
+    TextButton(co::cancelSale, Modifier.fillMaxWidth().heightIn(min = Tokens.TouchMin), border = controlBorder) { Text(if (cash) "Desfazer" else "Cancelar venda", color = MaterialTheme.colorScheme.error) }
 }
 
 @Composable
@@ -724,6 +783,7 @@ private fun Keypad(onDigit: (Int) -> Unit, onBackspace: () -> Unit) {
 // ---- money ----
 
 private val Brasilia = ZoneId.of("America/Sao_Paulo")
+private val HourMinute = DateTimeFormatter.ofPattern("HH:mm")
 
 @Composable
 private fun SectionTitle(text: String) = Text(text, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
@@ -754,11 +814,12 @@ private fun MoneyTab(vm: MainViewModel) {
                 // While the next period loads, the card stays as it was, dimmed.
                 val range = m.range
                 val isToday = d.date == today.toString()
-                val view = if (m.period > 1 && range != null && range.days == m.period) Today.periodView(range, today) else Today.dayView(d, isToday)
+                val view = if (m.period > 1 && range != null && range.days == m.period) Today.periodView(range, today, m.cashRange) else Today.dayView(d, isToday, m.cashToday)
                 SalesCard(view, refreshing = m.period > 1 && (range == null || range.days != m.period))
             }
             if (d.recent.isNotEmpty()) item { RecentSales(d.recent) }
         }
+        if (m.cash.isNotEmpty()) item { CashSales(m.cash, vm::undoCash) }
         item {
             val b = m.balance ?: return@item
             SectionCard {
@@ -818,6 +879,26 @@ private fun MoneyTab(vm: MainViewModel) {
             }
         }
         item { Spacer(Modifier.height(16.dp)) }
+    }
+}
+
+/** The day's sales in cash on this phone, by its own journal: they need no connection, and one written down by mistake is taken back here. */
+@Composable
+private fun CashSales(sales: List<Journal.CashSale>, undo: (String) -> Unit) = SectionCard {
+    var asked by remember { mutableStateOf<Journal.CashSale?>(null) }
+    val time = { s: Journal.CashSale -> s.at.atZone(Brasilia).format(HourMinute) }
+    CardHeader("Em dinheiro, neste celular", "Hoje")
+    sales.forEach { s ->
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(time(s), Modifier.weight(1f))
+            Text(s.amount.format(), style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"))
+            TextButton({ asked = s }, border = controlBorder) { Text("Desfazer") }
+        }
+    }
+    asked?.let { s ->
+        AlertDialog(onDismissRequest = { asked = null }, text = { Text(Wording.undoCash(s.amount, time(s))) },
+            confirmButton = { TextButton({ asked = null; undo(s.id) }, border = controlBorder) { Text("Desfazer") } },
+            dismissButton = { TextButton({ asked = null }, border = controlBorder) { Text("Manter") } })
     }
 }
 
@@ -1111,16 +1192,29 @@ private fun SettingsTab(vm: MainViewModel) = Page {
         SwitchRow("Tema para sol forte", "Tela branca, letras pretas e maiores e botões contornados quando o sensor de luz detecta sol forte.",
             sunlight, vm::setSunlightAuto)
     }
+    vm.settings.pixCode?.let { CounterCode(it, vm.settings.tradeName) }
     HorizontalDivider()
     if (!confirm) {
         OutlinedButton({ confirm = true }, Modifier.fillMaxWidth(), border = outlinedBorder()) { Text("Desparear este aparelho") }
     } else {
-        Text("As chaves deste aparelho serão apagadas." + if (vm.isOwner) " Sem a chave raiz anotada, você não poderá autorizar novos aparelhos." else "",
-            color = MaterialTheme.colorScheme.error)
+        Text(remember { vm.unpairWarning() }, color = MaterialTheme.colorScheme.error)
         Button(vm::unpair, Modifier.fillMaxWidth(), colors = filledColors(), elevation = filledElevation(), border = controlBorder) { Text("Apagar chaves e desparear") }
         TextButton({ confirm = false }, Modifier.fillMaxWidth(), border = controlBorder) { Text("Cancelar") }
     }
     Hint("goonersPAY ${BuildConfig.VERSION_NAME}")
+}
+
+/** The code for the shop's counter, to print: any customer pays it, and types the amount. */
+@Composable
+private fun CounterCode(shop: PixCode, name: String) {
+    val context = LocalContext.current
+    HorizontalDivider()
+    SectionTitle("Código Pix do balcão")
+    Hint(Wording.COUNTER_CODE)
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { QrCode(shop.brCode, "QR Code Pix da loja, sem valor", size = 200.dp) }
+    SecondaryButton("Compartilhar para imprimir") { sharePoster(context, name.ifEmpty { shop.merchantName }, shop.brCode) }
+    TextButton({ context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Pix copia e cola", shop.brCode)) },
+        Modifier.fillMaxWidth(), border = controlBorder) { Text("Copiar Pix copia e cola") }
 }
 
 @Composable

@@ -1,5 +1,6 @@
 package br.com.gooners.pay.core
 
+import br.com.gooners.pay.core.api.PixCode
 import br.com.gooners.pay.core.auth.DeviceList
 import br.com.gooners.pay.core.auth.Jwk
 import br.com.gooners.pay.core.auth.Nip98
@@ -107,10 +108,20 @@ class ConformanceTest {
             assertEquals(ev.content, CanonicalJson.encode(x["fields"]!!))
             assertEquals(ev, ev.copy(id = "", sig = "", pubkey = "").signedBy(device, x.s("aux").hexToBytes()))
         }
-        // The journal itself writes the first entry byte for byte, before any key is unwrapped.
-        val first = event(entries[0]["event"]!!.jsonObject)
-        val journal = Journal(MemoryJournalStore(), device.publicKeyHex, first.tag("merchant")!![1], "0.1.0", { first.createdAt }, java.time.ZoneOffset.ofHours(-3))
-        assertEquals(first.id, journal.append("session_start").id)
+        // The journal itself writes the whole chain byte for byte, before any key is unwrapped.
+        var now = 0L
+        val journal = Journal(MemoryJournalStore(), device.publicKeyHex, event(entries[0]["event"]!!.jsonObject).tag("merchant")!![1], "0.1.0", { now }, java.time.ZoneOffset.ofHours(-3))
+        for (x in entries) {
+            val f = x["fields"]!!.jsonObject
+            val want = event(x["event"]!!.jsonObject)
+            now = want.createdAt
+            val wrote = when (val type = f.s("type")) {
+                "cash_sale" -> journal.cashSale(f["amount"]!!.jsonObject["value"]!!.jsonPrimitive.long)
+                "cash_sale_voided" -> journal.undoCashSale(f.s("voids"))
+                else -> journal.append(type, JsonObject(f - setOf("v", "seq", "prev", "type", "local_time", "app")))
+            }
+            assertEquals(f.s("type"), want.id, wrote.id)
+        }
     }
 
     @Test fun deviceRiskModel() {
@@ -149,6 +160,19 @@ class ConformanceTest {
             val broken = x.s("code").dropLast(1) + if (x.s("code").last() == '0') '1' else '0'
             assertTrue(runCatching { BrCode.decode(broken) }.isFailure)
         }
+    }
+
+    /** The codes the phone makes while the platform does not answer are the platform's own, byte for byte. */
+    @Test fun staticCodesAreReproduced() {
+        for (x in v["static_codes"]!!.jsonArray.map { it.jsonObject }) {
+            val shop = PixCode(x.s("key"), x.s("description"), x.s("merchant_name"), x.s("merchant_city"), "GPA", 1, "")
+            assertEquals(x.s("code"), BrCode.static(shop, x.s("txid"), x["centavos"]!!.jsonPrimitive.long))
+        }
+        val shop = PixCode("k", "", "n", "c", "GPA43WG9TM7C", 1, "")
+        val txids = List(200) { BrCode.saleTxid(shop) }
+        assertTrue(txids.all { Regex("GPA43WG9TM7C[0-9A-Z]{10}").matches(it) })
+        assertEquals(200, txids.toSet().size)
+        assertTrue(runCatching { BrCode.static(shop, "x".repeat(96), 0) }.isFailure) // too long for its field: no code rather than a broken one
     }
 
     @Test fun money() {

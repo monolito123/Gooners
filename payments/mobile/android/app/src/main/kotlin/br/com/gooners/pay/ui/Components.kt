@@ -367,6 +367,11 @@ fun SalesCard(v: Today.SalesView, refreshing: Boolean = false) = SectionCard(Mod
         Overline(if (v.buckets.size == 24) "Por hora" else "Por dia")
         SalesChart(v)
     }
+    if (v.cash.sales > 0) Column(Modifier.padding(top = Space.Sm)) {
+        Text(Money(v.cash.gross).format(), style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum", fontWeight = TypeScale.Label.fontWeight),
+            modifier = Modifier.semantics { contentDescription = Money(v.cash.gross).spoken() })
+        Text(Today.cash(v.cash), style = TypeScale.Caption, color = semantic.textSecondary)
+    }
     if (v.sales > 0) {
         Spacer(Modifier.height(Space.Sm))
         Overline("Como pagaram")
