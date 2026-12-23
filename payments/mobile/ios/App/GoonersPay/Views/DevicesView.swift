@@ -1,5 +1,6 @@
 import GoonersPayKit
 import SwiftUI
+import UIKit
 
 struct DevicesView: View {
     @Environment(AppModel.self) private var model
@@ -110,6 +111,7 @@ struct SettingsView: View {
             } footer: {
                 Text("Aprovação e recusa têm som e vibração diferentes, para o caixa sentir o resultado sem olhar. Os sons seguem a chave de silêncio.")
             }
+            if let code = model.settings.pixCode { CounterCode(code: code, shop: model.settings.tradeName) }
             Section {
                 Button("Desparear este aparelho", role: .destructive) { confirming = true }
             }
@@ -127,7 +129,27 @@ struct SettingsView: View {
         .confirmationDialog("Desparear este aparelho?", isPresented: $confirming, titleVisibility: .visible) {
             Button("Apagar chaves e desparear", role: .destructive) { model.unpair() }
         } message: {
-            Text("As chaves deste aparelho serão apagadas." + (model.isOwner ? " Sem a chave raiz anotada, você não poderá autorizar novos aparelhos." : ""))
+            Text(model.unpairWarning)
+        }
+    }
+}
+
+/// The code for the shop's counter, to print: any customer pays it, and types the amount.
+private struct CounterCode: View {
+    let code: PixCode
+    let shop: String
+
+    var body: some View {
+        Section {
+            QRCodeView(text: code.brCode, label: "QR Code Pix da loja, sem valor", size: 200).frame(maxWidth: .infinity)
+            ShareLink("Compartilhar para imprimir", item: CounterPoster(shop: shop.isEmpty ? code.merchantName : shop, brCode: code.brCode),
+                      preview: SharePreview("Código Pix do balcão"))
+                .buttonStyle(.secondary)
+            Button("Copiar Pix copia e cola") { UIPasteboard.general.string = code.brCode }
+        } header: {
+            Text("Código Pix do balcão")
+        } footer: {
+            Text(Wording.counterCode)
         }
     }
 }

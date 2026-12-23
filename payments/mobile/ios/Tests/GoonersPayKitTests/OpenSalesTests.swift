@@ -13,6 +13,8 @@ private final class Story: @unchecked Sendable {
     enum Answer {
         case ok(String)
         case refused(Int, String, String = "")
+        /// Somebody else's answer on the way, such as a gateway's.
+        case page(Int)
         case lost
         /// Lost too, but only once the gate opens.
         case lostLater(DispatchSemaphore)
@@ -23,11 +25,26 @@ private final class Story: @unchecked Sendable {
     private var scripted: [String: @Sendable () -> Answer] = [:]
     private var requests: [(line: String, key: String?)] = []
     private var faces = 0
+    private var gone = false
+    /// The payments that static codes brought, the newest first, by txid.
+    private var came: [String: [String]] = [:]
 
     /// The payment as the platform has it.
     var intent: String {
         get { lock.withLock { now } }
         set { lock.withLock { now = newValue } }
+    }
+
+    /// Nobody answers: every request is cut.
+    var away: Bool {
+        get { lock.withLock { gone } }
+        set { lock.withLock { gone = newValue } }
+    }
+
+    /// The customer pays a static code, and the platform makes a sale of it.
+    func paid(_ txid: String, id: String = "pi_9", amount: Int = 4_500) {
+        let sale = #"{"id":"\#(id)","status":"captured","amount":\#(amount),"merchant_id":"mer_1","receipt":{"claim_url":"https://r.example/c#k=9"}}"#
+        lock.withLock { came[txid, default: []].insert(sale, at: 0) }
     }
 
     /// Answers "METHOD /path" differently from the usual; nil goes back to it.
@@ -57,12 +74,16 @@ private final class Story: @unchecked Sendable {
             requests.append((line, request.value(forHTTPHeaderField: "Idempotency-Key")))
             return scripted[line]
         }
+        if away { return .lost }
         if let script { return script() }
         switch line {
         case "POST /v1/payment-intents": intent = Self.intent("requires_payment_method")
         case "POST \(payment)/confirm": intent = Self.intent("requires_action", #","next_action":{"type":"pix_qr_code","br_code":"\#(Self.pixCode)"}"#)
         case "POST \(payment)/cancel": intent = Self.intent("canceled")
         case "GET \(payment)": break
+        case "GET /v1/payment-intents":
+            let txid = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!.queryItems!.first { $0.name == "txid" }!.value!
+            return .ok(#"{"data":[\#(lock.withLock { came[txid] ?? [] }.joined(separator: ","))],"has_more":false}"#)
         case "POST /v1/refunds": return .ok(#"{"id":"re_1","status":"succeeded","amount":4500}"#)
         default: return .refused(404, "not_found")
         }
@@ -89,6 +110,7 @@ private final class Wire: URLProtocol {
                 if !me.lock.withLock({ me.stopped }) { me.client?.urlProtocol(me, didFailWithError: URLError(.networkConnectionLost)) }
             }
         case let .ok(body): (status, json) = (200, body)
+        case let .page(code): (status, json) = (code, "<html></html>")
         case let .refused(code, problem, detail): (status, json) = (code, #"{"title":"x","status":\#(code),"code":"\#(problem)","detail":"\#(detail)"}"#)
         }
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!, cacheStoragePolicy: .notAllowed)
@@ -102,24 +124,36 @@ private struct Traces: StanSource {
     func next() -> String { "000007" }
 }
 
+/// The time of day, as a test sets it.
+private final class Clock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var time: Int64 = 1_793_295_000
+    var now: Int64 { lock.withLock { time } }
+    func pass(_ seconds: Int64) { lock.withLock { time += seconds } }
+}
+
 /// One phone of one shop, and what it keeps while the app is closed.
 @MainActor private final class Shop {
     let story = Story()
     let memory = InMemorySales()
+    let reach = Reach()
     private let key = NostrKeys.generate()
     let journal: Journal
-    private let api: GoonersPayAPI
+    let api: GoonersPayAPI
     private var apps: [CheckoutController] = []
 
     init() {
         Wire.story = story
         let c = URLSessionConfiguration.ephemeral
         c.protocolClasses = [Wire.self]
-        api = GoonersPayAPI(baseURL: "https://api.goonerspay.example", session: URLSession(configuration: c))
+        api = GoonersPayAPI(baseURL: "https://api.goonerspay.example", session: URLSession(configuration: c), reach: reach)
         journal = Journal(store: MemoryJournalStore(), devicePubkeyHex: key.publicKeyHex, merchantRootPubHex: key.publicKeyHex, appVersion: "1")
     }
 
     struct NoFace: Error {}
+
+    static let code = PixCode(key: "12345678000195", description: "Banca", merchantName: "Banca", merchantCity: "Natal", txidPrefix: "GPA43WG9TM7C",
+                              maxAmount: 100_000_00, brCode: "the counter's")
 
     func session(expiresIn: Int64 = 3600) -> GoonersPayAPI.Authed {
         api.authed(deviceKey: { [story] in story.login(); throw NoFace() }, dpop: SoftwareP256Signer(),
@@ -128,11 +162,13 @@ private struct Traces: StanSource {
     }
 
     /// Starts the app; memory is what an earlier one left behind.
-    func open(_ memory: InMemorySales? = nil, patience: Duration = .seconds(60), api: (@MainActor () throws -> GoonersPayAPI.Authed)? = nil) -> CheckoutController {
+    func open(_ memory: InMemorySales? = nil, patience: Duration = .seconds(60), connected: @escaping @MainActor () -> Bool = { true }, code: PixCode? = nil,
+              answer: Duration = GoonersPayAPI.answerTime, clock: Clock? = nil, api: (@MainActor () throws -> GoonersPayAPI.Authed)? = nil) -> CheckoutController {
         let usual = session()
         let journal = journal
         let c = CheckoutController(api: api ?? { usual }, reader: { SandboxCardReader(devKey: Data(count: 32)) }, stan: Traces(), pixPoll: .milliseconds(20),
-                                   journal: { journal }, cryptoOffer: { CryptoChoice() }, autoReturn: .seconds(60), sales: memory ?? self.memory, patience: patience)
+                                   journal: { journal }, cryptoOffer: { CryptoChoice() }, autoReturn: .seconds(60), sales: memory ?? self.memory, patience: patience,
+                                   clock: { clock?.now ?? Int64(Date().timeIntervalSince1970) }, connected: connected, pixCode: { code }, answer: answer)
         apps.append(c)
         return c
     }
@@ -148,14 +184,23 @@ private struct Traces: StanSource {
     /// Ends every app of the test, so none asks the next test's platform.
     func shut() { apps.forEach { _ = kill($0) } }
 
-    /// The results the journal has, in order.
-    func results() throws -> [String] {
+    /// The journal's entries of a type, in order: of each field its text, and of the amount its centavos.
+    func entries(_ type: String) throws -> [[String: String]] {
         try journal.signPending(key)
         return try journal.toUpload().compactMap {
-            let entry = try JSONSerialization.jsonObject(with: Data($0.content.utf8)) as! [String: Any]
-            return entry["type"] as? String == "auth_result" ? entry["result"] as? String : nil
+            guard case let .object(entry) = try JSONDecoder().decode(JSONValue.self, from: Data($0.content.utf8)), entry["type"] == .string(type) else { return nil }
+            return entry.compactMapValues {
+                switch $0 {
+                case let .string(s): s
+                case let .object(amount): if case let .int(centavos)? = amount["value"] { String(centavos) } else { nil }
+                default: nil
+                }
+            }
         }
     }
+
+    /// The results the journal has, in order.
+    func results() throws -> [String] { try entries("auth_result").compactMap { $0["result"] } }
 }
 
 @MainActor private final class Box {
@@ -361,10 +406,10 @@ final class OpenSalesTests: XCTestCase {
 
         story.intent = Story.intent("captured", #","latest_attempt":{"type":"card","card":{"brand":"visa","last4":"1111"}}"#)
         let box = Box() // nobody logged in yet
-        let c = shop.open(left) {
+        let c = shop.open(left, api: {
             guard let session = box.session else { throw Shop.NoFace() }
             return session
-        }
+        })
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertNil(try XCTUnwrap(c.openSales.list.first).end)
         box.session = shop.session()
@@ -597,7 +642,7 @@ final class OpenSalesTests: XCTestCase {
         // The session runs out while the bank is thinking.
         let good = shop.session(), old = shop.session(expiresIn: 0)
         let renewed = Box()
-        let c = shop.open(patience: .milliseconds(50)) { renewed.session ?? (story.asked("POST /v1/terminal/authorizations") == 0 ? good : old) }
+        let c = shop.open(patience: .milliseconds(50), api: { renewed.session ?? (story.asked("POST /v1/terminal/authorizations") == 0 ? good : old) })
         story.on(sale) { .lost }
         sell(c, .credit)
         try await until { c.state == .checking(Money(4_500), unanswered: true) ? true : nil }
@@ -618,6 +663,390 @@ final class OpenSalesTests: XCTestCase {
         story.intent = Story.intent("captured")
         renewed.session = shop.session() // any other call renewed it
         _ = try await ended(c)
+    }
+
+    // MARK: without the platform (docs/05 §2.5)
+
+    /// Waits for the phone's own code, and returns it.
+    @MainActor @discardableResult private func onCode(_ c: CheckoutController, offline: Bool = true) async throws -> String {
+        try await until("static code, offline \(offline)") { if case .staticQR(_, let code, offline) = c.state { code } else { nil } }
+    }
+
+    private func plain(_ s: String?) -> String? { s?.replacingOccurrences(of: "\u{a0}", with: " ") }
+
+    /// No answer to a Pix charge: the phone makes a code of its own, and finds the payment once it can ask.
+    @MainActor
+    func testPixGoesOnWithoutThePlatform() async throws {
+        let shop = Shop(), story = shop.story, c = shop.open(code: Shop.code)
+        defer { shop.shut() }
+        story.away = true
+        sell(c, .pix)
+        let brCode = try await onCode(c)
+        XCTAssertFalse(c.state.idle)
+        let code = try BrCode.decode(brCode)
+        XCTAssertFalse(code.dynamic)
+        XCTAssertEqual([code.key, code.amount, code.merchantName], ["12345678000195", "45.00", "Banca"])
+        let shown = try shop.entries("pix_static_shown")
+        XCTAssertEqual(shown.count, 1)
+        let txid = try XCTUnwrap(shown.first?["txid"])
+        XCTAssertTrue(txid.hasPrefix("GPA43WG9TM7C") && brCode.contains("0522" + txid), brCode)
+        XCTAssertEqual(shown[0]["amount"], "4500")
+        XCTAssertTrue(shop.memory.text.contains(txid)) // on disk while it is on screen
+
+        story.away = false // the connection is back, and then the Pix comes
+        try await onCode(c, offline: false)
+        story.paid(txid)
+        let sold = try await approved(c)
+        XCTAssertEqual(sold, Sale(amount: Money(4_500), method: "Pix", claimURL: "https://r.example/c#k=9", netAvailable: nil, instant: true, intentID: "pi_9",
+                                  paidWith: .pix, returnsIn: .seconds(60)))
+        let result = try shop.entries("auth_result")
+        XCTAssertEqual(result.count, 1)
+        XCTAssertEqual([result[0]["result"], result[0]["payment_intent_id"], result[0]["txid"]], ["approved", "pi_9", txid])
+        XCTAssertEqual(shop.memory.text, "[]")
+        XCTAssertEqual(story.logins, 0)
+        let back = try await undo(c) // the real payment is what goes back
+        XCTAssertEqual(back.message, Wording.returnedPix)
+    }
+
+    /// What the platform refuses is not sold behind its back, nor what no code can carry.
+    @MainActor
+    func testARefusalIsNoOutage() async throws {
+        let shop = Shop(), story = shop.story, c = shop.open(code: Shop.code), create = "POST /v1/payment-intents"
+        defer { shop.shut() }
+        for (status, code) in [(403, "app_update_required"), (409, "merchant_not_active"), (422, "invalid_request")] {
+            story.on(create) { .refused(status, code) }
+            sell(c, .pix)
+            _ = try await declined(c)
+            c.nextSale()
+        }
+        story.on(create) { .refused(503, "upstream_unavailable") } // the bank is away: the code goes on
+        sell(c, .pix)
+        try await onCode(c)
+        c.back()
+        XCTAssertEqual(c.state, .entering(Money(4_500), repeat: .pix))
+        var tooSmall = Shop.code
+        tooSmall.maxAmount = 4_499
+        var broken = Shop.code
+        broken.txidPrefix = String(repeating: "X", count: 90)
+        for shopCode in [tooSmall, broken, nil] {
+            let other = shop.open(code: shopCode)
+            sell(other, .pix)
+            let why = try await declined(other)
+            XCTAssertTrue(why.hasPrefix("Não foi possível gerar o Pix agora."), why)
+        }
+        XCTAssertEqual(try shop.entries("pix_static_shown").count, 1)
+    }
+
+    /// The charge was made, and its code came too late: the customer sees one code only, and the charge is canceled.
+    @MainActor
+    func testALateChargeIsCanceled() async throws {
+        let shop = Shop(), story = shop.story, c = shop.open(code: Shop.code, answer: .milliseconds(200))
+        defer { shop.shut() }
+        let late = DispatchSemaphore(value: 0)
+        defer { late.signal() }
+        story.on("POST \(payment)/confirm") { story.intent = Story.intent("requires_action"); return .lostLater(late) }
+        let from = ContinuousClock.now
+        sell(c, .pix)
+        try await onCode(c)
+        XCTAssertLessThan(ContinuousClock.now - from, .seconds(4))
+        try await until("canceled") { story.asked("POST \(payment)/cancel") == 1 && c.openSales.list.count == 1 ? true : nil }
+        XCTAssertTrue(c.openSales.list[0].byCode)
+        try await Task.sleep(for: .milliseconds(100))
+        try await onCode(c, offline: false)
+    }
+
+    /// The cashier saw the Pix on the customer's phone and goes on; the keypad says when it has come, also after a restart.
+    @MainActor
+    func testAPixSeenOnTheCustomersPhoneIsConfirmedLater() async throws {
+        let shop = Shop(), story = shop.story, before = shop.open(code: Shop.code)
+        defer { shop.shut() }
+        story.away = true
+        sell(before, .pix)
+        try await onCode(before)
+        before.sawThePix()
+        XCTAssertEqual(before.state, .entering(.zero, repeat: .pix))
+        let open = try XCTUnwrap(before.openSales.list.first)
+        XCTAssertTrue(open.showsOnKeypad)
+        XCTAssertEqual(open.words, Wording.codeWaiting)
+        before.sawThePix() // nothing is on screen any more
+        XCTAssertEqual(before.openSales.list.count, 1)
+        let left = shop.kill(before)
+
+        story.away = false
+        let c = shop.open(left, code: Shop.code)
+        story.paid(open.intentID)
+        let found = try await ended(c)
+        XCTAssertEqual(found.words, Wording.codePaid)
+        c.see(found)
+        let sold = try await approved(c)
+        XCTAssertEqual(sold.intentID, "pi_9")
+        XCTAssertEqual(try shop.results(), ["approved"])
+        XCTAssertEqual(left.text, "[]")
+        XCTAssertEqual(story.asked("POST \(payment)/cancel"), 0)
+    }
+
+    /// "Não pagou": the keypad forgets it, and speaks up if the money comes after all, or comes in another amount.
+    @MainActor
+    func testACodeNobodyPaidIsStillWatched() async throws {
+        let shop = Shop(), story = shop.story, c = shop.open(code: Shop.code)
+        defer { shop.shut() }
+        story.away = true
+        sell(c, .pix)
+        try await onCode(c)
+        c.back()
+        XCTAssertEqual(c.state, .entering(Money(4_500), repeat: .pix))
+        let open = try XCTUnwrap(c.openSales.list.first)
+        XCTAssertTrue(open.givenUp && !open.showsOnKeypad)
+        story.away = false
+        story.paid(open.intentID, amount: 4_000)
+        let found = try await ended(c)
+        XCTAssertTrue(found.showsOnKeypad)
+        XCTAssertTrue(found.words.hasPrefix("O cliente pagou depois de você cancelar."), found.words)
+        c.see(found)
+        let sold = try await approved(c)
+        XCTAssertEqual(sold.amount, Money(4_000))
+        XCTAssertEqual(plain(sold.note), "O cliente pagou um valor diferente do pedido, que era R$ 45,00.")
+        XCTAssertEqual(try shop.entries("auth_result").map { $0["amount"] }, ["4000"])
+
+        // Paid twice, or first something else: the sale is the first one of its amount.
+        c.nextSale()
+        story.away = true
+        sell(c, .pix)
+        try await onCode(c)
+        let txid = try XCTUnwrap(shop.entries("pix_static_shown").last?["txid"])
+        story.paid(txid, id: "pi_10", amount: 100)
+        story.paid(txid, id: "pi_11")
+        story.paid(txid, id: "pi_12")
+        story.away = false
+        let first = try await approved(c)
+        XCTAssertEqual(first.intentID, "pi_11")
+    }
+
+    /// A Pix that does not come: said after a while, asked about ever less often, and over after a day.
+    @MainActor
+    func testAPixThatNeverCameIsSaid() async throws {
+        let clock = Clock(), shop = Shop(), story = shop.story, c = shop.open(code: Shop.code, clock: clock), poll = "GET /v1/payment-intents"
+        defer { shop.shut() }
+        story.away = true
+        sell(c, .pix)
+        try await onCode(c)
+        c.sawThePix()
+        clock.pass(3_600)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(c.openSales.list.map(\.words), [Wording.codeWaiting]) // nobody could be asked: nothing is known
+        story.away = false
+        try await until("missing") { c.openSales.list.first?.missing == true ? true : nil }
+        XCTAssertEqual(c.openSales.list.map(\.words), [Wording.codeMissing])
+        try await Task.sleep(for: .milliseconds(200))
+        let polls = story.asked(poll)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(story.asked(poll), polls, "an hour later it is asked about every three minutes")
+        clock.pass(200)
+        try await until("asked again") { story.asked(poll) > polls ? true : nil }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(story.asked(poll), polls + 1)
+        clock.pass(24 * 3_600)
+        let over = try await ended(c)
+        XCTAssertEqual(over.words, Wording.codeUnpaid)
+        c.see(over) // "OK"
+        XCTAssertTrue(c.openSales.list.isEmpty)
+        XCTAssertEqual(c.state, .entering(.zero, repeat: .pix))
+        XCTAssertEqual(try shop.results(), []) // no payment, so no result
+    }
+
+    /// Opened without a connection: Pix by code and cash, nobody is asked for a face, and it all comes together at the login.
+    @MainActor
+    func testAPhoneWithoutASessionSellsWhatItCan() async throws {
+        let shop = Shop(), story = shop.story, box = Box()
+        defer { shop.shut() }
+        func there() throws -> GoonersPayAPI.Authed { if let s = box.session { return s } else { throw Shop.NoFace() } }
+        let c = shop.open(connected: { box.session != nil }, code: Shop.code, api: { try there() })
+        for d in [4, 5, 0, 0] { c.digit(d) }
+        c.charge()
+        XCTAssertEqual(c.state, .choosingMethod(Money(4_500), methods: [.pix, .cash], offline: true))
+        c.choose(.credit)
+        XCTAssertEqual(c.state, .choosingMethod(Money(4_500), methods: [.pix, .cash], offline: true))
+        c.choose(.pix)
+        try await onCode(c)
+        c.sawThePix()
+        for line in ["POST /v1/payment-intents", "GET /v1/payment-intents"] { XCTAssertEqual(story.asked(line), 0) }
+        XCTAssertEqual(story.logins, 0)
+        XCTAssertEqual(shop.open(connected: { false }, api: { try there() }).methods(), [.cash])
+        box.session = shop.session()
+        story.paid(try XCTUnwrap(c.openSales.list.first).intentID)
+        c.openSales.nudge()
+        let found = try await ended(c)
+        XCTAssertEqual(found.words, Wording.codePaid)
+        XCTAssertEqual(c.methods(), [.pix, .credit, .debit, .cash, .crypto])
+    }
+
+    /// With no connection, one failure speaks for every open sale: they are not all tried in vain, and none is left behind.
+    @MainActor
+    func testOneFailureSpeaksForAll() async throws {
+        let shop = Shop(), story = shop.story, c = shop.open(code: Shop.code)
+        defer { shop.shut() }
+        story.away = true
+        for _ in 0..<3 {
+            sell(c, .pix)
+            try await onCode(c)
+            c.sawThePix()
+        }
+        let sales = c.openSales.list.map(\.intentID)
+        XCTAssertEqual(Set(sales).count, 3)
+        // On the keypad they are one card, whether they are to come or have come; one by itself keeps its own.
+        var keypad = KeypadSales(c.openSales.list)
+        XCTAssertEqual(keypad.waiting.map(\.intentID), sales)
+        XCTAssertEqual(plain(Wording.codesWaiting(3, total: KeypadSales.total(keypad.waiting))),
+                       "3 Pix por código a confirmar, R$ 135,00 no total. O app avisa aqui quando chegarem.")
+        XCTAssertTrue(keypad.paid.isEmpty && keypad.others.isEmpty)
+        var late = c.openSales.list
+        late[0].missing = true
+        XCTAssertEqual(KeypadSales(late).waiting.map(\.intentID), Array(sales.dropFirst()))
+        XCTAssertEqual(KeypadSales(late).others.map(\.intentID), [sales[0]])
+        story.away = false
+        for id in sales { story.paid(id, id: "pi_" + id) }
+        try await until("all ended") { c.openSales.list.allSatisfy { $0.end != nil } ? true : nil }
+        XCTAssertEqual(try shop.results().count, 3)
+        for s in c.openSales.list {
+            guard case let .approved(sold)? = s.end else { return XCTFail("\(s)") }
+            XCTAssertEqual(sold.intentID, "pi_" + s.intentID)
+        }
+        keypad = KeypadSales(c.openSales.list)
+        XCTAssertEqual(keypad.paid.count, 3)
+        XCTAssertEqual(plain(Wording.codesPaid(3, total: KeypadSales.total(keypad.paid))), "3 Pix por código chegaram, R$ 135,00 no total.")
+        XCTAssertTrue(keypad.waiting.isEmpty && keypad.others.isEmpty)
+        var one = c.openSales.list[0]
+        XCTAssertEqual(KeypadSales([one]).others, [one])
+        guard case var .approved(sold)? = one.end else { return XCTFail("\(one)") }
+        sold.note = "outro valor"
+        one.end = .approved(sold)
+        XCTAssertEqual(KeypadSales(c.openSales.list.dropFirst() + [one]).others, [one]) // what is to be read has a card of its own
+        c.openSales.done(Set(keypad.paid.map(\.intentID)))
+        XCTAssertEqual(shop.memory.text, "[]")
+    }
+
+    /// A session that ended without a connection: the face is given once, and signs the journal although the login fails.
+    @MainActor
+    func testAFailedLoginStillSignsTheJournal() async throws {
+        let shop = Shop(), story = shop.story, device = NostrKeys.generate(), secret = device.exportSecret()
+        defer { shop.shut() }
+        let own = Journal(store: MemoryJournalStore(), devicePubkeyHex: device.publicKeyHex, merchantRootPubHex: device.publicKeyHex, appVersion: "1")
+        try own.cashSale(Money(1_250))
+        let a = shop.api.authed(deviceKey: { story.login(); return try NostrKeys(secret: secret) }, dpop: SoftwareP256Signer(),
+                                session: Session(sessionToken: "t", tokenType: "DPoP", expiresIn: 0, merchantId: "mer_1", deviceId: "dev_1",
+                                                 terminalId: "T0000001", accountId: "acc_1"),
+                                onKey: { _ = try? own.signPending($0) })
+        story.away = true
+        do {
+            _ = try await a.balance()
+            XCTFail("nobody could answer")
+        } catch { XCTAssertTrue(error is URLError, "\(error)") }
+        XCTAssertEqual(own.toUpload().count, 1)
+        let c = shop.open(code: Shop.code, api: { a })
+        sell(c, .pix)
+        try await onCode(c)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(story.logins, 2) // asked once for the sale, and not again for the code
+    }
+
+    /// Cash needs nobody: the journal keeps the sale, and "Desfazer" takes it back.
+    @MainActor
+    func testCashIsWrittenDownAndUndone() async throws {
+        let shop = Shop(), c = shop.open(connected: { false }, api: { throw Shop.NoFace() })
+        defer { shop.shut() }
+        sell(c, .cash)
+        XCTAssertEqual(try shop.entries("cash_sale").map { $0["amount"] }, ["4500"])
+        let entry = try XCTUnwrap(shop.journal.head)
+        XCTAssertEqual(c.state, .approved(Sale(amount: Money(4_500), method: "Dinheiro", claimURL: nil, netAvailable: nil, instant: false, intentID: entry,
+                                               paidWith: .cash, returnsIn: .seconds(60))))
+        c.cancelSale()
+        XCTAssertEqual(c.state, .cancelled(Money(4_500), done: true, message: Wording.cashUndone, sale: nil))
+        XCTAssertEqual(try shop.entries("cash_sale_voided").map { $0["voids"] }, [entry])
+        c.nextSale()
+        XCTAssertEqual(c.state, .entering(.zero, repeat: .cash))
+        XCTAssertTrue(c.openSales.list.isEmpty)
+        XCTAssertEqual(try shop.results(), [])
+    }
+
+    /// What the last request came to says whether the platform is there; while it is not, it is asked now and then.
+    @MainActor
+    func testThePlatformIsAskedForWhileItIsAway() async throws {
+        let shop = Shop(), story = shop.story, a = shop.session(), reach = shop.reach, health = "GET /healthz"
+        _ = try await a.intent("pi_1")
+        story.on("GET \(payment)") { .refused(500, "internal") } // its own error: it is there
+        _ = try? await a.intent("pi_1")
+        XCTAssertTrue(reach.answered)
+        let never = DispatchSemaphore(value: 0)
+        story.on("GET \(payment)") { .lostLater(never) }
+        let left = Task { try await a.intent("pi_1") }
+        try await until { story.asked("GET \(payment)") == 3 ? true : nil }
+        left.cancel() // nobody waits for it any more, which says nothing of the platform
+        _ = await left.result
+        XCTAssertTrue(reach.answered)
+        story.on("GET \(payment)") { .page(502) } // somebody else's answer
+        _ = try? await a.intent("pi_1")
+        XCTAssertFalse(reach.answered)
+        story.on(health) { .page(503) }
+        let there = await shop.api.reachable()
+        XCTAssertFalse(there)
+        let watch = Task { await Connection.watch(reach, every: .milliseconds(20)) { shop.api } }
+        defer { watch.cancel() }
+        try await until("asked now and then") { story.asked(health) >= 3 ? true : nil }
+        XCTAssertFalse(reach.answered)
+        story.on(health) { .ok("ok") } // no JSON, but an answer
+        try await until("back") { reach.answered ? true : nil }
+        try await Task.sleep(for: .milliseconds(50))
+        let asked = story.asked(health)
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(story.asked(health), asked, "it is there: nobody asks any more")
+        story.on("POST /v1/payment-intents") { .lostLater(never) } // no answer in time is none
+        do {
+            _ = try await a.createIntent(IntentCreate(amount: 100), within: .milliseconds(50))
+            XCTFail("nobody could answer")
+        } catch { XCTAssertEqual((error as? URLError)?.code, .timedOut) }
+        try await until("asked for again") { story.asked(health) > asked ? true : nil }
+
+        // What the app says of it, and when it offers to connect.
+        XCTAssertNil(Connection.of(session: true, reached: true, pix: true))
+        XCTAssertEqual(Connection.of(session: true, reached: false, pix: true), Connection(words: Wording.offline(pix: true), canConnect: false))
+        XCTAssertEqual(Connection.of(session: false, reached: false, pix: false), Connection(words: Wording.offline(pix: false), canConnect: true))
+        XCTAssertEqual(Connection.of(session: false, reached: true, pix: true), Connection(words: Wording.backOnline, canConnect: true))
+    }
+
+    /// The shop's code is kept while nobody answers, and forgotten once the platform says there is none.
+    @MainActor
+    func testTheShopsCodeIsKeptWhileNobodyAnswers() async throws {
+        let shop = Shop(), story = shop.story, a = shop.session(), line = "GET /v1/merchants/mer_1/pix-code"
+        story.on(line) {
+            .ok(#"{"merchant_id":"mer_1","key":"12345678000195","description":"Banca","merchant_name":"Banca","merchant_city":"Natal","#
+                + #""txid_prefix":"GPA43WG9TM7C","max_amount":10000000,"br_code":"the counter's"}"#)
+        }
+        let told = await a.pixCode(kept: nil)
+        XCTAssertEqual(told, Shop.code)
+        let unanswered: [@Sendable () -> Story.Answer] = [{ .lost }, { .page(502) }, { .refused(503, "upstream_unavailable") }, { .refused(500, "internal") },
+                                                          { .refused(429, "rate_limited") }]
+        for answer in unanswered {
+            story.on(line, answer)
+            let kept = await a.pixCode(kept: Shop.code)
+            XCTAssertEqual(kept, Shop.code)
+        }
+        for (status, code) in [(404, "not_found"), (409, "merchant_not_active"), (503, "not_configured")] {
+            story.on(line) { .refused(status, code) }
+            let none = await a.pixCode(kept: Shop.code)
+            XCTAssertNil(none, code)
+        }
+    }
+
+    /// What an earlier version of the app wrote down is still followed after the update.
+    @MainActor
+    func testAnUpdateKeepsTheOpenSales() async throws {
+        let shop = Shop(), story = shop.story
+        defer { shop.shut() }
+        story.intent = Story.intent("captured")
+        let c = shop.open(InMemorySales(#"[{"intentID":"pi_1","centavos":4500,"method":"pix","at":1793295000,"label":"","givenUp":false,"logged":false}]"#))
+        let found = try await ended(c)
+        XCTAssertFalse(found.byCode || found.missing)
+        XCTAssertEqual(found.intentID, "pi_1")
     }
 
     // MARK: "Cancelar venda"

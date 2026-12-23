@@ -1,7 +1,9 @@
 package br.com.gooners.pay.core
 
+import br.com.gooners.pay.core.api.CashTotal
 import br.com.gooners.pay.core.journal.Journal
 import br.com.gooners.pay.core.journal.JournalStatus
+import br.com.gooners.pay.core.journal.JournalStore
 import br.com.gooners.pay.core.journal.MemoryJournalStore
 import br.com.gooners.pay.core.nostr.NostrKeys
 import kotlinx.serialization.json.Json
@@ -91,6 +93,26 @@ class JournalTest {
         assertEquals(2L to 300L, j.cashNotCounted(day, day.plusDays(1)).let { it.sales to it.gross })
         assertEquals(3, j.cashSales(day, day.plusDays(1)).size)
         assertEquals(2L, j.cashNotCounted(LocalDate.MIN, LocalDate.MAX).sales) // of any day
+    }
+
+    /** The cashier is told that a sale could not be noted down, so it is nowhere: not in the day's total, nor in the chain. */
+    @Test
+    fun whatCannotBeWrittenDownDidNotHappen() {
+        var full = false
+        val j = Journal(object : JournalStore {
+            override fun read(): String? = null
+            override fun write(data: String) { if (full) throw java.io.IOException("No space left on device") }
+        }, device.publicKeyHex, root.publicKeyHex, "0.1.0")
+        val a = j.cashSale(500)
+        full = true
+        assertTrue(runCatching { j.cashSale(700) }.isFailure)
+        assertTrue(runCatching { j.undoCashSale(a.id) }.isFailure)
+        assertEquals(a.id, j.head)
+        assertEquals(listOf(500L), j.cashSales(LocalDate.MIN, LocalDate.MAX).map { it.amount.centavos })
+        full = false
+        j.undoCashSale(a.id)
+        assertEquals(2L, j.lastSeq)
+        assertEquals(CashTotal(), j.cashNotCounted(LocalDate.MIN, LocalDate.MAX))
     }
 
     @Test(expected = IllegalArgumentException::class)

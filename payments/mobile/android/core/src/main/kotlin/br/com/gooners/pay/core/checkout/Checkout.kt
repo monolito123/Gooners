@@ -437,9 +437,8 @@ class CheckoutController(
             } catch (e: Exception) {
                 ensureActive()
                 leave() // a charge that was made after all: nobody will see its code
-                val shop = pixCode()?.takeIf { unanswered(e) && amount.centavos <= it.maxAmount }
-                    ?: return@launch fail(amount, stopped(e) ?: "Não foi possível gerar o Pix agora. Nenhum valor foi cobrado. Tente de novo.")
-                return@launch pixByCode(amount, shop)
+                if (!unanswered(e) || !pixByCode(amount)) fail(amount, stopped(e) ?: "Não foi possível gerar o Pix agora. Nenhum valor foi cobrado. Tente de novo.")
+                return@launch
             }
             awaitPayment(sale, CheckoutState.PixQr(amount, sale.intentId, code))
         }
@@ -451,12 +450,16 @@ class CheckoutController(
     /**
      * Pix without the platform (docs/02 §4.4): a static code with an identifier no other sale has.
      * The customer pays it from their own phone; this one hears of it once there is a connection.
+     * False when this phone cannot make one.
      */
-    private suspend fun pixByCode(amount: Money, shop: PixCode) {
+    private suspend fun pixByCode(amount: Money): Boolean {
+        val shop = pixCode()?.takeIf { amount.centavos <= it.maxAmount } ?: return false
         val txid = BrCode.saleTxid(shop)
+        val code = runCatching { BrCode.static(shop, txid, amount.centavos) }.getOrNull() ?: return false
         val sale = open(OpenSale(txid, amount.centavos, PayMethod.PIX, clock.now(), byCode = true))
         log("pix_static_shown", amount, "txid" to txid)
-        awaitPayment(sale, CheckoutState.StaticQr(amount, BrCode.static(shop, txid, amount.centavos)))
+        awaitPayment(sale, CheckoutState.StaticQr(amount, code))
+        return true
     }
 
     /** "Vi o Pix feito": the cashier saw it on the customer's phone and goes on; the keypad says when it has come. */

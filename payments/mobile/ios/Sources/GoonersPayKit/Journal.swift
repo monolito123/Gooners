@@ -3,7 +3,8 @@ import Foundation
 /// Where the journal is kept: an app-private file, excluded from backups.
 public protocol JournalStore: Sendable {
     func read() -> Data?
-    func write(_ data: Data)
+    /// On disk when it returns.
+    func write(_ data: Data) throws
 }
 
 public final class MemoryJournalStore: JournalStore, @unchecked Sendable {
@@ -75,14 +76,14 @@ public final class Journal: @unchecked Sendable {
         state = store.read().flatMap { try? JSONDecoder().decode(State.self, from: $0) } ?? State()
     }
 
-    private func save(_ s: State) {
+    private func save(_ s: State) throws {
         // Keep everything not yet accepted, and the last uploaded entries in case the platform asks again.
         var s = s
         let pending = s.entries.filter { !$0.uploaded }
         let uploaded = s.entries.filter(\.uploaded).suffix(Self.keepUploaded)
         s.entries = (pending + uploaded).sorted { $0.seq < $1.seq }
-        state = s
-        if let data = try? JSONEncoder().encode(s) { store.write(data) }
+        try store.write(JSONEncoder().encode(s))
+        state = s // what could not be written down did not happen: the cashier is told so
     }
 
     /// The amount object of docs/03 §2.2.
@@ -92,8 +93,8 @@ public final class Journal: @unchecked Sendable {
 
     /// Appends an entry of `type` with `fields` and returns it unsigned, its ID already fixed.
     @discardableResult
-    public func append(_ type: String, fields: [String: JSONValue] = [:]) -> NostrEvent {
-        lock.withLock {
+    public func append(_ type: String, fields: [String: JSONValue] = [:]) throws -> NostrEvent {
+        try lock.withLock {
             let seq = state.seq + 1
             let now = clock()
             let f = ISO8601DateFormatter()
@@ -113,7 +114,7 @@ public final class Journal: @unchecked Sendable {
             s.entries.append(Entry(event: ev, seq: seq))
             s.seq = seq
             s.head = ev.id
-            save(s)
+            try save(s)
             return ev
         }
     }
@@ -133,7 +134,7 @@ public final class Journal: @unchecked Sendable {
                 s.entries[i].event = signed
                 n += 1
             }
-            if n > 0 { save(s) }
+            if n > 0 { try save(s) }
             return n
         }
     }
@@ -144,8 +145,8 @@ public final class Journal: @unchecked Sendable {
     }
 
     /// Records an upload: what was sent is accepted, except the ranges the platform still lacks.
-    public func record(sent: [NostrEvent], status: JournalStatus) {
-        lock.withLock {
+    public func record(sent: [NostrEvent], status: JournalStatus) throws {
+        try lock.withLock {
             let ids = Set(sent.map(\.id))
             var s = state
             for i in s.entries.indices {
@@ -156,9 +157,66 @@ public final class Journal: @unchecked Sendable {
                     s.entries[i].uploaded = true
                 }
             }
-            save(s)
+            try save(s)
         }
     }
+
+    /// A sale paid in cash. The entry's ID is what takes it back.
+    @discardableResult
+    public func cashSale(_ amount: Money) throws -> NostrEvent { try append(Self.sold, fields: ["amount": Self.amount(amount)]) }
+
+    /// Takes a cash sale back.
+    public func undoCashSale(_ id: String) throws { try append(Self.voided, fields: ["voids": .string(id)]) }
+
+    /// A cash sale this phone wrote down.
+    public struct CashSale: Sendable, Equatable, Identifiable {
+        public var id: String
+        public var amount: Money
+        public var at: Date
+    }
+
+    private struct Cash {
+        var sale: CashSale
+        var counted: Bool
+        var undone: Bool
+        var undoneCounted: Bool
+    }
+
+    /// The cash sales from one Brasília day to another, with what the platform has heard of each.
+    private func cash(from: String, to: String) -> [Cash] {
+        var undone: [String: Bool] = [:], sales: [(Entry, Money)] = []
+        for e in lock.withLock({ state.entries }) where e.event.content.contains(Self.sold) { // of either type: the name of one starts the other's
+            guard case let .object(c)? = try? JSONDecoder().decode(JSONValue.self, from: Data(e.event.content.utf8)) else { continue }
+            if c["type"] == .string(Self.sold), case let .object(amount)? = c["amount"], case let .int(centavos)? = amount["value"] {
+                sales.append((e, Money(centavos)))
+            } else if c["type"] == .string(Self.voided), case let .string(id)? = c["voids"] {
+                undone[id] = undone[id] == true || e.uploaded
+            }
+        }
+        return sales.map { e, amount in
+            Cash(sale: CashSale(id: e.event.id, amount: amount, at: Date(timeIntervalSince1970: TimeInterval(e.event.createdAt))),
+                 counted: e.uploaded, undone: undone[e.event.id] != nil, undoneCounted: undone[e.event.id] == true)
+        }.filter {
+            let day = Wording.isoDay($0.sale.at)
+            return from <= day && day <= to
+        }
+    }
+
+    /// What this phone sold for cash and did not take back, the newest first; the days as YYYY-MM-DD.
+    public func cashSales(from: String, to: String) -> [CashSale] { cash(from: from, to: to).filter { !$0.undone }.map(\.sale).reversed() }
+
+    /// What the platform's cash total for those days lacks, or for all days: what this phone has not uploaded yet.
+    public func cashNotCounted(from: String = "0000", to: String = "9999") -> CashTotal {
+        cash(from: from, to: to).reduce(CashTotal()) { sum, c in
+            let counts = c.counted && !c.undoneCounted
+            if !c.undone, !counts { return sum + CashTotal(sales: 1, gross: c.sale.amount.centavos) }
+            if c.undone, counts { return sum + CashTotal(sales: -1, gross: -c.sale.amount.centavos) }
+            return sum
+        }
+    }
+
+    private static let sold = "cash_sale"
+    private static let voided = "cash_sale_voided"
 
     public var head: String? { lock.withLock { state.head } }
     public var lastSeq: Int64 { lock.withLock { state.seq } }

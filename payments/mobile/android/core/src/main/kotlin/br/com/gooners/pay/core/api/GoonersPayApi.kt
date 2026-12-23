@@ -348,7 +348,7 @@ class GoonersPayApi(
         suspend fun syncJournal(journal: Journal): JournalStatus? {
             val entries = journal.toUpload()
             if (entries.isEmpty()) return null
-            return uploadJournal(entries).also { journal.record(entries, it) }
+            return uploadJournal(entries).also { runCatching { journal.record(entries, it) } } // unrecorded, they are sent again
         }
 
         suspend fun createEnrollmentCode(): EnrollmentCode = call("POST", "/v1/merchants/${session.merchantId}/enrollment-codes", null, EnrollmentCode.serializer())

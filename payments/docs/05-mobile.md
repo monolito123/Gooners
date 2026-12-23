@@ -110,6 +110,10 @@ stateDiagram-v2
   Checking --> Entering: "Nova venda" after 20 s, followed on the keypad
   PixQr --> Approved: Pix notification
   PixQr --> Entering: "Cancelar" (the charge is canceled)
+  Preparing --> StaticQr: Pix, and the platform does not answer (§2.5)
+  StaticQr --> Approved: the Pix came
+  StaticQr --> Entering: "Vi o Pix feito" or "Não pagou", looked for all the same
+  Method --> Approved: Dinheiro ("Venda anotada")
   Preparing --> CryptoQr: Cripto
   CryptoQr --> Arriving: the transfer was seen
   CryptoQr --> Entering: "Cancelar" (the charge is canceled)
@@ -191,6 +195,8 @@ class CheckoutViewModel @Inject constructor(
 - **No surprise fingerprint.** An expired session is renewed, for which the phone asks for a finger or a face, only for the sale on screen or when the cashier taps "Conferir agora". What runs in the background never asks.
 - **One tap, one sale.** The sheet gives way to "Preparando a venda…" at the first tap, so a second one starts nothing.
 
+What the counter sells when the platform does not answer at all is in §2.5.
+
 ### 2.4 Attestation and device integrity
 
 Tap-to-phone on a consumer phone is safe only if the platform can tell, continuously, that the phone and app are genuine. Three layers, all checked server-side:
@@ -261,6 +267,19 @@ sequenceDiagram
 - **HTTPS, not relays.** The platform is the journal's only reader that has to have it, and its answer (gaps, forks) is needed at once, so the entries go to it directly, inside the session. The wraps of [03 §7.1](03-nostr-layer.md#71-hash-chained-journal) stay the format for a merchant who wants to keep the journal elsewhere.
 - **A second history.** Two different entries with one `seq` prove a cloned or altered phone. The platform keeps both and stops the terminal; the app says so ("o diário do aparelho foi duplicado").
 - **Sales under way** are kept in a file of their own, so an app that was closed in the middle of a sale asks what became of it when it opens again (§2.3).
+- **Written first.** An entry counts once it is on the disk. When the phone cannot write it, the cashier is told so, and nothing was sold.
+
+**Selling while the platform does not answer.** Built in both apps, with the same tests. [03 §7.2](03-nostr-layer.md#72-what-works-offline) says what can work without a connection at all; this is how the phone does it:
+
+- **The app opens.** It asks for the finger or the face as always, waits at most 15 seconds for the login, and then goes on to the keypad without a session. Only silence does that. A platform that answers "this phone is not on the list" is obeyed.
+- **What is on the sheet.** Without a session, cards and crypto leave the sheet, and Pix and "Dinheiro" stay.
+- **A Pix code of the phone's own.** The phone gives the platform 8 seconds for each answer. Then it draws a static code itself ([02 §8.9](02-api-reference.md#89-get-v1merchantsidpix-code)): the platform's key, the shop's name, the amount, and a `txid` that begins with the shop's prefix and ends in 10 random characters. It keeps what it needs for that from its last session. A refusal is an answer too, so it leads to no code.
+- **The cashier confirms it.** The phone cannot see such a Pix arrive. The screen says what to check on the customer's phone, not on a photo: a Pix made and not just scheduled, for the right amount, at this time of day. "Vi o Pix feito" goes on to the next sale and "Não pagou" puts the code away. The phone looks for the payment by its `txid` in both cases, ever less often, and the keypad says when it has come. If the customer paid another amount, it says so.
+- **A Pix that does not come.** After 10 minutes the keypad says that the customer may only have scheduled it. After a day the phone stops looking. Money that comes later is still the shop's, and stands in Vendas ([02 §4.4](02-api-reference.md#44-pix)).
+- **Cash.** A sale in cash is an entry in the journal, `cash_sale`. "Desfazer" adds another, `cash_sale_voided`. *Dinheiro* lists the day's cash on this phone, and the totals count both what the platform has heard of and what still waits here. A phone about to be unpaired says how much cash the platform has not received.
+- **Saying so.** One card says that the platform does not answer and what goes on without it. "Conectar" logs in, and asks for the finger only once the platform is there. While it is silent, the app asks for a sign of life every 15 seconds (`GET /healthz`), as long as it is on screen.
+
+**The code on the counter.** *Ajustes* shows the shop's code without an amount, to print or to copy. It is the console's code, on the same page. Whoever pays it types the amount, and each Pix becomes a sale on every phone of the shop.
 
 The Kotlin and Swift versions (`Journal.kt`, `Journal.swift`) are held to the same signed examples by the conformance vectors.
 
@@ -454,7 +473,7 @@ actor TapToPayAcceptor {
 }
 ```
 
-The built app's checkout (`mobile/ios/Sources/GoonersPayKit`) has the states of §2.3, and treats a lost answer the same way.
+The built app's checkout (`mobile/ios/Sources/GoonersPayKit`) has the states of §2.3, treats a lost answer the same way, and sells without the platform as in §2.5.
 
 ### 3.4 BLE mPOS readers
 

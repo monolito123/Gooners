@@ -75,6 +75,16 @@ final class TodayTests: XCTestCase {
         XCTAssertEqual(day.labels[11], "11h")
         XCTAssertEqual(day.spoken[23], "23h às 0h")
         XCTAssertEqual(day.axis, [0, 6, 12, 18, 23])
+        // Cash stands apart from the totals, with what this phone has not told the platform yet.
+        var summary = try GoonersPayAPI.decoder.decode(DaySummary.self, from: try example("8.5"))
+        let cash = try XCTUnwrap(summary.cash)
+        XCTAssertTrue(cash.sales > 0 && cash.gross > 0)
+        XCTAssertEqual(day.cash, cash)
+        XCTAssertEqual(Today.dayView(summary, today: true, uncounted: CashTotal(sales: -1, gross: -100)).cash, CashTotal(sales: cash.sales - 1, gross: cash.gross - 100))
+        summary.cash = nil // a platform that does not count it yet
+        XCTAssertEqual(Today.dayView(summary, today: true, uncounted: CashTotal(sales: 1, gross: 100)).cash, CashTotal(sales: 1, gross: 100))
+        XCTAssertEqual(Today.cash(CashTotal(sales: 1, gross: 100)), "em dinheiro (1 venda), pelo que os celulares anotaram. Fora dos totais acima.")
+        XCTAssertEqual(Today.cash(CashTotal(sales: 4, gross: 100)), "em dinheiro (4 vendas), pelo que os celulares anotaram. Fora dos totais acima.")
 
         let period = Today.periodView(try GoonersPayAPI.decoder.decode(PeriodSummary.self, from: try example("8.6")), today: "2026-11-06")
         XCTAssertEqual(period.title, "Últimos 7 dias")
@@ -87,6 +97,8 @@ final class TodayTests: XCTestCase {
         XCTAssertEqual(period.ticks, [0, 50_000, 100_000, 150_000])
         XCTAssertEqual(period.axis, Array(0...6))
         XCTAssertEqual(period.compare.count, 7)
+        XCTAssertEqual(try GoonersPayAPI.decoder.decode(PeriodSummary.self, from: try example("8.6")).cash, period.cash)
+        XCTAssertGreaterThan(period.cash.sales, 0)
     }
 
     func testDecodesTheApiExample() throws {

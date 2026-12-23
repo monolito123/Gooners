@@ -8,6 +8,8 @@ struct MoneyView: View {
     @State private var key = ""
     /// Progressive disclosure: the payout form opens from the balance's one action.
     @State private var payingOut = false
+    /// The cash sale "Desfazer" was tapped on.
+    @State private var undoing: Journal.CashSale?
 
     private static let keyTypes = ["cpf", "cnpj", "email", "phone", "evp"]
     private static let keyTypeNames = ["cpf": "CPF", "cnpj": "CNPJ", "email": "E-mail", "phone": "Telefone", "evp": "Aleatória"]
@@ -39,12 +41,25 @@ struct MoneyView: View {
                 }
                 let today = AppModel.brasiliaDay(daysAgo: 0)
                 if model.period > 1, let range = model.range, range.days == model.period {
-                    SalesSection(view: Today.periodView(range, today: today))
+                    SalesSection(view: Today.periodView(range, today: today, uncounted: model.cashRange))
                 } else {
                     // While the next period loads, the day stays on screen, dimmed.
-                    SalesSection(view: Today.dayView(day, today: day.date == today), refreshing: model.period > 1)
+                    SalesSection(view: Today.dayView(day, today: day.date == today, uncounted: model.cashToday), refreshing: model.period > 1)
                 }
                 if !day.recent.isEmpty { RecentSalesSection(rows: day.recent) }
+            }
+            if !model.cash.isEmpty {
+                // By the phone's own journal: it needs no connection, and a sale written down by mistake is taken back here.
+                Section("Em dinheiro, neste celular, hoje") {
+                    ForEach(model.cash) { s in
+                        HStack(spacing: Space.sm) {
+                            Text(timeOfDay(s.at))
+                            Spacer()
+                            Text(s.amount.format()).monospacedDigit()
+                            Button("Desfazer") { undoing = s }.choice()
+                        }
+                    }
+                }
             }
             if let b = model.balance {
                 Section("A receber") {
@@ -112,6 +127,11 @@ struct MoneyView: View {
         }
         .refreshable { model.refreshMoney() }
         .onAppear { model.refreshMoney() }
+        .confirmationDialog(undoing.map { Wording.undoCash($0.amount, time: timeOfDay($0.at)) } ?? "",
+                            isPresented: Binding(get: { undoing != nil }, set: { if !$0 { undoing = nil } }), titleVisibility: .visible, presenting: undoing) { s in
+            Button("Desfazer", role: .destructive) { model.undoCash(s.id) }
+            Button("Manter", role: .cancel) {}
+        }
         .sheet(isPresented: Binding(get: { model.statement != nil }, set: { if !$0 { model.statement = nil } })) {
             if let s = model.statement { StatementView(statement: s) }
         }

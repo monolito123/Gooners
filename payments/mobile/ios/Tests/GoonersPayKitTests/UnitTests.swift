@@ -134,6 +134,16 @@ final class UnitTests: XCTestCase {
         XCTAssertEqual(Wording.order(o, today: today), "Venda de 130 PETR4: em processamento")
         o.status = "failed"
         XCTAssertEqual(Wording.order(o, today: today), "Venda de 130 PETR4: não executada")
+        // Without the platform.
+        func plain(_ s: String) -> String { s.replacingOccurrences(of: "\u{a0}", with: " ") }
+        XCTAssertEqual(Wording.offline(pix: true), "Sem resposta da goonersPAY. O cartão precisa da internet; Pix e dinheiro continuam.")
+        XCTAssertEqual(Wording.offline(pix: false), "Sem resposta da goonersPAY. Cartão e Pix precisam da internet; dinheiro continua.")
+        XCTAssertEqual(plain(Wording.otherAmount(asked: Money(4_500))), "O cliente pagou um valor diferente do pedido, que era R$ 45,00.")
+        XCTAssertEqual(Wording.unpair(owner: false, unsent: CashTotal()), "As chaves deste aparelho serão apagadas.")
+        XCTAssertEqual(plain(Wording.unpair(owner: true, unsent: CashTotal(sales: 2, gross: 4_250))),
+                       "As chaves deste aparelho serão apagadas. Sem a chave raiz anotada, você não poderá autorizar novos aparelhos. "
+                           + "Vendas em dinheiro que a goonersPAY ainda não recebeu se perdem: R$ 42,50. Para guardá-las, conecte antes.")
+        XCTAssertEqual(Wording.isoDay(Date(timeIntervalSince1970: 1_793_329_199)), "2026-10-29") // a second before midnight in Brasília
         XCTAssertTrue(Wording.upcoming("2026-10-31", today: today) && !Wording.upcoming("2026-10-30", today: today) && !Wording.upcoming(nil, today: today))
         var p = Payout(id: "po_1", status: "paid", amount: 150_00)
         func said() -> String { Wording.payout(p).replacingOccurrences(of: "\u{a0}", with: " ") }

@@ -83,6 +83,12 @@ final class AppSettings: @unchecked Sendable {
         set { defaults.set(newValue, forKey: "accepts_crypto") }
     }
 
+    /// What the shop's static Pix codes are made of, to sell while the platform does not answer (docs/05 §2.5).
+    var pixCode: PixCode? {
+        get { defaults.data(forKey: "pix_code").flatMap { try? JSONDecoder().decode(PixCode.self, from: $0) } }
+        set { defaults.set(newValue.flatMap { try? JSONEncoder().encode($0) }, forKey: "pix_code") }
+    }
+
     /// The terminal's trace numbers, 000001..999999, kept across launches.
     var stan: StanSource { StanCounter(settings: self) }
 
@@ -97,7 +103,7 @@ final class AppSettings: @unchecked Sendable {
 
     func clear() {
         for k in ["api_url", "sandbox_card_key", "merchant_id", "device_id", "device_pubkey", "merchant_root_pub", "trade_name", "root_backed_up",
-                  "device_list", "device_list_at", "stan", "last_method", "accepts_crypto", "approval_tone"] {
+                  "device_list", "device_list_at", "stan", "last_method", "accepts_crypto", "approval_tone", "pix_code"] {
             defaults.removeObject(forKey: k)
         }
     }

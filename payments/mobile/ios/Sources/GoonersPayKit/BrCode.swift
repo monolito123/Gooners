@@ -2,9 +2,10 @@ import Foundation
 
 /// Reads a Pix BR Code (EMV MPM, BCB Manual de Padrões para Iniciação do Pix). The app shows
 /// the code the platform returns as a QR; decoding it checks the CRC and that the amount is
-/// what the cashier typed before the customer sees it.
+/// what the cashier typed before the customer sees it. While the platform cannot be reached the
+/// phone makes static codes itself (docs/02 §4.4).
 public struct BrCode: Sendable, Equatable {
-    public enum Failure: Error { case noCRC, crcMismatch, truncated, badFormat, notPix }
+    public enum Failure: Error { case noCRC, crcMismatch, truncated, badFormat, notPix, badLength }
 
     public var dynamic: Bool
     public var url: String?
@@ -49,5 +50,26 @@ public struct BrCode: Sendable, Equatable {
         let mai = try fields(account)
         guard mai["00"]?.lowercased() == gui else { throw Failure.notPix }
         return BrCode(dynamic: f["01"] == "12", url: mai["25"], key: mai["01"], amount: f["54"], merchantName: f["59"] ?? "", merchantCity: f["60"] ?? "")
+    }
+
+    private static func field(_ id: String, _ value: String) throws -> String {
+        guard (1...99).contains(value.count) else { throw Failure.badLength }
+        return id + (value.count < 10 ? "0" : "") + String(value.count) + value
+    }
+
+    /// A shop's static code. With `centavos` 0 the customer types the amount.
+    public static func code(for shop: PixCode, txid: String, centavos: Int64) throws -> String {
+        var account = try field("00", gui) + field("01", shop.key)
+        if let text = shop.description, !text.isEmpty { account += try field("02", text) }
+        var code = try field("00", "01") + field("26", account) + field("52", "0000") + field("53", "986")
+        if centavos > 0 { code += try field("54", Money(centavos).decimal()) }
+        code += try field("58", "BR") + field("59", shop.merchantName) + field("60", shop.merchantCity)
+        code += try field("62", field("05", txid)) + "6304"
+        return code + crc16(code)
+    }
+
+    /// The txid of a code for one sale: the shop's own, then characters no other sale has.
+    public static func saleTxid(_ shop: PixCode) -> String {
+        shop.txidPrefix + String((0..<10).map { _ in "0123456789ABCDEFGHJKMNPQRSTVWXYZ".randomElement()! })
     }
 }

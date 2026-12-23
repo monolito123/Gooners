@@ -221,7 +221,7 @@ final class SandboxIntegrationTests: XCTestCase {
         XCTAssertNotNil(bound.terminalId)
         let secret = device.exportSecret()
         let journal = Journal(store: MemoryJournalStore(), devicePubkeyHex: device.publicKeyHex, merchantRootPubHex: root.publicKeyHex, appVersion: "test")
-        journal.append("session_start")
+        try journal.append("session_start")
         let authed = api.authed(deviceKey: { try NostrKeys(secret: secret) }, dpop: dpop, session: try await api.login(device: device, dpop: dpop),
                                 onKey: { _ = try? journal.signPending($0) })
         let merchant = try await authed.merchant()
@@ -337,6 +337,51 @@ final class SandboxIntegrationTests: XCTestCase {
         XCTAssertEqual(reviewed, .reviewing(Money(4500), message: CheckoutController.cryptoReview))
         crypto.nextSale()
 
+        // Without the platform (docs/05 §2.5): the phone makes the Pix code itself, the customer pays it at
+        // their bank, and the phone finds the sale once it can ask. Cash goes in the journal; one sale is undone.
+        let told = await authed.pixCode(kept: nil)
+        let shop = try XCTUnwrap(told)
+        XCTAssertEqual(shop.merchantName, "Padaria Swift")
+        struct NoSession: Error {}
+        @MainActor final class Line { var up = false }
+        let line = Line()
+        let alone = CheckoutController(api: { if line.up { return authed } else { throw NoSession() } }, reader: { throw NoSession() }, stan: Counter(),
+                                       pixPoll: .milliseconds(200), journal: { journal }, connected: { line.up }, pixCode: { shop })
+        func sellAlone(_ centavos: Int64, _ method: PayMethod) {
+            alone.set(Money(centavos))
+            alone.charge()
+            XCTAssertEqual(Set(alone.methods()), [.pix, .cash])
+            alone.choose(method)
+        }
+        sellAlone(4_500, .pix)
+        var ownCode: String?
+        for _ in 0..<50 where ownCode == nil {
+            if case let .staticQR(_, code, _) = alone.state { ownCode = code } else { try await Task.sleep(for: .milliseconds(100)) }
+        }
+        var atTheBank = URLRequest(url: URL(string: info.apiUrl + "/v1/sandbox/pix/payments")!)
+        atTheBank.httpMethod = "POST"
+        atTheBank.httpBody = try JSONSerialization.data(withJSONObject: ["br_code": try XCTUnwrap(ownCode)])
+        for (k, v) in ["Authorization": "Bearer \(info.apiKey)", "Idempotency-Key": UUID().uuidString, "Content-Type": "application/json"] { atTheBank.setValue(v, forHTTPHeaderField: k) }
+        let (paidBody, paidAnswer) = try await URLSession.shared.data(for: atTheBank)
+        XCTAssertEqual((paidAnswer as! HTTPURLResponse).statusCode, 200, String(decoding: paidBody, as: UTF8.self))
+        let brought = try GoonersPayAPI.decoder.decode(PaymentIntent.self, from: paidBody)
+        alone.sawThePix()
+        let before = try await authed.daySummary()
+        sellAlone(1_250, .cash)
+        alone.nextSale()
+        sellAlone(9_900, .cash)
+        alone.cancelSale()
+        XCTAssertEqual(alone.state, .cancelled(Money(9_900), done: true, message: Wording.cashUndone, sale: nil))
+        alone.nextSale()
+        line.up = true
+        alone.openSales.nudge()
+        for _ in 0..<100 where alone.openSales.list.allSatisfy({ $0.end == nil }) { try await Task.sleep(for: .milliseconds(100)) }
+        alone.see(try XCTUnwrap(alone.openSales.list.first))
+        guard case let .approved(byCode) = alone.state else { return XCTFail("\(alone.state)") }
+        XCTAssertEqual(byCode.intentID, brought.id)
+        XCTAssertTrue(byCode.amount == Money(4_500) && byCode.claimURL?.contains("#k=") == true, "\(byCode)")
+        XCTAssertEqual(journal.cashNotCounted(from: before.date, to: before.date), CashTotal(sales: 1, gross: 1_250))
+
         // The journal: signed with the key unwrapped for login, uploaded in order, linked from the sale.
         try journal.signPending(device)
         let sent = journal.toUpload()
@@ -357,6 +402,11 @@ final class SandboxIntegrationTests: XCTestCase {
 
         // The day at a glance counts the sale.
         let day = try await authed.daySummary()
+        XCTAssertEqual(day.cash?.gross, (before.cash?.gross ?? 0) + 1_250) // the platform counts the cash now, and the phone adds nothing
+        XCTAssertEqual(journal.cashNotCounted(from: before.date, to: before.date), CashTotal())
+        alone.cancelSale() // a Pix by the phone's own code goes back as any other
+        for _ in 0..<100 where !alone.state.isFinal { try await Task.sleep(for: .milliseconds(100)) }
+        XCTAssertEqual(alone.state, .cancelled(Money(4_500), done: true, message: Wording.returnedPix, sale: nil))
         XCTAssertTrue(day.sales >= 1 && day.gross == day.hourly.reduce(0, +) && !day.recent.isEmpty)
         // The last 7 days by day, through a query string the DPoP proof leaves out (RFC 9449 §4.2).
         let ymd = DateFormatter()

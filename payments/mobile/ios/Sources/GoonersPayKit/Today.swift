@@ -161,7 +161,14 @@ public enum Today {
         public var shares: [Int]
         public var waitingCount: Int64
         public var waitingAmount: Int64
+        /// Sold for cash, by the phones' own records: apart from everything else here.
+        public var cash: CashTotal
         public var empty: String
+    }
+
+    /// After the amount sold for cash: "em dinheiro (4 vendas), pelo que os celulares anotaram. Fora dos totais acima."
+    public static func cash(_ c: CashTotal) -> String {
+        "em dinheiro (\(c.sales == 1 ? "1 venda" : "\(c.sales) vendas")), pelo que os celulares anotaram. Fora dos totais acima."
     }
 
     private static func sign(_ pct: Double?) -> Int {
@@ -169,8 +176,8 @@ public enum Today {
         return pct > 0 ? 1 : -1
     }
 
-    /// A day by hour, against the same weekday last week.
-    public static func dayView(_ d: DaySummary, today: Bool) -> SalesView {
+    /// A day by hour, against the same weekday last week. uncounted: this phone's cash sales the platform has not heard of.
+    public static func dayView(_ d: DaySummary, today: Bool, uncounted: CashTotal = CashTotal()) -> SalesView {
         let buckets = d.hourly.isEmpty ? Array(repeating: Int64(0), count: 24) : d.hourly
         let compare = (d.lastWeek?.hourly).flatMap { $0.count == buckets.count ? $0 : nil } ?? []
         let parts = ordered(d.byMethod)
@@ -187,12 +194,12 @@ public enum Today {
             labels: buckets.indices.map { "\($0)h" }, spoken: buckets.indices.map { "\($0)h às \(($0 + 1) % 24)h" },
             axis: axis(buckets.count), ticks: ticks(Swift.max(buckets.max() ?? 0, compare.max() ?? 0)),
             byMethod: parts, shares: shares(parts.map(\.gross)),
-            waitingCount: d.waiting.count, waitingAmount: d.waiting.amount,
+            waitingCount: d.waiting.count, waitingAmount: d.waiting.amount, cash: (d.cash ?? CashTotal()) + uncounted,
             empty: today ? "Nenhuma venda ainda hoje. A primeira aparece aqui na hora." : "Nenhuma venda neste dia.")
     }
 
     /// A period by day, against the period just before; today is YYYY-MM-DD in Brasília.
-    public static func periodView(_ p: PeriodSummary, today: String) -> SalesView {
+    public static func periodView(_ p: PeriodSummary, today: String, uncounted: CashTotal = CashTotal()) -> SalesView {
         let endsToday = p.to == today
         let buckets = p.daily.map(\.gross)
         let compare = p.previous.daily.count == buckets.count ? p.previous.daily : []
@@ -207,6 +214,6 @@ public enum Today {
             labels: p.daily.map { ddMM($0.date) }, spoken: p.daily.map { d in weekday(d.date).map { "\($0), \(ddMM(d.date))" } ?? ddMM(d.date) },
             axis: axis(buckets.count), ticks: ticks(Swift.max(buckets.max() ?? 0, compare.max() ?? 0)),
             byMethod: parts, shares: shares(parts.map(\.gross)),
-            waitingCount: 0, waitingAmount: 0, empty: "Nenhuma venda nestes \(p.days) dias.")
+            waitingCount: 0, waitingAmount: 0, cash: (p.cash ?? CashTotal()) + uncounted, empty: "Nenhuma venda nestes \(p.days) dias.")
     }
 }

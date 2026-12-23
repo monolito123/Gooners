@@ -485,7 +485,7 @@ What this gives:
 | Card authorization (tap) | **No** | Tap-to-phone authorizes online, and the platform offers no offline card acceptance (no floor limits, no deferred authorization). The app says so plainly and offers the alternatives below |
 | Static Pix QR for a fixed amount, or for the counter, where the payer types it | Yes | The phone draws it from what it keeps of [`GET /v1/merchants/{id}/pix-code`](02-api-reference.md#89-get-v1merchantsidpix-code): the platform's key and the shop's part of the `txid`. The customer pays with their own connection. The platform credits the Pix to the shop by the `txid`, whether or not the phone ever comes back, and the phone finds the payment by it later |
 | Cash sale | Yes | A journal entry. The day's and the period's summaries show cash beside the other figures. It is never a ledger movement: the money is in the shop's till |
-| Showing past receipts and statements | Yes | Local encrypted store |
+| Showing past sales and statements | Not yet | The apps read them from the platform and keep none. What would be kept is signed, so it can be checked without a connection (§6.5) |
 | Sending the journal | Deferred | Kept in an app-private file, sent in `seq` order at the next login ([05 §2.5](05-mobile.md#25-offline-first-queue-and-nostr-sync)) |
 
 ---

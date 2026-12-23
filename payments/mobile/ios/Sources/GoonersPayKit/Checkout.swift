@@ -3,13 +3,14 @@ import Observation
 
 /// How the customer pays.
 public enum PayMethod: String, Sendable, CaseIterable, Codable {
-    case credit, debit, pix, crypto
+    case credit, debit, pix, cash, crypto
 
     public var label: String {
         switch self {
         case .credit: "Crédito"
         case .debit: "Débito"
         case .pix: "Pix"
+        case .cash: "Dinheiro"
         case .crypto: "Cripto"
         }
     }
@@ -49,7 +50,8 @@ public struct CryptoCharge: Sendable, Equatable {
 }
 
 /// An approved sale. returnsIn: the keypad comes back by itself after this long (nil: it
-/// waits, as when the sale was held and the message needs reading).
+/// waits, as when the sale was held and the message needs reading). A sale in cash is one too:
+/// intentID is its journal entry.
 public struct Sale: Sendable, Equatable {
     public var amount: Money
     public var method: String
@@ -69,7 +71,8 @@ public enum CheckoutState: Sendable, Equatable {
     /// The keypad. repeat is the method a long press on Cobrar starts.
     case entering(Money, repeat: PayMethod? = nil)
     /// The method sheet, the last method first. cardsOff: this version may not take cards (AppVersion).
-    case choosingMethod(Money, methods: [PayMethod], cardsOff: Bool = false)
+    /// offline: the phone has no session, so only what works without one is here.
+    case choosingMethod(Money, methods: [PayMethod], cardsOff: Bool = false, offline: Bool = false)
     /// The sale is being opened at the platform; a second tap on the sheet finds nothing to start.
     case preparing(Money)
     /// pin: the bank asked for the card's PIN, so the customer taps again and types it.
@@ -80,6 +83,10 @@ public enum CheckoutState: Sendable, Equatable {
     case checking(Money, unanswered: Bool = false)
     /// offline: the platform does not answer; the customer may pay all the same.
     case pixQR(Money, intentID: String, brCode: String, offline: Bool = false)
+    /// A static code the phone made because the platform did not answer: the customer pays it all the
+    /// same, and the cashier looks at the customer's phone (Wording.codeCheck). offline: this phone
+    /// still cannot see the payment come; once it can, the screen changes by itself.
+    case staticQR(Money, brCode: String, offline: Bool = true)
     case cryptoQR(Money, CryptoCharge, offline: Bool = false)
     case approved(Sale)
     /// "Cancelar venda" is on its way.
@@ -96,8 +103,8 @@ public enum CheckoutState: Sendable, Equatable {
 
     public var amount: Money {
         switch self {
-        case let .entering(m, _), let .choosingMethod(m, _, _), let .preparing(m), let .waitingForCard(m, _, _), let .authorizing(m),
-             let .checking(m, _), let .pixQR(m, _, _, _), let .cryptoQR(m, _, _), let .undoing(m), let .cancelled(m, _, _, _),
+        case let .entering(m, _), let .choosingMethod(m, _, _, _), let .preparing(m), let .waitingForCard(m, _, _), let .authorizing(m),
+             let .checking(m, _), let .pixQR(m, _, _, _), let .staticQR(m, _, _), let .cryptoQR(m, _, _), let .undoing(m), let .cancelled(m, _, _, _),
              let .declined(m, _), let .arriving(m, _, _), let .reviewing(m, _): m
         case let .approved(s): s.amount
         }
@@ -127,7 +134,8 @@ public protocol StanSource: Sendable {
 /// Runs one sale at a time: the keypad, then a card through the reader and
 /// POST /v1/terminal/authorizations, or a dynamic Pix QR or a crypto transfer polled until it
 /// is paid. Two taps from amount to payment, one with a long press (docs/06 §5). A sale whose
-/// answer is lost is never guessed at: the platform is asked (docs/05 §3.3).
+/// answer is lost is never guessed at: the platform is asked (docs/05 §3.3). While it cannot be
+/// reached, Pix goes on with codes the phone makes, and cash as ever (docs/05 §2.5).
 @MainActor @Observable
 public final class CheckoutController {
     public private(set) var state: CheckoutState = .entering(.zero)
@@ -150,6 +158,12 @@ public final class CheckoutController {
     /// How long a check goes on before the cashier is told that nobody knows yet.
     private let patience: Duration
     private let clock: @Sendable () -> Int64
+    /// Whether the phone has a session: without one, only Pix by the shop's code and cash go on.
+    @ObservationIgnored private let connected: @MainActor () -> Bool
+    /// What the shop's static Pix codes are made of; nil when this phone was never told.
+    @ObservationIgnored private let pixCode: @MainActor () -> PixCode?
+    /// How long a Pix charge waits for each answer before the phone makes the code itself.
+    private let answer: Duration
     /// The sales that may have been paid without this phone knowing: the keypad shows them.
     public let openSales: OpenSales
     /// The open sale the screen follows.
@@ -163,7 +177,9 @@ public final class CheckoutController {
                 risk: RiskMonitor = RiskMonitor(), memory: MethodMemory = InMemoryMethods(),
                 cryptoOffer: @escaping @MainActor () -> CryptoChoice? = { nil }, autoReturn: Duration = .seconds(4), version: AppVersion? = nil,
                 sales: SaleMemory = InMemorySales(), patience: Duration = .seconds(20),
-                clock: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970) }) {
+                clock: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970) },
+                connected: @escaping @MainActor () -> Bool = { true }, pixCode: @escaping @MainActor () -> PixCode? = { nil },
+                answer: Duration = GoonersPayAPI.answerTime) {
         self.api = api
         self.reader = reader
         self.stan = stan
@@ -176,7 +192,10 @@ public final class CheckoutController {
         self.version = version
         self.patience = patience
         self.clock = clock
-        openSales = OpenSales(api: api, memory: sales, poll: pixPoll)
+        self.connected = connected
+        self.pixCode = pixCode
+        self.answer = answer
+        openSales = OpenSales(api: api, memory: sales, poll: pixPoll, clock: clock)
         state = entering()
         openSales.start { [weak self] sale, pi in self?.endedElsewhere(sale, pi) }
     }
@@ -190,27 +209,31 @@ public final class CheckoutController {
 
     /// The methods this phone offers, the last one used first.
     public func methods() -> [PayMethod] {
+        let online = connected()
         let all = PayMethod.allCases.filter {
             switch $0 {
-            case .credit, .debit: !cardsOff
-            case .pix: true
-            case .crypto: cryptoOffer() != nil
+            case .credit, .debit: online && !cardsOff
+            case .pix: online || pixCode() != nil
+            case .cash: journal() != nil
+            case .crypto: online && cryptoOffer() != nil
             }
         }
         guard let last = memory.last, all.contains(last) else { return all }
         return [last] + all.filter { $0 != last }
     }
 
-    private func log(_ type: String, _ intentID: String, _ amount: Money, _ extra: [String: String] = [:]) {
-        var fields: [String: JSONValue] = ["payment_intent_id": .string(intentID), "amount": Journal.amount(amount)]
-        for (k, v) in extra { fields[k] = .string(v) }
-        journal()?.append(type, fields: fields)
+    private func log(_ type: String, _ amount: Money, _ fields: [String: String]) {
+        _ = try? journal()?.append(type, fields: fields.mapValues { .string($0) }.merging(["amount": Journal.amount(amount)]) { $1 })
     }
 
-    private func logResult(_ sale: OpenSale, _ result: String) {
-        var fields = ["result": result]
-        fields["stan"] = sale.stan
-        log("auth_result", sale.intentID, sale.amount, fields)
+    /// A static code's entry names the payment it brought; a code nobody paid has none, and no result.
+    private func logResult(_ sale: OpenSale, _ result: String, _ pi: PaymentIntent? = nil) {
+        guard sale.byCode else {
+            var fields = ["payment_intent_id": sale.intentID, "result": result]
+            fields["stan"] = sale.stan
+            return log("auth_result", sale.amount, fields)
+        }
+        if let pi, !pi.id.isEmpty { log("auth_result", Money(pi.amount), ["payment_intent_id": pi.id, "result": result, "txid": sale.intentID]) }
     }
 
     /// Cancels a card intent nothing was sent for (the reader failed, the cashier went back).
@@ -231,8 +254,8 @@ public final class CheckoutController {
     }
 
     /// The sale on screen has ended: its result goes to the journal.
-    private func close(_ sale: OpenSale, _ result: String) {
-        logResult(sale, result)
+    private func close(_ sale: OpenSale, _ result: String, _ pi: PaymentIntent? = nil) {
+        logResult(sale, result, pi)
         openSales.done(sale.intentID)
         onScreen = nil
     }
@@ -253,7 +276,7 @@ public final class CheckoutController {
             return Self.cardEnd(sale, r)
         }
         let end = Self.qrEnd(sale, pi)
-        if !sale.logged { logResult(sale, Self.qrResult(end)) }
+        if !sale.logged { logResult(sale, Self.qrResult(end), pi) }
         return end
     }
 
@@ -291,11 +314,11 @@ public final class CheckoutController {
         choose(last)
     }
 
-    private func choosing(_ amount: Money) -> CheckoutState { .choosingMethod(amount, methods: methods(), cardsOff: cardsOff) }
+    private func choosing(_ amount: Money) -> CheckoutState { .choosingMethod(amount, methods: methods(), cardsOff: cardsOff, offline: !connected()) }
 
     /// Tap 2: the method. Credit in parcelas when installments > 1.
     public func choose(_ method: PayMethod, installments: Int = 1) {
-        guard case let .choosingMethod(amount, _, _) = state else { return }
+        guard case let .choosingMethod(amount, _, _, _) = state else { return }
         guard methods().contains(method) else {
             state = choosing(amount) // cards went off since the sheet opened: it says so
             return
@@ -305,6 +328,7 @@ public final class CheckoutController {
         case .credit: card(.credit, installments: installments)
         case .debit: card(.debit)
         case .pix: pix()
+        case .cash: cash()
         case .crypto: crypto()
         }
     }
@@ -359,7 +383,7 @@ public final class CheckoutController {
 
     /// "Cancelar venda" on the result screen, instead of a confirmation on every right sale
     /// (docs/06 §5): a card sale is reversed on its day and refunded after it; a Pix sale, which
-    /// cannot be reversed, is refunded to the payer.
+    /// cannot be reversed, is refunded to the payer; a sale in cash is taken off the journal's count.
     public func cancelSale() {
         let sale: Sale
         switch state {
@@ -368,6 +392,11 @@ public final class CheckoutController {
         default: return
         }
         autoTask?.cancel()
+        if sale.paidWith == .cash {
+            let undone = (try? journal()?.undoCashSale(sale.intentID)) != nil
+            state = .cancelled(sale.amount, done: undone, message: undone ? Wording.cashUndone : Wording.cashKept, sale: undone ? nil : sale)
+            return
+        }
         if sale.paidWith == .crypto {
             // Crypto goes back only to an address the customer gives, and its price has moved.
             state = .cancelled(sale.amount, done: false, message: Self.cryptoReturn, sale: nil)
@@ -409,7 +438,7 @@ public final class CheckoutController {
     }
 
     public func card(_ application: EmvApplication, installments: Int = 1) {
-        guard case let .choosingMethod(amount, _, _) = state else { return }
+        guard case let .choosingMethod(amount, _, _, _) = state else { return }
         state = .preparing(amount)
         task = Task {
             var unused: String? // a payment no card was sent for
@@ -433,8 +462,8 @@ public final class CheckoutController {
                     let report = risk.tapped(amount)
                     state = .authorizing(amount)
                     let stanValue = stan.next()
-                    let tap = journal()?.append("tap_started", fields: ["payment_intent_id": .string(intent.id), "amount": Journal.amount(amount),
-                                                                       "terminal_id": .string(terminal), "stan": .string(stanValue)])
+                    let tap = try? journal()?.append("tap_started", fields: ["payment_intent_id": .string(intent.id), "amount": Journal.amount(amount),
+                                                                            "terminal_id": .string(terminal), "stan": .string(stanValue)])
                     let sale = open(OpenSale(intentID: intent.id, centavos: amount.centavos, method: application == .debit ? .debit : .credit,
                                              at: clock(), label: parcelas.map { "\($0.count)×" } ?? "", stan: stanValue))
                     unused = nil
@@ -490,15 +519,15 @@ public final class CheckoutController {
     }
 
     public func pix() {
-        guard case let .choosingMethod(amount, _, _) = state else { return }
+        guard case let .choosingMethod(amount, _, _, _) = state else { return }
         state = .preparing(amount)
         task = Task {
             do {
                 let authed = try api()
-                let created = try await authed.createIntent(IntentCreate(amount: amount.centavos, paymentMethodTypes: ["pix"]))
+                let created = try await authed.createIntent(IntentCreate(amount: amount.centavos, paymentMethodTypes: ["pix"]), within: answer)
                 try Task.checkCancellation()
                 let sale = open(OpenSale(intentID: created.id, centavos: amount.centavos, method: .pix, at: clock()))
-                let confirmed = try await authed.confirmPix(created.id)
+                let confirmed = try await authed.confirmPix(created.id, within: answer)
                 try Task.checkCancellation()
                 guard let code = confirmed.nextAction?.brCode else {
                     return noCharge(amount, "O Pix não está disponível agora. Nenhum valor foi cobrado. Use o cartão.")
@@ -507,14 +536,50 @@ public final class CheckoutController {
                 if let a = decoded.amount, a != amount.decimal() { return noCharge(amount, "O QR Code não confere com o valor. Nenhum valor foi cobrado.") }
                 try await awaitPayment(sale, .pixQR(amount, intentID: created.id, brCode: code))
             } catch {
-                noCharge(amount, Self.stopped(error) ?? "Não foi possível gerar o Pix agora. Nenhum valor foi cobrado. Tente de novo.")
+                if Task.isCancelled { return } // the cashier left, and the screen is not this sale's any more
+                leave() // a charge that was made after all: nobody will see its code
+                if unanswered(error), let made = code(for: amount) { return await pixByCode(amount, made) }
+                fail(amount, Self.stopped(error) ?? "Não foi possível gerar o Pix agora. Nenhum valor foi cobrado. Tente de novo.")
             }
         }
     }
 
+    /// The platform did not answer, or the phone has no session to ask with; a refusal is an answer.
+    private func unanswered(_ e: Error) -> Bool { !connected() || e is URLError || ((e as? APIError)?.status ?? 0) >= 500 }
+
+    /// A static code of this shop, with an identifier no other sale has; nil when this phone cannot make one.
+    private func code(for amount: Money) -> (txid: String, brCode: String)? {
+        guard let shop = pixCode(), amount.centavos <= shop.maxAmount else { return nil }
+        let txid = BrCode.saleTxid(shop)
+        return (try? BrCode.code(for: shop, txid: txid, centavos: amount.centavos)).map { (txid, $0) }
+    }
+
+    /// Pix without the platform (docs/02 §4.4). The customer pays the code from their own phone;
+    /// this one hears of it once there is a connection.
+    private func pixByCode(_ amount: Money, _ made: (txid: String, brCode: String)) async {
+        let sale = open(OpenSale(intentID: made.txid, centavos: amount.centavos, method: .pix, at: clock(), byCode: true))
+        log("pix_static_shown", amount, ["txid": made.txid])
+        try? await awaitPayment(sale, .staticQR(amount, brCode: made.brCode)) // it fails only when the cashier left
+    }
+
+    /// "Vi o Pix feito": the cashier saw it on the customer's phone and goes on; the keypad says when it has come.
+    public func sawThePix() {
+        guard let sale = onScreen, sale.byCode else { return }
+        onScreen = nil
+        openSales.release(sale.intentID)
+        nextSale()
+    }
+
+    /// A sale in cash: the phone's journal keeps it, and needs no connection for that (docs/03 §7.1).
+    public func cash() {
+        guard case let .choosingMethod(amount, _, _, _) = state else { return }
+        guard let entry = try? journal()?.cashSale(amount) else { return state = .declined(amount, message: Wording.cashNotKept) }
+        show(.approved(Sale(amount: amount, method: PayMethod.cash.label, claimURL: nil, netAvailable: nil, instant: false, intentID: entry.id, paidWith: .cash)))
+    }
+
     /// A crypto charge: the customer sends a stablecoin; the merchant receives reais (docs/09).
     public func crypto() {
-        guard case let .choosingMethod(amount, _, _) = state, let choice = cryptoOffer() else { return }
+        guard case let .choosingMethod(amount, _, _, _) = state, let choice = cryptoOffer() else { return }
         state = .preparing(amount)
         task = Task {
             do {
@@ -550,6 +615,7 @@ public final class CheckoutController {
             }
             switch state {
             case let .pixQR(m, id, code, offline) where offline == heard: state = .pixQR(m, intentID: id, brCode: code, offline: !heard)
+            case let .staticQR(m, code, offline) where offline == heard: state = .staticQR(m, brCode: code, offline: !heard)
             case let .cryptoQR(m, c, offline) where offline == heard: state = .cryptoQR(m, c, offline: !heard)
             default: break
             }
@@ -558,7 +624,7 @@ public final class CheckoutController {
         var seen = sale
         seen.step = openSales.step(sale.intentID)
         let end = Self.qrEnd(seen, pi)
-        close(sale, Self.qrResult(end))
+        close(sale, Self.qrResult(end), pi)
         show(end)
     }
 
@@ -631,13 +697,15 @@ public final class CheckoutController {
         switch pi.status {
         case "processing": .reviewing(sale.amount, message: cryptoReview)
         case "canceled", "failed":
-            .declined(sale.amount, message: sale.method == .pix ? "O Pix expirou sem pagamento. Nenhum valor entrou. Gere um novo QR Code."
+            .declined(sale.amount, message: sale.byCode ? Wording.codeUnpaid
+                      : sale.method == .pix ? "O Pix expirou sem pagamento. Nenhum valor entrou. Gere um novo QR Code."
                       : pi.latestAttempt?.status == "blocked" ? Wording.blocked
                       : sale.step != nil ? Wording.unconfirmed
                       : "A cobrança em cripto expirou sem pagamento. Nenhum valor entrou. Gere outra.")
         default:
-            .approved(Sale(amount: sale.amount, method: sale.label.isEmpty ? sale.method.label : sale.label, claimURL: pi.receipt?.claimUrl,
-                           netAvailable: nil, instant: true, intentID: sale.intentID, paidWith: sale.method))
+            .approved(Sale(amount: sale.byCode ? Money(pi.amount) : sale.amount, method: sale.label.isEmpty ? sale.method.label : sale.label,
+                           claimURL: pi.receipt?.claimUrl, netAvailable: nil, instant: true, intentID: pi.id, paidWith: sale.method,
+                           note: sale.byCode && pi.amount != sale.centavos ? Wording.otherAmount(asked: sale.amount) : nil))
         }
     }
 

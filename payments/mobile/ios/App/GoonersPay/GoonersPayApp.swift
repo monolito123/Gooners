@@ -17,6 +17,7 @@ struct GoonersPayApp: App {
                     }
                 }
                 .task { model.resume() }
+                .task(id: phase) { if phase == .active { await model.lookForPlatform() } }
         }
     }
 }

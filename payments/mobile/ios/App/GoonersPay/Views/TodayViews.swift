@@ -7,7 +7,13 @@ import SwiftUI
 // in the chart colours of the tokens. The words and figures come from the kit (Today.swift),
 // the same as the Android app and the web console.
 
-private let brasilia = TimeZone(identifier: "America/Sao_Paulo")!
+/// The time of day in Brasília, "14:32".
+func timeOfDay(_ d: Date) -> String {
+    let f = DateFormatter()
+    f.timeZone = TimeZone(identifier: "America/Sao_Paulo")!
+    f.dateFormat = "HH:mm"
+    return f.string(from: d)
+}
 
 /// A small caps label over a figure.
 struct Overline: View {
@@ -275,6 +281,13 @@ struct SalesSection: View {
                     Image(systemName: AppIcon.clock).foregroundStyle(Theme.warning)
                 }
             }
+            if view.cash.sales > 0 {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(Money(view.cash.gross).format()).font(.subheadline.weight(.semibold)).monospacedDigit().accessibilityLabel(Money(view.cash.gross).spoken())
+                    Text(Today.cash(view.cash)).font(.caption).foregroundStyle(Theme.textSecondary)
+                }
+                .accessibilityElement(children: .combine)
+            }
         } header: {
             HStack {
                 Text(view.title)
@@ -327,12 +340,5 @@ struct RecentSalesSection: View {
         }
     }
 
-    private func time(_ iso: String) -> String? {
-        let parse = ISO8601DateFormatter()
-        guard let d = parse.date(from: iso) else { return nil }
-        let f = DateFormatter()
-        f.timeZone = brasilia
-        f.dateFormat = "HH:mm"
-        return f.string(from: d)
-    }
+    private func time(_ iso: String) -> String? { ISO8601DateFormatter().date(from: iso).map(timeOfDay) }
 }

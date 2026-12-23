@@ -159,6 +159,28 @@ public struct PaymentIntent: Codable, Sendable, Equatable {
     public var latestAttempt: Attempt?
 }
 
+/// A page of payments, the newest first.
+struct PaymentIntents: Codable, Sendable {
+    var data: [PaymentIntent]
+}
+
+/// What a shop's static Pix codes are made of, and the one for its counter (docs/02 §8.9). The
+/// phone keeps it, to sell while the platform cannot be reached.
+public struct PixCode: Codable, Sendable, Equatable {
+    /// The Pix key of every code, the platform's.
+    public var key: String
+    /// What tells the payer which shop it is.
+    public var description: String?
+    public var merchantName: String
+    public var merchantCity: String
+    /// The txid of the counter's code, and the start of the txid of a code for one sale.
+    public var txidPrefix: String
+    /// The most one payment may be, in centavos.
+    public var maxAmount: Int64
+    /// The code for the counter: the customer types the amount.
+    public var brCode: String
+}
+
 /// The card of a payment and, when it failed, why.
 public struct Attempt: Codable, Sendable, Equatable {
     /// Crypto only: where the payment stands (docs/02 §11.1).
@@ -513,6 +535,8 @@ public struct DaySummary: Codable, Sendable, Equatable {
     public var net: Int64
     public var averageTicket: Int64
     public var byMethod: [MethodTotal]
+    /// What the shop's phones wrote down as sold for cash; no other total counts it.
+    public var cash: CashTotal?
     /// The gross captured in each hour, 0 to 23.
     public var hourly: [Int64]
     public var lastWeek: LastWeek?
@@ -524,6 +548,19 @@ public struct MethodTotal: Codable, Sendable, Equatable, Hashable {
     public var method: String
     public var sales: Int64
     public var gross: Int64
+}
+
+/// Sales paid in cash, without those taken back.
+public struct CashTotal: Codable, Sendable, Equatable {
+    public var sales: Int64
+    public var gross: Int64
+
+    public init(sales: Int64 = 0, gross: Int64 = 0) {
+        self.sales = sales
+        self.gross = gross
+    }
+
+    public static func + (a: CashTotal, b: CashTotal) -> CashTotal { CashTotal(sales: a.sales + b.sales, gross: a.gross + b.gross) }
 }
 
 public struct LastWeek: Codable, Sendable, Equatable {
@@ -563,6 +600,7 @@ public struct PeriodSummary: Codable, Sendable, Equatable {
     public var net: Int64
     public var averageTicket: Int64
     public var byMethod: [MethodTotal]
+    public var cash: CashTotal?
     public var daily: [DayTotal]
     public var previous: PreviousPeriod
 }

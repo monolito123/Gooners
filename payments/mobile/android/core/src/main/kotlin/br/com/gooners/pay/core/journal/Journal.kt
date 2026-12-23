@@ -78,8 +78,9 @@ class Journal(
         // Keep everything not yet accepted, and the last uploaded entries to answer a platform
         // that asks for them again.
         val keep = s.entries.filter { !it.uploaded } + s.entries.filter { it.uploaded }.takeLast(KEEP_UPLOADED)
-        state = s.copy(entries = keep.sortedBy { it.seq })
-        store.write(json.encodeToString(State.serializer(), state))
+        val next = s.copy(entries = keep.sortedBy { it.seq })
+        store.write(json.encodeToString(State.serializer(), next))
+        state = next // what could not be written down did not happen: the cashier is told so
     }
 
     /** Appends an entry of [type] with [fields] (payment_intent_id, amount, result…) and returns it unsigned. */

@@ -275,7 +275,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         startJournal()
         val within = GoonersPayApi.LOGIN_MILLIS
         val logged = withKey(KeyVault.DEVICE) { key ->
-            journal()?.signPending(key) // before the login: without a connection the finger still signs what was sold
+            runCatching { journal()?.signPending(key) } // before the login: without a connection the finger still signs what was sold
             val deviceId = settings.deviceId.ifEmpty { null }
             try {
                 api.login(key, dpop, deviceId, within = within)
@@ -303,8 +303,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** One entry each time the app starts, however often it logs in. */
     private fun startJournal() {
         if (journalStarted) return
-        journal()?.append("session_start") ?: return
-        journalStarted = true
+        journalStarted = runCatching { journal()?.append("session_start") }.getOrNull() != null
     }
 
     /**

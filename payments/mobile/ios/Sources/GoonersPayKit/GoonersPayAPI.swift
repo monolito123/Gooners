@@ -33,6 +33,9 @@ public struct APIError: Error, Sendable, CustomStringConvertible {
 
     /// The platform is still working on this same request, sent before.
     public var inProgress: Bool { status == 409 && problem?.code == "idempotency_in_progress" }
+
+    /// The platform itself answered. An error of its own says that it is there; a gateway's does not.
+    var fromPlatform: Bool { status < 500 || problem != nil }
 }
 
 /// Refuses redirects (a session token must never follow a 3xx to another host) and, with
@@ -81,10 +84,13 @@ public final class GoonersPayAPI: Sendable {
     private let clock: @Sendable () -> Int64
     /// What this phone runs, for the platform's kill switch.
     private let version: AppVersion?
+    /// Hears whether the platform answers.
+    private let reach: Reach?
 
     public init(baseURL: String, session: URLSession? = nil, clock: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970) },
-                pins: CertificatePins? = nil, version: AppVersion? = nil) {
+                pins: CertificatePins? = nil, version: AppVersion? = nil, reach: Reach? = nil) {
         self.version = version
+        self.reach = reach
         self.baseURL = baseURL.hasSuffix("/") ? String(baseURL.dropLast()) : baseURL
         self.clock = clock
         if let session {
@@ -113,11 +119,18 @@ public final class GoonersPayAPI: Sendable {
 
     static let idempotencyKey = "Idempotency-Key"
 
+    /// How long somebody at the counter waits for an answer the sale can do without.
+    public static let answerTime = Duration.seconds(8)
+
+    /// How long the app waits for its login before it opens without one (docs/05 §2.5).
+    public static let loginTime = Duration.seconds(15)
+
     /// Refusals that say nothing of an earlier attempt: a session to renew, a version stopped, a wait.
     private static let noAnswer: Set<Int> = [401, 403, 408, 429]
 
     /// Sends a request to the platform or, with `link`, to the terminal host.
-    func send<T: Decodable>(_ method: String, _ path: String, body: Data?, headers: [String: String], via link: TerminalLink? = nil) async throws -> T {
+    func send<T: Decodable>(_ method: String, _ path: String, body: Data?, headers: [String: String], via link: TerminalLink? = nil,
+                            within limit: Duration? = nil) async throws -> T {
         guard let url = URL(string: (link?.url ?? baseURL) + path) else { throw URLError(.badURL) }
         var req = URLRequest(url: url)
         req.httpMethod = method
@@ -126,14 +139,46 @@ public final class GoonersPayAPI: Sendable {
         if method == "POST" { req.setValue(UUID().uuidString.lowercased(), forHTTPHeaderField: Self.idempotencyKey) } // unless headers has one
         for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
         if let version { req.setValue(await version.running(), forHTTPHeaderField: AppVersion.header) }
-        let (data, response) = if let link { try await link.transport(req) } else { try await session.data(for: req) }
+        let data: Data, response: URLResponse
+        do {
+            (data, response) = if let link { try await link.transport(req) } else { try await answer(to: req, within: limit) }
+        } catch {
+            if !Task.isCancelled { await reach?.heard(false) } // canceled: nobody waits for it any more, which says nothing of the platform
+            throw error
+        }
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         guard (200..<300).contains(http.statusCode) else {
             let e = APIError(status: http.statusCode, problem: try? Self.decoder.decode(Problem.self, from: data))
+            await reach?.heard(e.fromPlatform)
             await version?.refused(e)
             throw e
         }
+        await reach?.heard(true)
         return try Self.decoder.decode(T.self, from: data)
+    }
+
+    /// With a limit, a request that has no answer after so long fails as one without a connection does.
+    private func answer(to req: URLRequest, within limit: Duration?) async throws -> (Data, URLResponse) {
+        guard let limit else { return try await session.data(for: req) }
+        return try await withThrowingTaskGroup(of: (Data, URLResponse).self) { race in
+            race.addTask { [session] in try await session.data(for: req) }
+            race.addTask {
+                try await Task.sleep(for: limit)
+                throw URLError(.timedOut)
+            }
+            defer { race.cancelAll() }
+            return try await race.next()!
+        }
+    }
+
+    /// Asks whether the platform is there at all: without a session, and so without anybody's face.
+    public func reachable() async -> Bool {
+        do {
+            let _: JSONValue = try await send("GET", "/healthz", body: nil, headers: [:], within: Self.answerTime)
+            return true
+        } catch {
+            return (error as? APIError)?.fromPlatform ?? (error is DecodingError) // any answer will do
+        }
     }
 
     // MARK: enrollment and login (no session yet)
@@ -149,12 +194,12 @@ public final class GoonersPayAPI: Sendable {
     /// POST /v1/auth/nostr: the body is sent exactly as its hash was signed, by the device key and,
     /// with `signer`, by the key App Attest attested.
     public func login(device: NostrKeys, dpop: P256Signer, deviceID: String? = nil, attestation: [String: String]? = nil,
-                      signer: AppAttest.Signer? = nil) async throws -> Session {
+                      signer: AppAttest.Signer? = nil, within limit: Duration? = nil) async throws -> Session {
         let body = try Self.encoder.encode(LoginBody(dpopJwk: dpop.publicJWK, deviceId: deviceID, attestation: attestation))
         let event = try NIP98.event(keys: device, method: "POST", url: baseURL + "/v1/auth/nostr", body: body, createdAt: clock())
         var headers = try await AppAttest.headers(signer, over: body)
         headers["Authorization"] = NIP98.header(event)
-        let session: Session = try await send("POST", "/v1/auth/nostr", body: body, headers: headers)
+        let session: Session = try await send("POST", "/v1/auth/nostr", body: body, headers: headers, within: limit)
         await version?.loggedIn(session)
         return session
     }
@@ -168,7 +213,7 @@ public final class GoonersPayAPI: Sendable {
     /// A logged-in device. The device key is asked for only to sign a login and wiped right
     /// after, so between logins it stays wrapped behind the user's biometrics (docs/05 §3.6).
     /// `signer` signs logins and card sales with the App Attest key. `onKey` runs while the device
-    /// key is unwrapped for a login: it signs pending journal entries.
+    /// key is unwrapped for a login, whatever comes of that: it signs pending journal entries.
     /// `terminal` gives the terminal host once the terminal holds its certificate: card sales go there.
     public func authed(deviceKey: @escaping @Sendable () async throws -> NostrKeys, dpop: P256Signer, session: Session, signer: AppAttest.Signer? = nil,
                        onKey: @escaping @Sendable (NostrKeys) -> Void = { _ in },
@@ -207,16 +252,15 @@ public final class GoonersPayAPI: Sendable {
         /// The session is good: a call now does not ask for the device key, nor for the face that unlocks it.
         public var live: Bool { now() < expiresAt - 30 }
 
-        private func current() async throws -> Session {
+        private func current(within limit: Duration?) async throws -> Session {
             if live { return session }
             if let r = renewing { return try await r.value } // one login, however many calls wait for it
             let (api, deviceKey, dpop, deviceID, signer, onKey) = (api, deviceKey, dpop, session.deviceId, signer, onKey)
             let task = Task<Session, Error> {
                 let key = try await deviceKey()
                 defer { key.wipe() }
-                let s = try await inTurn { try await api.login(device: key, dpop: dpop, deviceID: deviceID, signer: signer) }
                 onKey(key)
-                return s
+                return try await inTurn { try await api.login(device: key, dpop: dpop, deviceID: deviceID, signer: signer, within: limit) }
             }
             renewing = task
             defer { renewing = nil }
@@ -240,12 +284,12 @@ public final class GoonersPayAPI: Sendable {
             return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
         }
 
-        private func withSession<T>(_ request: (Session) async throws -> T) async throws -> T {
+        private func withSession<T>(within limit: Duration? = nil, _ request: (Session) async throws -> T) async throws -> T {
             do {
-                return try await request(current())
+                return try await request(current(within: limit))
             } catch let e as APIError where e.status == 401 {
                 expiresAt = 0 // the session was revoked or expired early: log in again once
-                return try await request(current())
+                return try await request(current(within: limit))
             }
         }
 
@@ -255,9 +299,10 @@ public final class GoonersPayAPI: Sendable {
             return ["Authorization": "DPoP \(s.sessionToken)", "DPoP": proof]
         }
 
-        private func call<T: Decodable>(_ method: String, _ path: String, body: Data? = nil, headers: [String: String] = [:]) async throws -> T {
-            try await withSession { s in
-                try await api.send(method, path, body: body, headers: headers.merging(credentials(s, method, path)) { _, auth in auth })
+        private func call<T: Decodable>(_ method: String, _ path: String, body: Data? = nil, headers: [String: String] = [:],
+                                        within limit: Duration? = nil) async throws -> T {
+            try await withSession(within: limit) { s in
+                try await api.send(method, path, body: body, headers: headers.merging(credentials(s, method, path)) { _, auth in auth }, within: limit)
             }
         }
 
@@ -266,14 +311,14 @@ public final class GoonersPayAPI: Sendable {
 
         /// A POST that moves money. While its answer is missing, asking again is the same request
         /// to the platform, under the same Idempotency-Key: it is done once (docs/02 §1.4).
-        private func once<T: Decodable>(_ path: String, body: Data? = nil) async throws -> T {
+        private func once<T: Decodable>(_ path: String, body: Data? = nil, within limit: Duration? = nil) async throws -> T {
             let request = path + "\n" + String(decoding: body ?? Data(), as: UTF8.self)
             let key = unanswered[request] ?? UUID().uuidString.lowercased()
             unanswered[request] = key
             var answered = false
             defer { if answered, unanswered[request] == key { unanswered[request] = nil } }
             do {
-                let out: T = try await call("POST", path, body: body, headers: [GoonersPayAPI.idempotencyKey: key])
+                let out: T = try await call("POST", path, body: body, headers: [GoonersPayAPI.idempotencyKey: key], within: limit)
                 answered = true
                 return out
             } catch let e as APIError {
@@ -287,14 +332,33 @@ public final class GoonersPayAPI: Sendable {
 
         public func merchant() async throws -> Merchant { try await call("GET", "/v1/merchants/\(session.merchantId)") }
 
-        public func createIntent(_ req: IntentCreate) async throws -> PaymentIntent {
-            try await call("POST", "/v1/payment-intents", body: encode(req))
+        /// With `limit`, a request that has no answer after so long fails as one without a connection does.
+        public func createIntent(_ req: IntentCreate, within limit: Duration? = nil) async throws -> PaymentIntent {
+            try await call("POST", "/v1/payment-intents", body: encode(req), within: limit)
         }
 
         public func intent(_ id: String) async throws -> PaymentIntent { try await call("GET", "/v1/payment-intents/\(id)") }
 
-        public func confirmPix(_ id: String) async throws -> PaymentIntent {
-            try await once("/v1/payment-intents/\(id)/confirm", body: Data(#"{"payment_method_type":"pix"}"#.utf8))
+        /// What the shop's static Pix codes are made of (docs/02 §8.9), for sales while the platform
+        /// cannot be reached: its answer, or `kept` without one. Nil once it says that there are none.
+        public func pixCode(kept: PixCode?) async -> PixCode? {
+            do {
+                return try await call("GET", "/v1/merchants/\(session.merchantId)/pix-code")
+            } catch let e as APIError {
+                return GoonersPayAPI.noAnswer.contains(e.status) || (e.status >= 500 && e.problem?.code != "not_configured") ? kept : nil
+            } catch {
+                return kept
+            }
+        }
+
+        /// The payments a static code brought, the newest first.
+        public func paid(with txid: String) async throws -> [PaymentIntent] {
+            let page: PaymentIntents = try await call("GET", "/v1/payment-intents?txid=\(txid)")
+            return page.data
+        }
+
+        public func confirmPix(_ id: String, within limit: Duration? = nil) async throws -> PaymentIntent {
+            try await once("/v1/payment-intents/\(id)/confirm", body: Data(#"{"payment_method_type":"pix"}"#.utf8), within: limit)
         }
 
         public func cancel(_ id: String) async throws -> PaymentIntent { try await once("/v1/payment-intents/\(id)/cancel") }
@@ -412,7 +476,7 @@ public final class GoonersPayAPI: Sendable {
             let entries = journal.toUpload()
             if entries.isEmpty { return nil }
             let status = try await uploadJournal(entries)
-            journal.record(sent: entries, status: status)
+            try? journal.record(sent: entries, status: status) // unrecorded, they are sent again
             return status
         }
 

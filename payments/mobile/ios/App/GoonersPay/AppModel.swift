@@ -21,11 +21,11 @@ enum HomeTab: Hashable {
 }
 
 enum AppError: LocalizedError {
-    case loggedOut, noScreenLock, notHTTPS, alreadyListed, removeSelf, notAnAmount
+    case noSession, noScreenLock, notHTTPS, alreadyListed, removeSelf, notAnAmount
 
     var errorDescription: String? {
         switch self {
-        case .loggedOut: "Sessão encerrada. Abra o app novamente."
+        case .noSession: Wording.noSession
         case .noScreenLock: "Configure um código no iPhone antes de parear: ele protege as chaves da loja."
         case .notHTTPS: "O endereço da plataforma precisa começar com https://."
         case .alreadyListed: "Este aparelho já está autorizado."
@@ -48,12 +48,19 @@ private final class JournalRef: @unchecked Sendable {
 
 /// What the checkout needs from the logged-in session, kept apart so the controller can be
 /// created before the first login.
-@MainActor
+@MainActor @Observable
 private final class SessionBox {
+    /// Nil until the phone logs in: without a connection the app opens all the same (docs/05 §2.5).
     var authed: GoonersPayAPI.Authed?
-    var reader: SandboxCardReader?
-    let journal = JournalRef()
-    private var readerKey = ""
+    @ObservationIgnored var reader: SandboxCardReader?
+    @ObservationIgnored let journal = JournalRef()
+    @ObservationIgnored private var readerKey = ""
+
+    /// The session, for what the merchant asked for and cannot do without one.
+    func session() throws -> GoonersPayAPI.Authed {
+        guard let authed else { throw AppError.noSession }
+        return authed
+    }
 
     /// The sandbox reader for the configured development key; nil outside the sandbox.
     func sandboxReader(key: String) -> SandboxCardReader? {
@@ -86,6 +93,11 @@ final class AppModel {
     var period = 1
     /// The last 7 or 30 days, once loaded for the period chosen.
     var range: PeriodSummary?
+    /// What this phone sold for cash today, by its own journal.
+    var cash: [Journal.CashSale] = []
+    /// The part of this phone's cash that today and range lack, because the platform has not heard of it.
+    var cashToday = CashTotal()
+    var cashRange = CashTotal()
     /// The statement open on screen, checked on the phone.
     var statement: Statement?
     var devices: [DeviceList.Entry]
@@ -102,13 +114,16 @@ final class AppModel {
     @ObservationIgnored let settings: AppSettings
     @ObservationIgnored let vault = KeyVault()
     @ObservationIgnored private let terminalCertificates = TerminalCertificates()
-    @ObservationIgnored private var certificateKeeper: Task<Void, Never>?
+    @ObservationIgnored private var keeper: Task<Void, Never>?
+    @ObservationIgnored private var journalStarted = false
     @ObservationIgnored private let integrity: IntegrityProvider = AppAttestIntegrity()
     @ObservationIgnored private let box: SessionBox
     @ObservationIgnored let checkout: CheckoutController
     @ObservationIgnored let sounds: Sounds
     /// What this phone runs, for the platform's kill switch (docs/05 §2.4).
     @ObservationIgnored private let version: AppVersion
+    /// Whether the platform answers.
+    @ObservationIgnored private let reach = Reach()
 
     init(settings: AppSettings = AppSettings()) {
         self.settings = settings
@@ -122,10 +137,7 @@ final class AppModel {
         }
         self.version = version
         checkout = CheckoutController(
-            api: {
-                guard let a = box.authed else { throw AppError.loggedOut }
-                return a
-            },
+            api: { try box.session() },
             reader: {
                 // Tap to Pay on iPhone plugs in here once it is offered (Reader/TapToPayReader.swift).
                 guard let r = box.sandboxReader(key: settings.sandboxCardKey) else {
@@ -139,9 +151,17 @@ final class AppModel {
             memory: StoredMethods(settings),
             cryptoOffer: { settings.acceptsCrypto ? CryptoChoice() : nil },
             version: version,
-            sales: StoredSales()
+            sales: StoredSales(),
+            connected: { box.authed != nil },
+            pixCode: { settings.pixCode }
         )
     }
+
+    /// What the app says while the platform does not answer, or while it has no session.
+    var connection: Connection? { Connection.of(session: box.authed != nil, reached: reach.answered, pix: settings.pixCode != nil) }
+
+    /// While the app is on screen and the platform does not answer, asks now and then whether it does again.
+    func lookForPlatform() async { await Connection.watch(reach) { api(settings.apiURL) } }
 
     /// Operations stopped this version of the app: the update screen, once no sale is under way (docs/05 §2.4).
     var stopped: Bool { version.mustUpdate && checkout.state.idle }
@@ -171,14 +191,19 @@ final class AppModel {
         return j
     }
 
-    /// Uploads signed journal entries; the platform's answer says what it still lacks.
-    private func syncJournal() {
-        guard let a = box.authed, let j = journal() else { return }
-        Task {
-            if let st = try? await a.syncJournal(j), st.status == "fork_detected" {
+    /// One entry each time the app starts, however often it logs in.
+    private func startJournal() {
+        if !journalStarted { journalStarted = (try? journal()?.append("session_start")) != nil }
+    }
+
+    /// Uploads signed journal entries; the platform's answer says what it still lacks. Refused, they wait.
+    private func uploadJournal(_ a: GoonersPayAPI.Authed) async throws {
+        guard let j = journal() else { return }
+        do {
+            if try await a.syncJournal(j)?.status == "fork_detected" {
                 message = "A goonersPAY bloqueou este terminal: o diário do aparelho foi duplicado. Fale com o suporte."
             }
-        }
+        } catch is APIError {}
     }
 
     var isOwner: Bool { vault.has(.root) }
@@ -194,8 +219,8 @@ final class AppModel {
         let pins = Set(((info["GoonersPayPins"] as? String) ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { $0.hasPrefix("sha256/") })
         let host = (info["GoonersPayPinnedHost"] as? String) ?? ""
-        guard !pins.isEmpty, URL(string: url)?.host == host else { return GoonersPayAPI(baseURL: url, version: version) }
-        return GoonersPayAPI(baseURL: url, pins: CertificatePins(host: host, pins: pins), version: version)
+        guard !pins.isEmpty, URL(string: url)?.host == host else { return GoonersPayAPI(baseURL: url, version: version, reach: reach) }
+        return GoonersPayAPI(baseURL: url, pins: CertificatePins(host: host, pins: pins), version: version, reach: reach)
     }
 
     nonisolated static var defaultAPIURL: String { Bundle.main.object(forInfoDictionaryKey: "GoonersPayAPIURL") as? String ?? "http://localhost:8080" }
@@ -251,15 +276,30 @@ final class AppModel {
             } else if settings.deviceID.isEmpty {
                 screen = awaitingApproval()
             } else {
-                do {
-                    try await login()
-                    screen = .home
-                } catch {
-                    guard let why = Self.turnedAway(error) else { throw error }
-                    message = why
-                    screen = awaitingApproval()
-                }
+                screen = try await enter()
             }
+        }
+    }
+
+    /// The keypad, with a session or, while the platform does not answer, without one (docs/05 §2.5).
+    private func enter() async throws -> Screen {
+        do {
+            try await login()
+        } catch {
+            if let why = Self.turnedAway(error) {
+                message = why
+                return awaitingApproval()
+            }
+            guard error is URLError || ((error as? APIError)?.status ?? 0) >= 500 else { throw error }
+        }
+        return .home
+    }
+
+    /// "Conectar": a face is asked for only when the platform is there to answer.
+    func connect() {
+        run { [self] in
+            if await api(settings.apiURL).reachable(), box.authed == nil { screen = try await enter() }
+            if screen == .home, box.authed == nil { message = Wording.stillOffline }
         }
     }
 
@@ -282,32 +322,31 @@ final class AppModel {
         let api = api(settings.apiURL)
         let dpop = try vault.dpopSigner()
         let deviceID = settings.deviceID.isEmpty ? nil : settings.deviceID
-        journal()?.append("session_start")
+        startJournal()
         let ref = box.journal
         let integrity = integrity
-        let session = try await withKey(.device) { key in
-            let s: Session
+        let session: Session = try await withKey(.device) { key in
+            _ = try? ref.journal?.signPending(key) // before the login: without a connection the face still signs what was sold
             do {
-                s = try await api.login(device: key, dpop: dpop, deviceID: deviceID, signer: integrity.signer())
+                return try await api.login(device: key, dpop: dpop, deviceID: deviceID, signer: integrity.signer(), within: GoonersPayAPI.loginTime)
             } catch let e as APIError where e.attestationRequired {
                 // A phone the owner added proves itself at its first login, once, with App Attest.
                 let evidence = await integrity.evidence(devicePubkeyHex: key.publicKeyHex, challenge: e.problem?.attestationChallenge ?? "")
-                s = try await api.login(device: key, dpop: dpop, deviceID: deviceID, attestation: evidence)
+                return try await api.login(device: key, dpop: dpop, deviceID: deviceID, attestation: evidence, within: GoonersPayAPI.loginTime)
             }
-            _ = try? ref.journal?.signPending(key)
-            return s
         }
         let vault = vault
         let certificates = terminalCertificates
         let a = api.authed(deviceKey: { try await Task.detached { try vault.load(.device) }.value }, dpop: dpop, session: session,
                            signer: integrity.signer(), onKey: { _ = try? ref.journal?.signPending($0) }, terminal: { certificates.link() })
         box.authed = a
-        keepTerminalCertificate(api, a)
+        keepUpToDate(api, a)
         settings.deviceID = session.deviceId
         settings.merchantID = session.merchantId
         try learnRoot(session.rootNpub)
+        checkout.refresh() // cards are on the sheet again
         checkout.openSales.nudge() // what became of the sales that had no answer when the app closed
-        syncJournal()
+        Task { try? await uploadJournal(a) }
     }
 
     /// The merchant's root key as the platform has it. A cashier phone learns it at its first
@@ -317,11 +356,9 @@ final class AppModel {
         guard let npub else { return }
         let root = try Bech32.decode(hrp: "npub", npub).hex
         if root == settings.merchantRootPub { return }
-        let first = settings.merchantRootPub.isEmpty
         settings.merchantRootPub = root
         box.journal.journal = nil
-        let j = journal()
-        if first { j?.append("session_start") }
+        startJournal()
         if isOwner {
             vault.remove(.root)
             settings.deviceList = []
@@ -330,14 +367,19 @@ final class AppModel {
         }
     }
 
-    /// The terminal's certificate (docs/05 §2.4): its first one now, then a renewal over mutual
-    /// TLS whenever a third of its 30 days is left, checked every few hours while the app runs. A
-    /// platform without a terminal CA (501) takes the sandbox's sales with the session.
-    private func keepTerminalCertificate(_ api: GoonersPayAPI, _ a: GoonersPayAPI.Authed) {
-        certificateKeeper?.cancel()
-        let certificates = terminalCertificates
-        certificateKeeper = Task.detached {
+    /// What a sale needs beforehand, now and every few hours while the app runs. The shop's Pix code,
+    /// for when the platform does not answer (docs/05 §2.5). And the terminal's certificate (docs/05
+    /// §2.4): its first one, then a renewal over mutual TLS whenever a third of its 30 days is left;
+    /// a platform without a terminal CA (501) takes the sandbox's sales with the session.
+    private func keepUpToDate(_ api: GoonersPayAPI, _ a: GoonersPayAPI.Authed) {
+        keeper?.cancel()
+        let certificates = terminalCertificates, settings = settings
+        keeper = Task.detached {
             while !Task.isCancelled {
+                if await a.live {
+                    let code = await a.pixCode(kept: settings.pixCode)
+                    await MainActor.run { if !Task.isCancelled { settings.pixCode = code } } // unpaired meanwhile, it is another shop's
+                }
                 try? await certificates.ensure(api: api, authed: a)
                 try? await Task.sleep(for: .seconds(6 * 3600))
             }
@@ -481,15 +523,33 @@ final class AppModel {
     // MARK: receivables and payouts
 
     func refreshMoney() {
+        countCash()
         run { [self] in
             guard let a = box.authed else { return }
+            try await uploadJournal(a) // so that the platform's totals have this phone's cash
             balance = try await a.balance()
             // An older platform has no day summary: the screen simply shows no "Hoje" section.
             do { today = try await a.daySummary() } catch let e as APIError where e.status == 404 { today = nil }
             entries = try await a.entries(limit: 20).data
             settlements = try await a.settlements().data
+            countCash()
             if period > 1 { try await loadRange(a, days: period) }
         }
+    }
+
+    /// What this phone's journal says of its cash, beside what the platform said of the rest.
+    private func countCash() {
+        guard let j = journal() else { return }
+        let day = Wording.isoDay()
+        cash = j.cashSales(from: day, to: day)
+        cashToday = today.map { j.cashNotCounted(from: $0.date, to: $0.date) } ?? CashTotal()
+        cashRange = range.map { j.cashNotCounted(from: $0.from, to: $0.to) } ?? CashTotal()
+    }
+
+    /// Takes back a sale this phone noted down as paid in cash.
+    func undoCash(_ id: String) {
+        message = (try? journal()?.undoCashSale(id)) != nil ? Wording.cashUndone : Wording.cashKept
+        countCash()
     }
 
     /// Shows today by hour, or the last 7 or 30 days by day.
@@ -504,22 +564,22 @@ final class AppModel {
 
     private func loadRange(_ a: GoonersPayAPI.Authed, days: Int) async throws {
         let r = try await a.periodSummary(from: Self.brasiliaDay(daysAgo: days - 1), to: Self.brasiliaDay(daysAgo: 0))
-        if period == days { range = r }
+        guard period == days else { return }
+        range = r
+        countCash()
     }
 
     /// A Brasília day as YYYY-MM-DD, some days before today.
     static func brasiliaDay(daysAgo: Int) -> String {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = TimeZone(identifier: "America/Sao_Paulo")!
-        let d = cal.date(byAdding: .day, value: -daysAgo, to: Date()) ?? Date()
-        let c = cal.dateComponents([.year, .month, .day], from: d)
-        return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
+        return Wording.isoDay(cal.date(byAdding: .day, value: -daysAgo, to: Date()) ?? Date())
     }
 
     /// Opens a day's statement: fetched, then checked against the public root on the phone.
     func openStatement(_ s: Settlement) {
         run { [self] in
-            guard let a = box.authed else { return }
+            let a = try box.session()
             let keys = Set(((Bundle.main.infoDictionary?["GoonersPayPlatformKeys"] as? String) ?? "").split(separator: ",")
                 .map { $0.trimmingCharacters(in: .whitespaces) }.filter { $0.count == 64 })
             statement = try await a.verifiedStatement(s, platformKeys: keys)
@@ -528,7 +588,7 @@ final class AppModel {
 
     func quotePayout(_ amount: Money, keyType: String, key: String) {
         run { [self] in
-            guard let a = box.authed else { return }
+            let a = try box.session()
             let d = PixDestination(keyType: keyType, key: key.trimmingCharacters(in: .whitespacesAndNewlines))
             quote = try await a.quote(amount: amount.centavos, destination: d)
             destination = d
@@ -541,7 +601,8 @@ final class AppModel {
     /// Sends the quoted payout after a fresh Face ID confirmation.
     func confirmPayout() {
         run { [self] in
-            guard let a = box.authed, let q = quote else { return }
+            guard let q = quote else { return }
+            let a = try box.session()
             try await vault.confirm("Confirmar o saque de \(Money(q.amount).format())")
             let p = try await a.payout(quoteID: q.id)
             quote = nil
@@ -581,7 +642,7 @@ final class AppModel {
     /// Buy spends reais (amount in reais); sell spends the asset (amount in the asset).
     func quoteConversion(side: String, asset: String, amount: String) {
         run { [self] in
-            guard let a = box.authed else { return }
+            let a = try box.session()
             let req: ConversionRequest
             if side == "buy" {
                 guard let brl = Money.parseReais(amount) else { throw AppError.notAnAmount }
@@ -599,7 +660,8 @@ final class AppModel {
     /// Executes the quoted conversion after a fresh Face ID confirmation, as a payout.
     func confirmConversion() {
         run { [self] in
-            guard let a = box.authed, let q = conversion else { return }
+            guard let q = conversion else { return }
+            let a = try box.session()
             try await vault.confirm("Confirmar: \(q.side == "buy" ? "comprar" : "vender") \(q.amount) \(q.asset)")
             let x = try await a.executeConversion(q.id)
             conversion = nil
@@ -625,7 +687,7 @@ final class AppModel {
 
     /// The sandbox's stand-in for the customer's wallet.
     func simulateCrypto(_ intentID: String) {
-        run { [self] in _ = try await box.authed?.simulateCryptoPayment(intentID) }
+        run { [self] in _ = try await box.session().simulateCryptoPayment(intentID) }
     }
 
     var isSandbox: Bool { !settings.sandboxCardKey.isEmpty }
@@ -640,7 +702,7 @@ final class AppModel {
     /// Adds a phone by its npub: the root key signs a new device list naming it.
     func addDevice(npub raw: String, platform: String, label: String) {
         run { [self] in
-            guard let a = box.authed else { return }
+            let a = try box.session()
             let npub = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             let pub = try Bech32.decode(hrp: "npub", npub).hex
             let current = settings.deviceList
@@ -655,7 +717,8 @@ final class AppModel {
     /// Removes a phone: a new list without it ends its sessions and revokes its terminal.
     func removeDevice(_ pubkeyHex: String) {
         run { [self] in
-            guard let a = box.authed, let own = ownNpub else { return }
+            guard let own = ownNpub else { return }
+            let a = try box.session()
             guard pubkeyHex != settings.devicePubkey else { throw AppError.removeSelf }
             let next = settings.deviceList.filter { $0.pubkeyHex != pubkeyHex }
             _ = try await a.registerDevice(DeviceCreate(deviceNpub: own, platform: "ios", authorizationEvent: signList(next)))
@@ -678,12 +741,15 @@ final class AppModel {
 
     func newEnrollmentCode() {
         run { [self] in
-            guard let a = box.authed else { return }
+            let a = try box.session()
             message = "Código para o novo aparelho: \(try await a.createEnrollmentCode().code). Vale 15 minutos e uma única vez."
         }
     }
 
     // MARK: settings
+
+    /// What unpairing would lose, in words.
+    var unpairWarning: String { Wording.unpair(owner: isOwner, unsent: journal()?.cashNotCounted() ?? CashTotal()) }
 
     func unpair() {
         forget()
@@ -693,9 +759,10 @@ final class AppModel {
     private func forget() {
         pairing?.root?.wipe()
         pairing = nil
-        certificateKeeper?.cancel()
-        certificateKeeper = nil
+        keeper?.cancel()
+        keeper = nil
         terminalCertificates.forget()
+        journalStarted = false
         box.authed = nil
         box.reader = nil
         box.journal.journal = nil
@@ -711,6 +778,9 @@ final class AppModel {
         period = 1
         entries = []
         settlements = []
+        cash = []
+        cashToday = CashTotal()
+        cashRange = CashTotal()
         quote = nil
         lastPayout = nil
         holdings = []

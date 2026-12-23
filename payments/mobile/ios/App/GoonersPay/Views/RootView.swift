@@ -69,6 +69,32 @@ struct UpdateLink: View {
     }
 }
 
+/// The platform does not answer, or the phone has no session: what goes on, and the way back (docs/05 §2.5).
+struct ConnectionCard: View {
+    @Environment(AppModel.self) private var model
+    let connection: Connection
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.sm) {
+            Text(connection.words)
+            if connection.canConnect { Button("Conectar") { model.connect() }.buttonStyle(.secondary).disabled(model.busy) }
+        }
+        .card()
+        .onChange(of: connection.words, initial: true) { _, words in AccessibilityNotification.Announcement(words).post() }
+    }
+}
+
+/// The card on top of a tab. On the keypad it stands among the open sales, and a sale under way is left alone.
+private struct ConnectionOnTop: ViewModifier {
+    @Environment(AppModel.self) private var model
+
+    func body(content: Content) -> some View {
+        content.safeAreaInset(edge: .top, spacing: 0) {
+            if let c = model.connection { ConnectionCard(connection: c).padding(.horizontal).padding(.vertical, Space.sm).background(Theme.canvas) }
+        }
+    }
+}
+
 struct HomeView: View {
     @Environment(AppModel.self) private var model
 
@@ -79,18 +105,18 @@ struct HomeView: View {
                 .sunlitBars()
                 .tabItem { Label("Cobrar", systemImage: AppIcon.charge) }
                 .tag(HomeTab.charge)
-            NavigationStack { MoneyView().navigationTitle("Dinheiro").sunlitBars() }
+            NavigationStack { MoneyView().modifier(ConnectionOnTop()).navigationTitle("Dinheiro").sunlitBars() }
                 .tabItem { Label("Dinheiro", systemImage: AppIcon.money) }
                 .tag(HomeTab.money)
-            NavigationStack { AssetsView().navigationTitle("Ativos").sunlitBars() }
+            NavigationStack { AssetsView().modifier(ConnectionOnTop()).navigationTitle("Ativos").sunlitBars() }
                 .tabItem { Label("Ativos", systemImage: AppIcon.assets) }
                 .tag(HomeTab.assets)
             if model.isOwner {
-                NavigationStack { DevicesView().navigationTitle("Aparelhos").sunlitBars() }
+                NavigationStack { DevicesView().modifier(ConnectionOnTop()).navigationTitle("Aparelhos").sunlitBars() }
                     .tabItem { Label("Aparelhos", systemImage: AppIcon.devices) }
                     .tag(HomeTab.devices)
             }
-            NavigationStack { SettingsView().navigationTitle("Ajustes").sunlitBars() }
+            NavigationStack { SettingsView().modifier(ConnectionOnTop()).navigationTitle("Ajustes").sunlitBars() }
                 .tabItem { Label("Ajustes", systemImage: AppIcon.settings) }
                 .tag(HomeTab.settings)
         }

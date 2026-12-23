@@ -15,9 +15,9 @@ final class FileJournalStore: JournalStore, @unchecked Sendable {
 
     func read() -> Data? { lock.withLock { try? Data(contentsOf: url) } }
 
-    func write(_ data: Data) {
-        lock.withLock {
-            try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    func write(_ data: Data) throws {
+        try lock.withLock {
+            try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             var u = url
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
@@ -35,6 +35,6 @@ final class StoredSales: SaleMemory {
 
     var text: String {
         get { file.read().map { String(decoding: $0, as: UTF8.self) } ?? "" }
-        set { file.write(Data(newValue.utf8)) }
+        set { try? file.write(Data(newValue.utf8)) }
     }
 }

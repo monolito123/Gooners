@@ -25,14 +25,16 @@ struct ChargeView: View {
     private func content(_ co: CheckoutController) -> some View {
         switch co.state {
         case let .entering(amount, last):
-            ForEach(co.openSales.list.filter(\.showsOnKeypad)) { OpenSaleCard(sale: $0, checkout: co) }
+            if let connection = model.connection { ConnectionCard(connection: connection) }
+            OpenSaleCards(checkout: co, canAsk: model.connection?.canConnect != true)
             AmountText(amount: amount)
             if amount.isZero { QuickAmounts { co.set($0) } }
             Spacer()
             KeypadView(onDigit: co.digit, onBackspace: co.backspace)
             ChargeButton(enabled: !amount.isZero, repeating: last, charge: co.charge, repeatLast: co.repeatLast)
-        case let .choosingMethod(amount, methods, cardsOff):
-            MethodSheet(amount: amount, methods: methods, cardsOff: cardsOff, sandboxReader: model.sandboxReader, choose: { co.choose($0, installments: $1) }, back: co.back)
+        case let .choosingMethod(amount, methods, cardsOff, offline):
+            MethodSheet(amount: amount, methods: methods, cardsOff: cardsOff, offline: offline, sandboxReader: model.sandboxReader,
+                        choose: { co.choose($0, installments: $1) }, back: co.back)
         case let .preparing(amount):
             Waiting(amount: amount, title: "Preparando a venda…", detail: nil)
             Button("Cancelar") { co.back() }.quietAction()
@@ -64,6 +66,14 @@ struct ChargeView: View {
             Awaiting(text: "Aguardando o pagamento. A tela muda sozinha quando cair.", offline: offline, checkNow: co.openSales.checkNow)
             Spacer()
             Button("Cancelar") { co.back() }.quietAction()
+        case let .staticQR(amount, brCode, offline):
+            AmountText(amount: amount)
+            Text("Peça ao cliente para ler o QR com o app do banco.").foregroundStyle(Theme.textSecondary)
+            QRCodeView(text: brCode, label: "QR Code Pix de \(amount.spoken())")
+            Text(offline ? Wording.codeCheck : Wording.codeWatched).multilineTextAlignment(.center)
+            Spacer()
+            Button("Vi o Pix feito") { co.sawThePix() }.buttonStyle(.primary)
+            Button("Não pagou") { co.back() }.quietAction()
         case let .cryptoQR(amount, c, offline):
             AmountText(amount: amount)
             Text("Peça ao cliente para ler com a carteira dele e enviar exatamente:").foregroundStyle(Theme.textSecondary).multilineTextAlignment(.center)
@@ -111,7 +121,7 @@ struct ChargeView: View {
 
     private func announce(_ s: CheckoutState) {
         switch s {
-        case let .approved(sale): AccessibilityNotification.Announcement("Aprovado, \(sale.amount.spoken())").post()
+        case let .approved(sale): AccessibilityNotification.Announcement("\(ApprovedView.title(sale)), \(sale.amount.spoken())").post()
         case let .declined(_, message): AccessibilityNotification.Announcement("Não aprovado. \(message)").post()
         case let .cancelled(_, _, message, _): AccessibilityNotification.Announcement(message).post()
         case let .arriving(_, step, offline):
@@ -119,16 +129,59 @@ struct ChargeView: View {
         case let .reviewing(_, message): AccessibilityNotification.Announcement("Pagamento em verificação. \(message)").post()
         case let .checking(_, unanswered): AccessibilityNotification.Announcement(unanswered ? Wording.unanswered : Wording.checking).post()
         case .pixQR(_, _, _, offline: true), .cryptoQR(_, _, offline: true): AccessibilityNotification.Announcement(Wording.qrOffline).post()
+        case let .staticQR(_, _, offline): AccessibilityNotification.Announcement(offline ? Wording.codeCheck : Wording.codeWatched).post()
         default: break
         }
     }
 }
 
-/// A sale that went on without the cashier: nobody knows yet how it ended, or it ended while
-/// they were selling (docs/05 §3.3).
+/// The sales that went on without the cashier. Without a session (canAsk false) nobody can be asked about them.
+private struct OpenSaleCards: View {
+    let checkout: CheckoutController
+    let canAsk: Bool
+    @State private var each = false
+
+    var body: some View {
+        let k = KeypadSales(checkout.openSales.list)
+        if !k.waiting.isEmpty {
+            let words = Wording.codesWaiting(k.waiting.count, total: KeypadSales.total(k.waiting))
+            VStack(alignment: .leading, spacing: Space.sm) {
+                Text(words)
+                if each {
+                    ForEach(k.waiting) { s in
+                        HStack {
+                            Text(s.title())
+                            Spacer()
+                            Button("Não pagou") { checkout.openSales.giveUp(s.intentID) }.choice()
+                        }
+                    }
+                }
+                HStack(spacing: Space.sm) {
+                    if canAsk { Button("Conferir agora") { checkout.openSales.checkNow() }.choice() }
+                    Button(each ? "Ocultar" : "Ver cada um") { each.toggle() }.choice()
+                }
+            }
+            .card()
+            .onChange(of: words) { _, words in AccessibilityNotification.Announcement(words).post() }
+        }
+        if !k.paid.isEmpty {
+            let words = Wording.codesPaid(k.paid.count, total: KeypadSales.total(k.paid))
+            VStack(alignment: .leading, spacing: Space.sm) {
+                Text(words)
+                Button("OK") { checkout.openSales.done(Set(k.paid.map(\.intentID))) }.quietAction()
+            }
+            .card()
+            .onChange(of: words, initial: true) { _, words in AccessibilityNotification.Announcement(words).post() }
+        }
+        ForEach(k.others) { OpenSaleCard(sale: $0, checkout: checkout, canAsk: canAsk) }
+    }
+}
+
+/// One of them: nobody knows yet how it ended, or it ended while they were selling (docs/05 §3.3).
 private struct OpenSaleCard: View {
     let sale: OpenSale
     let checkout: CheckoutController
+    let canAsk: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.sm) {
@@ -137,7 +190,11 @@ private struct OpenSaleCard: View {
             switch sale.end {
             case .approved?: Button("Ver venda") { checkout.see(sale) }.buttonStyle(.secondary)
             case .some: Button("OK") { checkout.see(sale) }.quietAction()
-            case nil where sale.isCard || sale.step != nil: Button("Conferir agora") { checkout.openSales.checkNow() }.quietAction()
+            case nil where sale.byCode:
+                if canAsk { Button("Conferir agora") { checkout.openSales.checkNow() }.quietAction() }
+                Button("Não pagou") { checkout.openSales.giveUp(sale.intentID) }.quietAction()
+            case nil where sale.isCard || sale.step != nil:
+                if canAsk { Button("Conferir agora") { checkout.openSales.checkNow() }.quietAction() }
             case nil: Button("Cancelar cobrança") { checkout.openSales.giveUp(sale.intentID) }.quietAction()
             }
         }
@@ -242,6 +299,7 @@ private struct MethodSheet: View {
     let amount: Money
     let methods: [PayMethod]
     let cardsOff: Bool
+    let offline: Bool
     let sandboxReader: SandboxCardReader?
     let choose: @MainActor (PayMethod, Int) -> Void
     let back: @MainActor () -> Void
@@ -280,6 +338,7 @@ private struct MethodSheet: View {
                 Button(label(m)) { choose(m, parcelas) }.buttonStyle(.secondary)
             }
         }
+        if offline { Text(Wording.offlineSheet).font(.footnote).foregroundStyle(Theme.textSecondary).multilineTextAlignment(.center) }
         if cardsOff {
             Text(Wording.cardsOff).font(.footnote).foregroundStyle(Theme.textSecondary).multilineTextAlignment(.center)
             UpdateLink().buttonStyle(.secondary)
@@ -321,6 +380,9 @@ private struct ApprovedView: View {
     @State private var shownAt = Date()
     @State private var appeared = false
 
+    /// Cash is only written down: nobody approved it.
+    static func title(_ sale: Sale) -> String { sale.paidWith == .cash ? "Venda anotada" : "Aprovado" }
+
     var body: some View {
         CheckMark(progress: drawn)
             .fill(Theme.positive)
@@ -341,14 +403,14 @@ private struct ApprovedView: View {
                     withAnimation(.easeIn(duration: 0.16 * k).delay(0.52 * k)) { scale = 1 }
                 }
             }
-        Text("Aprovado").font(.largeTitle.bold()).foregroundStyle(Theme.positive)
+        Text(Self.title(sale)).font(.largeTitle.bold()).foregroundStyle(Theme.positive)
         AmountText(amount: sale.amount, scale: scale)
         Text(sale.method).foregroundStyle(Theme.textSecondary)
         if sale.held {
             Text("Valor retido para análise de segurança. Seu dinheiro está seguro; você é avisado quando for liberado.")
                 .multilineTextAlignment(.center).foregroundStyle(Theme.warning)
-        } else if let net = sale.netAvailable {
-            Text((sale.instant ? "Disponível agora: " : "Você recebe: ") + Money(net).format()).bold()
+        } else {
+            if let net = sale.netAvailable { Text((sale.instant ? "Disponível agora: " : "Você recebe: ") + Money(net).format()).bold() }
             if let note = sale.note { Text(note).font(.footnote).multilineTextAlignment(.center).foregroundStyle(Theme.textSecondary) }
         }
         if let claimURL = sale.claimURL {
@@ -368,7 +430,7 @@ private struct ApprovedView: View {
         }
         Button("Nova venda") { next() }.buttonStyle(.primary)
         // Its look changes with the sunlight theme, so the sound and animation hang on the check.
-        Button("Cancelar venda", role: .destructive) { cancel() }.quietAction()
+        Button(sale.paidWith == .cash ? "Desfazer" : "Cancelar venda", role: .destructive) { cancel() }.quietAction()
     }
 }
 

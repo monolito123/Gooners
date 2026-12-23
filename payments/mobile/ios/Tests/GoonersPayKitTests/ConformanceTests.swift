@@ -162,12 +162,45 @@ final class ConformanceTests: XCTestCase {
             unsigned.pubkey = ""
             XCTAssertEqual(e.event, try unsigned.signed(by: device, aux: Data(hex: e.aux)!))
         }
-        // The journal itself writes the first entry byte for byte, before any key is unwrapped.
-        let first = j.entries[0].event
-        let at = first.createdAt
-        let journal = Journal(store: MemoryJournalStore(), devicePubkeyHex: device.publicKeyHex, merchantRootPubHex: first.tag("merchant")![1],
-                              appVersion: "0.1.0", clock: { at }, timeZone: TimeZone(secondsFromGMT: -3 * 3600)!)
-        XCTAssertEqual(first.id, journal.append("session_start").id)
+        // The journal itself writes the whole chain byte for byte, before any key is unwrapped.
+        final class Moment: @unchecked Sendable { var now: Int64 = 0 }
+        let at = Moment()
+        let journal = Journal(store: MemoryJournalStore(), devicePubkeyHex: device.publicKeyHex, merchantRootPubHex: j.entries[0].event.tag("merchant")![1],
+                              appVersion: "0.1.0", clock: { at.now }, timeZone: TimeZone(secondsFromGMT: -3 * 3600)!)
+        for e in j.entries {
+            guard case var .object(f) = e.fields, case let .string(type)? = f["type"] else { return XCTFail("\(e.fields)") }
+            at.now = e.event.createdAt
+            switch type {
+            case "cash_sale":
+                guard case let .object(amount)? = f["amount"], case let .int(centavos)? = amount["value"] else { return XCTFail("\(f)") }
+                try journal.cashSale(Money(centavos))
+            case "cash_sale_voided":
+                guard case let .string(id)? = f["voids"] else { return XCTFail("\(f)") }
+                try journal.undoCashSale(id)
+            default:
+                for k in ["v", "seq", "prev", "type", "local_time", "app"] { f[k] = nil }
+                try journal.append(type, fields: f)
+            }
+            XCTAssertEqual(e.event.id, journal.head, type)
+        }
+    }
+
+    /// The codes the phone makes while the platform does not answer are the platform's own, byte for byte.
+    func testStaticCodesAreReproduced() throws {
+        struct Static: Decodable { var key, description, merchantName, merchantCity, txid, code: String; var centavos: Int64 }
+        struct File: Decodable { var staticCodes: [Static] }
+        let data = try Data(contentsOf: Self.mobile.appendingPathComponent("conformance/vectors.json"))
+        let vectors = try GoonersPayAPI.decoder.decode(File.self, from: data).staticCodes
+        XCTAssertFalse(vectors.isEmpty)
+        for x in vectors {
+            let shop = PixCode(key: x.key, description: x.description, merchantName: x.merchantName, merchantCity: x.merchantCity, txidPrefix: "GPA", maxAmount: 1, brCode: "")
+            XCTAssertEqual(x.code, try BrCode.code(for: shop, txid: x.txid, centavos: x.centavos))
+        }
+        let shop = PixCode(key: "k", merchantName: "n", merchantCity: "c", txidPrefix: "GPA43WG9TM7C", maxAmount: 1, brCode: "")
+        let txids = (0..<200).map { _ in BrCode.saleTxid(shop) }
+        XCTAssertTrue(txids.allSatisfy { $0.range(of: "^GPA43WG9TM7C[0-9A-Z]{10}$", options: .regularExpression) != nil })
+        XCTAssertEqual(Set(txids).count, 200)
+        XCTAssertThrowsError(try BrCode.code(for: shop, txid: String(repeating: "x", count: 96), centavos: 0)) // too long for its field: no code rather than a broken one
     }
 
     func testSandboxCardFormat() throws {

@@ -8,12 +8,12 @@ Every feature the specification describes, one row each: whether it exists, and 
 
 | State | Features | What it means |
 |-------|---------:|---------------|
-| **Built** | 45 | The code exists and tests exercise it. In the sandbox it runs against simulators; the last column says what the real thing needs |
-| **Partly** | 3 | Part of it works. The last column names the rest |
-| **To build** | 14 | Specified, no code yet, and nobody outside the project is needed |
+| **Built** | 46 | The code exists and tests exercise it. In the sandbox it runs against simulators; the last column says what the real thing needs |
+| **Partly** | 2 | Part of it works. The last column names the rest |
+| **To build** | 15 | Specified, no code yet, and nobody outside the project is needed |
 | **Waiting** | 8 | It cannot be finished here: a contract, a licence, hardware, a certificate or real data has to come first |
 | **Later** | 7 | Planned for Phases 2 and 3 of the [roadmap](08-roadmap-risks.md#1-phases) |
-| **Total** | 77 | |
+| **Total** | 78 | |
 
 A row is a feature, not an amount of work: "Built" counts the ledger and a sound effect alike.
 
@@ -55,7 +55,7 @@ Two other measures:
 | Crypto payments settled in reais | [09 §3.2](09-digital-assets-international-b3.md#32-a-payment-in-crypto) | Built | An authorized exchange account |
 | Split payments for marketplaces | [02 §6.4](02-api-reference.md#64-split-payments) | Built | |
 | Routing each card sale by expected margin, and to a second route when the first is down | [01 §6](01-acquiring-engine.md#6-smart-transaction-routing) | Partly | Each route has a fixed approval rate. The trained approval model and its experiments (§6.4) need real sales |
-| Pix QR without a connection, and cash sales | [03 §7.2](03-nostr-layer.md#72-what-works-offline) | Partly | The platform takes both, and the console prints the counter's code. Missing: the phones |
+| Pix QR without a connection, and cash sales | [03 §7.2](03-nostr-layer.md#72-what-works-offline), [05 §2.5](05-mobile.md#25-offline-first-queue-and-nostr-sync) | Built | |
 | Payment links, payment requests, and the merchant's public profile and name (kinds 37710, 7710, 17711; NIP-05) | [00 §6.1](00-executive-summary.md#61-products), [03 §2.1](03-nostr-layer.md#21-registry) | To build | |
 | Charging on a colleague's phone (kind 27710) | [05 §3.2](05-mobile.md#32-acceptance-modes-and-fallback) | To build | |
 | Online card payments: 3-D Secure, network tokens, stored cards | [01 §4–5](01-acquiring-engine.md#4-emv-3-d-secure-card-not-present) | Waiting | A certified 3DS server; Visa and Mastercard token contracts |
@@ -130,6 +130,7 @@ Two other measures:
 | Android and iPhone apps: charge, Pix, today, money, statements, phones | [05](05-mobile.md) | Built | |
 | Two-tap checkout, sunlight theme, sounds, haptics, spoken amounts | [06 §3–7](06-design-system.md#5-the-two-tap-checkout) | Built | |
 | Statements checked on the phone against the public log | [03 §6.5](03-nostr-layer.md#65-verification) | Built | |
+| Past sales and statements kept on the phone, to read without a connection | [03 §7.2](03-nostr-layer.md#72-what-works-offline) | To build | |
 | Reading real cards: Android tap, Tap to Pay on iPhone, Bluetooth readers | [05 §2](05-mobile.md#2-android-terminal-production-spec), [§3.2](05-mobile.md#32-acceptance-modes-and-fallback) | Waiting | The suppliers in §2. The places they plug into are built, and the sandbox sells through emulators |
 | The tap target drawn over the antenna, and the four status lights | [05 §2.7](05-mobile.md#27-tap-ergonomics) | To build | |
 | Buying and selling B3 shares from the phone | [09 §1](09-digital-assets-international-b3.md#1-what-is-built) | To build | |
