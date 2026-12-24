@@ -239,7 +239,7 @@ final class UnitTests: XCTestCase {
         XCTAssertTrue(Wording.suitability.allSatisfy { $0.words.count == 4 })
     }
 
-    /// The tones of docs/06 §7: two rising notes, one low note, a click; soft edges, no clipping.
+    /// The tones of docs/06 §7: a terminal's success tone, two rising notes, one low note; soft edges, no clipping.
     func testTones() {
         let rate = 8_000.0
         func crossings(_ s: ArraySlice<Float>) -> Int { zip(s, s.dropFirst()).filter { ($0 < 0) != ($1 < 0) }.count }
@@ -249,13 +249,36 @@ final class UnitTests: XCTestCase {
         // Zero crossings per second are twice the frequency: about 1047 Hz, then 1568 Hz.
         XCTAssertEqual(Double(crossings(first)) / 0.12 / 2, 1_046.5, accuracy: 60)
         XCTAssertEqual(Double(crossings(second)) / 0.16 / 2, 1_568, accuracy: 60)
+        let read = Tone.cardRead.samples(sampleRate: rate)
+        XCTAssertEqual(read.count, Int(rate / 2))
+        XCTAssertEqual(Double(crossings(read[...])) / 0.5 / 2, 1_500, accuracy: 20)
         let declined = Tone.declined.samples(sampleRate: rate)
         XCTAssertEqual(Double(crossings(declined[...])) / 0.35 / 2, 220, accuracy: 20)
         for t in Tone.allCases {
             let s = t.samples(sampleRate: rate)
             XCTAssertLessThanOrEqual(s.map(abs).max() ?? 1, 0.5, "\(t) clips")
+            XCTAssertGreaterThan(s.map(abs).max() ?? 0, 0.2, "\(t) cannot be heard")
             XCTAssertLessThan(abs(s.first!) + abs(s.last!), 0.01, "\(t) clicks at its edges")
         }
+    }
+
+    func testTheLightsAreEveryTerminals() {
+        XCTAssertEqual(CardLights.lit(sinceRead: nil), 1)
+        XCTAssertEqual([0, 0.062, 0.063, 0.125, 0.188, 0.25, 0.999, 1, 60].map { CardLights.lit(sinceRead: $0) }, [1, 1, 2, 3, 4, 4, 4, 0, 0])
+    }
+
+    /// The app gives its test reader a customer who takes a moment, so that the waiting screen can be seen.
+    func testATestReaderCanTakeItsTime() async throws {
+        let reader = SandboxCardReader(devKey: Data(count: 32), tapAfter: .milliseconds(80))
+        let start = ContinuousClock.now
+        _ = try await reader.read(amount: Money(100), application: .credit, pin: false)
+        XCTAssertGreaterThanOrEqual(ContinuousClock.now - start, .milliseconds(80))
+        let left = Task { try await reader.read(amount: Money(100), application: .credit, pin: false) }
+        left.cancel() // the cashier went back
+        do {
+            _ = try await left.value
+            XCTFail("a card was read after the cashier had left")
+        } catch {}
     }
 
     /// The method sheet puts the last method first; a long press repeats it (docs/06 §5).

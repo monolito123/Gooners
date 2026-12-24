@@ -139,7 +139,8 @@ public enum DevFormat {
 
 /// A sandbox reader: "taps" a scheme test card and encrypts it in the development format, so
 /// the whole checkout runs against the sandbox without card hardware. The platform refuses
-/// this format in production; the sandbox's key is public.
+/// this format in production; the sandbox's key is public. The "customer" taps `tapAfter` after
+/// being asked.
 public final class SandboxCardReader: CardReader, @unchecked Sendable {
     public enum TestCard: String, CaseIterable, Sendable {
         case visaCredit, mastercard, elo
@@ -172,6 +173,7 @@ public final class SandboxCardReader: CardReader, @unchecked Sendable {
     public let name = "Leitor de teste (sandbox)"
     public let product = "sandbox-reader/1"
     private let devKey: Data
+    private let tapAfter: Duration
     private let lock = NSLock()
     private var counter = 0
     private var selected: TestCard
@@ -182,8 +184,9 @@ public final class SandboxCardReader: CardReader, @unchecked Sendable {
     /// customer's card, not a number every sandbox user shares.
     private var issued: [TestCard: (pan: String, atc: Int)] = [:]
 
-    public init(devKey: Data, card: TestCard = .visaCredit) {
+    public init(devKey: Data, card: TestCard = .visaCredit, tapAfter: Duration = .zero) {
         self.devKey = devKey
+        self.tapAfter = tapAfter
         selected = card
     }
 
@@ -211,6 +214,7 @@ public final class SandboxCardReader: CardReader, @unchecked Sendable {
     }
 
     public func read(amount: Money, application: EmvApplication, pin: Bool) async throws -> EncryptedCard {
+        if tapAfter > .zero { try await Task.sleep(for: tapAfter) }
         let (n, c, pan, atc, typedPIN) = lock.withLock {
             counter += 1
             let c = selected

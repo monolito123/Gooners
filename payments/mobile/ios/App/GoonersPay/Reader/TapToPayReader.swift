@@ -12,6 +12,9 @@ import GoonersPayKit
 /// and decrypts its blobs, and a platform endpoint that hands the phone those tokens; the
 /// platform refuses this format until that PSP's decryptor exists. This adapter is the seam they
 /// plug into, and CI compiles it against the iOS SDK.
+///
+/// Apple's sheet covers the app's screen, shows where to hold the card and signals that it was
+/// read: with this reader CardScreen must not sound its own success tone and tick.
 final class TapToPayReader: CardReader, @unchecked Sendable {
     /// The PSP's blob (PaymentCardReadResult.paymentCardData), as sred.format names it. It
     /// carries no KSN.

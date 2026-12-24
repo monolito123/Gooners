@@ -128,7 +128,7 @@ stateDiagram-v2
 sealed interface CheckoutUiState {
     data class Entering(val amount: Money = Money.zero()) : CheckoutUiState
     data class Method(val amount: Money) : CheckoutUiState
-    data class WaitingForCard(val amount: Money, val application: EmvApplication, val antenna: AntennaHint?) : CheckoutUiState
+    data class WaitingForCard(val amount: Money, val application: EmvApplication) : CheckoutUiState
     data class Reading(val amount: Money) : CheckoutUiState
     data class Authorizing(val amount: Money) : CheckoutUiState
     data class PinEntry(val amount: Money, val attemptsLeft: Int) : CheckoutUiState
@@ -154,14 +154,14 @@ class CheckoutViewModel @Inject constructor(
 
     fun onCardMethod(amount: Money, application: EmvApplication) = viewModelScope.launch {
         val intent = payments.createCardPresentIntent(amount)
-        _state.value = CheckoutUiState.WaitingForCard(amount, application, acceptance.antennaHint())
+        _state.value = CheckoutUiState.WaitingForCard(amount, application)
         journal.append(JournalEntry.TapStarted(intent.id, amount))
 
         acceptance.read(amount, application).collect { event ->
             when (event) {
                 is ReadEvent.CardDetected -> _state.value = CheckoutUiState.Reading(amount)
                 is ReadEvent.Completed -> authorize(intent, amount, event.encrypted)
-                is ReadEvent.RetryableError -> _state.value = CheckoutUiState.WaitingForCard(amount, application, acceptance.antennaHint())
+                is ReadEvent.RetryableError -> _state.value = CheckoutUiState.WaitingForCard(amount, application)
             }
         }
     }
@@ -334,9 +334,11 @@ The 30-second validity window lets a cashier take several sales after one finger
 
 ### 2.7 Tap ergonomics
 
-- **Where to tap.** On Android 14+ `NfcAdapter.getNfcAntennaInfo()` gives the antenna's position in millimetres. The waiting screen draws the target exactly there. On older versions the app falls back to a per-model table for Brazil's top 200 models, then to a generic "top back" hint.
+- **Where to tap.** Since Android 14 a phone can say where its antenna is on its body, in millimetres (`NfcAdapter.getNfcAntennaInfo()`), if its maker filled that in. The waiting screen then draws the circle over the antenna: "Encoste o cartão atrás do celular, na altura do círculo." Otherwise it shows the back of a phone with the usual place, near the top. A wrong place is worse than none, so the app does not use numbers that lie outside the phone, that do not fit this screen's shape (the outer screen of a fold), or that point to the lower part of the phone. Android 14 counts from the bottom edge and later versions from the top, and the app allows for both. There is no table of models: it would need a measurement of every one. An iPhone's antenna is always at the top edge, so there the circle comes first on the screen.
+- **When the card can go.** As soon as it was read, not when the bank has answered: "Cartão lido: já pode retirar."
 - **Reader mode** is owned by the MPoC SDK (`FLAG_READER_NFC_A | FLAG_READER_NFC_B | FLAG_READER_SKIP_NDEF_CHECK | FLAG_READER_NO_PLATFORM_SOUNDS`), so Android never shows its own NFC sound or dialog during a payment.
-- **Feedback** follows the EMV contactless indicator conventions: four status lights animated in the app, a success tone and a haptic on card read (not on approval), then a distinct approval sound.
+- **Feedback** follows the EMV contactless indicator conventions, which customers know from every other terminal: of four lights the first is on while the app waits for a card; when it was read, all four come on within 250 ms, stay and go out after a second, with the success tone (1,500 Hz for half a second) and a light tick. The approval has a sound of its own. With "reduce motion" on, the four lights come on together. Tap to Pay on iPhone signals the read itself, on Apple's own sheet.
+- **The sandbox's readers** "tap" a second and a half after they are asked, so these screens can be seen without a card.
 
 ### 2.8 Budgets and test matrix
 

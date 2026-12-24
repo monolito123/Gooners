@@ -5,10 +5,6 @@ import android.content.ClipboardManager
 import android.content.Intent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -17,7 +13,6 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.NavigationBar
@@ -138,7 +133,6 @@ import br.com.gooners.pay.core.auth.ShopPhone
 import br.com.gooners.pay.core.checkout.CheckoutState
 import br.com.gooners.pay.core.checkout.OpenSale
 import br.com.gooners.pay.core.nostr.Bech32
-import br.com.gooners.pay.core.sandbox.EmvApplication
 import br.com.gooners.pay.core.sandbox.SandboxCardReader
 import br.com.gooners.pay.core.sandbox.TestCardChoice
 import br.com.gooners.pay.core.statements.Statement
@@ -418,7 +412,7 @@ private fun ConnectionCard(c: Connection, busy: Boolean, connect: () -> Unit) = 
  * instead of truncating, and spoken as words to screen readers (docs/06 §4).
  */
 @Composable
-private fun Amount(m: Money, modifier: Modifier = Modifier, scale: Float = 1f) = BasicText(
+internal fun Amount(m: Money, modifier: Modifier = Modifier, scale: Float = 1f) = BasicText(
     m.format(),
     style = MaterialTheme.typography.displayMedium.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum", textAlign = TextAlign.Center,
         color = MaterialTheme.colorScheme.onBackground),
@@ -436,7 +430,10 @@ internal fun SecondaryButton(text: String, enabled: Boolean = true, onClick: () 
 private fun ChargeTab(vm: MainViewModel) {
     val state by vm.checkout.state.collectAsStateWithLifecycle()
     val co = vm.checkout
-    val view = LocalView.current
+    // One call for both, so that nothing on the screen moves when the card has been read.
+    val waiting = state as? CheckoutState.WaitingForCard
+    val card = waiting?.amount ?: (state as? CheckoutState.Authorizing)?.amount
+    if (card != null) return CardScreen(card, waiting, vm.feedback, co::back)
     FillColumn {
         when (val s = state) {
             is CheckoutState.Entering -> {
@@ -480,21 +477,7 @@ private fun ChargeTab(vm: MainViewModel) {
                 Spacer(Modifier.weight(1f))
                 TextButton(co::back, Modifier.fillMaxWidth(), border = controlBorder) { Text("Cancelar") }
             }
-            is CheckoutState.WaitingForCard -> {
-                Amount(s.amount)
-                Spacer(Modifier.height(24.dp))
-                TapTarget(vm.feedback.reduceMotion())
-                Text(if (s.pin) "Aproxime de novo e digite a senha" else "Aproxime o cartão", style = MaterialTheme.typography.titleLarge,
-                    textAlign = TextAlign.Center, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-                if (s.pin) Hint("O banco do cliente pediu a senha do cartão. Nada foi cobrado ainda.")
-                Hint(s.readerName)
-                Spacer(Modifier.weight(1f))
-                TextButton(co::back, Modifier.fillMaxWidth(), border = controlBorder) { Text("Cancelar") }
-            }
-            is CheckoutState.Authorizing -> {
-                LaunchedEffect(Unit) { vm.feedback.cardDetected(view) }
-                Waiting(s.amount, "Autorizando…", "Não remova o cartão ainda.")
-            }
+            is CheckoutState.WaitingForCard, is CheckoutState.Authorizing -> Unit // CardScreen
             is CheckoutState.Checking -> {
                 Waiting(s.amount, "Conferindo a venda…", if (s.unanswered) Wording.UNANSWERED else Wording.CHECKING)
                 Spacer(Modifier.weight(1f))
@@ -661,18 +644,6 @@ private fun InstallmentPicker(amount: Money, selected: Int, onSelect: (Int) -> U
     }
 }
 
-/** Where to tap the card, pulsing unless the system asks for less motion. */
-@Composable
-private fun TapTarget(reduceMotion: Boolean) {
-    val pulse = rememberInfiniteTransition(label = "tap").animateFloat(1f, 1.12f, infiniteRepeatable(tween(motion(900)), RepeatMode.Reverse), label = "pulse")
-    val color = MaterialTheme.colorScheme.primary
-    Box(
-        Modifier.size(140.dp).graphicsLayer { val k = if (reduceMotion) 1f else pulse.value; scaleX = k; scaleY = k }
-            .border(4.dp, color, CircleShape).semantics { contentDescription = "Área do cartão" },
-        contentAlignment = Alignment.Center,
-    ) { Text("Aproxime\naqui", color = color, textAlign = TextAlign.Center, fontWeight = FontWeight.SemiBold) }
-}
-
 /** The check draws in 400 ms and the amount scales 1.0 → 1.04 → 1.0 (motion.approve, docs/06 §7). */
 @Composable
 private fun ColumnScope.ApprovedView(s: CheckoutState.Approved, co: CheckoutController, feedback: Feedback) {
@@ -775,7 +746,7 @@ private fun Countdown(expiresAt: String) {
 
 /** A column that fills the screen (weights push buttons down) and scrolls when the screen is short. */
 @Composable
-private fun FillColumn(content: @Composable ColumnScope.() -> Unit) = BoxWithConstraints(Modifier.fillMaxSize()) {
+internal fun FillColumn(content: @Composable ColumnScope.() -> Unit) = BoxWithConstraints(Modifier.fillMaxSize()) {
     Column(
         Modifier.verticalScroll(rememberScrollState()).heightIn(min = maxHeight).fillMaxWidth().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),

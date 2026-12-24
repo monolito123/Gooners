@@ -5,6 +5,7 @@ import br.com.gooners.pay.core.base64
 import br.com.gooners.pay.core.mpoc.PinBlock
 import br.com.gooners.pay.core.randomBytes
 import br.com.gooners.pay.core.toHex
+import kotlinx.coroutines.delay
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -130,9 +131,14 @@ object DevFormat {
 /**
  * A sandbox reader: "taps" a scheme test card and encrypts it in the development format, so
  * the whole checkout runs against the sandbox without card hardware. The platform refuses
- * this format in production; the sandbox's key is public.
+ * this format in production; the sandbox's key is public. The "customer" taps [tapAfterMillis]
+ * after being asked.
  */
-class SandboxCardReader(private val devKey: ByteArray, override var card: TestCard = TestCard.VISA_CREDIT) : CardReader, TestCardChoice {
+class SandboxCardReader(
+    private val devKey: ByteArray,
+    override var card: TestCard = TestCard.VISA_CREDIT,
+    private val tapAfterMillis: Long = 0,
+) : CardReader, TestCardChoice {
     override val name = "Leitor de teste (sandbox)"
     override val product = "sandbox-reader/1"
 
@@ -151,6 +157,7 @@ class SandboxCardReader(private val devKey: ByteArray, override var card: TestCa
     }
 
     override suspend fun read(amount: Money, application: EmvApplication, pin: Boolean): EncryptedCard {
+        delay(tapAfterMillis)
         val c = card
         val (pan, atc) = deck.tap(c)
         val ksn = synchronized(this) { ksnCounter++; "FFFF9876543210E" + ksnCounter.toString().padStart(5, '0') }

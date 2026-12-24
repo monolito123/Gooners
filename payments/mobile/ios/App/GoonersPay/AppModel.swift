@@ -74,7 +74,7 @@ private final class SessionBox {
     func sandboxReader(key: String) -> SandboxCardReader? {
         if let reader, readerKey == key { return reader }
         guard key.count == 64, let raw = Data(hex: key) else { return nil }
-        let r = SandboxCardReader(devKey: raw)
+        let r = SandboxCardReader(devKey: raw, tapAfter: .milliseconds(1_500)) // as a customer does: the waiting screen can be seen
         reader = r
         readerKey = key
         return r

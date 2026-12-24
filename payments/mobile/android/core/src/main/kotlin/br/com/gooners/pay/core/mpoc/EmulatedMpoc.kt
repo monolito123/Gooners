@@ -4,6 +4,7 @@ import br.com.gooners.pay.core.hexToBytes
 import br.com.gooners.pay.core.sandbox.SandboxCardReader
 import br.com.gooners.pay.core.sandbox.TestCardChoice
 import br.com.gooners.pay.core.sandbox.TestCardDeck
+import kotlinx.coroutines.delay
 
 /**
  * An emulated MPoC SDK for the sandbox. It "taps" a scheme test card and encrypts the card's EMV
@@ -12,9 +13,13 @@ import br.com.gooners.pay.core.sandbox.TestCardDeck
  * sends the readers' real formats, and the platform's DUKPT path runs end to end (in the
  * sandbox, SoftwareDUKPT with the sandbox's BDK). The sandbox's BDK is public; production keys
  * live only in readers and the payment HSM, and the platform refuses the in-memory BDK in production.
+ * The "customer" taps [tapAfterMillis] after being asked.
  */
-class EmulatedMpoc(private val bdk: ByteArray, override var card: SandboxCardReader.TestCard = SandboxCardReader.TestCard.VISA_CREDIT) :
-    MpocSdk, TestCardChoice {
+class EmulatedMpoc(
+    private val bdk: ByteArray,
+    override var card: SandboxCardReader.TestCard = SandboxCardReader.TestCard.VISA_CREDIT,
+    private val tapAfterMillis: Long = 0,
+) : MpocSdk, TestCardChoice {
     init {
         require(bdk.size == 16) { "the sandbox's BDK is a double-length TDES key (16 bytes)" }
     }
@@ -32,6 +37,7 @@ class EmulatedMpoc(private val bdk: ByteArray, override var card: SandboxCardRea
     fun panOf(c: SandboxCardReader.TestCard): String = deck.panOf(c)
 
     override suspend fun readCard(request: MpocRequest): MpocResult {
+        delay(tapAfterMillis)
         val c = card
         val (pan, atc) = deck.tap(c)
         // The reader's identity (X9.24's test KSN), then the 21-bit transaction counter.

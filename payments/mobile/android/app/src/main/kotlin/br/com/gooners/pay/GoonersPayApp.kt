@@ -73,8 +73,8 @@ class AppContainer(context: Context) {
         testReader?.takeIf { testKey == key }?.let { return it.first }
         val made: Pair<CardReader, TestCardChoice> = when {
             !isSandboxCardKey(key) -> throw CardReadException("Nenhum leitor de cartão disponível neste aparelho. Use Pix.")
-            key.length == 64 -> SandboxCardReader(key.hexToBytes()).let { it to it }
-            else -> EmulatedMpoc(key.hexToBytes()).let { MpocCardReader(it) to it }
+            key.length == 64 -> SandboxCardReader(key.hexToBytes(), tapAfterMillis = TEST_TAP_MILLIS).let { it to it }
+            else -> EmulatedMpoc(key.hexToBytes(), tapAfterMillis = TEST_TAP_MILLIS).let { MpocCardReader(it) to it }
         }
         testReader = made
         testKey = key
@@ -91,6 +91,9 @@ class AppContainer(context: Context) {
     fun testCardsOrNull(): TestCardChoice? = runCatching { reader() }.getOrNull()?.let { r -> testReader?.takeIf { it.first === r }?.second }
 
     companion object {
+        /** A test reader's customer takes a moment, as a real one does: the waiting screen can be seen. */
+        private const val TEST_TAP_MILLIS = 1_500L
+
         /** A sandbox card key: the development key (64 hex digits) or the sandbox's BDK (32). */
         fun isSandboxCardKey(key: String): Boolean = (key.length == 64 || key.length == 32) && key.all { it in '0'..'9' || it in 'a'..'f' }
     }

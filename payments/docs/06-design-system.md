@@ -177,7 +177,7 @@ The words, figures, axis steps and comparisons come from the same functions in t
 
 | Moment | Motion | Sound | Haptic |
 |--------|--------|-------|--------|
-| Card detected | Status lights advance (EMV contactless indicator pattern) | Short click | Light tick |
+| Card read | Four status lights come on one after another, stay and go out ([05 §2.7](05-mobile.md#27-tap-ergonomics)) | Every terminal's success tone: 1,500 Hz for half a second | Light tick |
 | Approved | Check draws in 400 ms (`motion.approve`), amount scales 1.0 → 1.04 → 1.0 | Two rising notes | Success pattern |
 | Declined | Card shakes 2 px horizontally, once | One low note | Double pulse |
 | Under review (a crypto payment held while compliance checks who sent it) | None: plain text, neither the approval's mint nor the decline's coral | None | None. The screen says the payment arrived, is being checked and will reach the balance once cleared, and offers one action, Nova venda; it never says why ([09 §6.5](09-digital-assets-international-b3.md#65-screening-who-sends-each-deposit)) |
@@ -186,7 +186,7 @@ The words, figures, axis steps and comparisons come from the same functions in t
 
 With "reduce motion" on, the motions become cross-fades. Sounds follow the device's ring mode, except the approval tone, which the merchant can force on in settings because a busy counter often needs it.
 
-As built: Android uses `HapticFeedbackConstants.CONFIRM`/`REJECT`/`CLOCK_TICK`, `ToneGenerator` (two beeps for approval, one low note for a decline) and the system animator scale for "reduce motion"; the tone switch lives in Ajustes. iOS uses `sensoryFeedback` (.success, .error, a light impact on card read), `accessibilityReduceMotion`, and tones the kit synthesizes (`Tone`: a 2 kHz click, C6 then G6 for approval, A3 for a decline; soft attack and release, no audio files) played through `AVAudioEngine`: in the ambient category, which follows the silent switch, except the approval tone with the switch in Ajustes on, which plays in the playback category. The kit's tests measure each tone's frequencies.
+As built: Android uses `HapticFeedbackConstants.CONFIRM`/`REJECT`/`CLOCK_TICK`, `AudioTrack` and the system animator scale for "reduce motion"; iOS uses `sensoryFeedback` (.success, .error, a light impact on card read), `AVAudioEngine` and `accessibilityReduceMotion`. Both apps synthesize the same tones (`Tone`: 1,500 Hz for the card, C6 then G6 for approval, A3 for a decline; soft attack and release, no audio files), and their tests measure each tone's frequencies. The tones follow the ring mode or the silent switch: on Android they play as notifications, on iOS in the ambient category. With the switch in Ajustes on, a silenced phone still plays the approval tone, as media on Android and in the playback category on iOS.
 
 ---
 

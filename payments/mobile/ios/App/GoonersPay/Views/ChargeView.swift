@@ -43,20 +43,9 @@ struct ChargeView: View {
             Waiting(amount: amount, title: "Preparando a venda…", detail: nil)
             Button("Cancelar") { co.back() }.quietAction()
         case let .waitingForCard(amount, readerName, pin):
-            AmountText(amount: amount)
-            Spacer().frame(height: 24)
-            TapTarget()
-            Text(pin ? "Aproxime de novo e digite a senha" : "Aproxime o cartão").font(.title2).multilineTextAlignment(.center)
-            if pin {
-                Text("O banco do cliente pediu a senha do cartão. Nada foi cobrado ainda.")
-                    .foregroundStyle(Theme.textSecondary).multilineTextAlignment(.center)
-            }
-            Text(readerName).foregroundStyle(Theme.textSecondary)
-            Spacer()
-            Button("Cancelar") { co.back() }.quietAction()
+            CardScreen(amount: amount, waiting: (readerName, pin), cancel: co.back)
         case let .authorizing(amount):
-            Waiting(amount: amount, title: "Autorizando…", detail: "Não remova o cartão ainda.")
-            CardDetected() // a light tick when the card is read (docs/06 §7)
+            CardScreen(amount: amount, waiting: nil, cancel: co.back)
         case let .checking(amount, unanswered):
             Waiting(amount: amount, title: "Conferindo a venda…", detail: unanswered ? Wording.unanswered : Wording.checking)
             if unanswered {
@@ -353,24 +342,6 @@ private struct MethodSheet: View {
     }
 }
 
-/// Where to tap the card, pulsing unless the system asks for less motion.
-private struct TapTarget: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.sunlight) private var sunlight
-    @State private var pulse = false
-
-    var body: some View {
-        Circle()
-            .stroke(Theme.actionText, lineWidth: 4)
-            .frame(width: 140, height: 140)
-            .overlay(Text("Aproxime\naqui").multilineTextAlignment(.center).font(.headline).foregroundStyle(Theme.actionText))
-            .scaleEffect(pulse && !reduceMotion ? 1.12 : 1)
-            .animation(reduceMotion ? nil : .easeInOut(duration: sunlight ? 0.45 : 0.9).repeatForever(autoreverses: true), value: pulse)
-            .onAppear { pulse = true }
-            .accessibilityLabel("Área do cartão")
-    }
-}
-
 /// The check draws in 400 ms and the amount scales 1.0 → 1.04 → 1.0 (motion.approve,
 /// docs/06 §7), with the success haptic; with Reduce Motion it cross-fades instead.
 private struct ApprovedView: View {
@@ -496,22 +467,6 @@ private struct Shake: GeometryEffect {
 
     func effectValue(size: CGSize) -> ProjectionTransform {
         ProjectionTransform(CGAffineTransform(translationX: travel * sin(shakes * .pi * 4), y: 0))
-    }
-}
-
-/// A light tick, once, when the card has been read.
-private struct CardDetected: View {
-    @Environment(AppModel.self) private var model
-    @State private var read = false
-
-    var body: some View {
-        Color.clear.frame(height: 0)
-            .sensoryFeedback(.impact(weight: .light), trigger: read)
-            .onAppear {
-                read = true
-                model.sounds.play(.cardRead)
-            }
-            .accessibilityHidden(true)
     }
 }
 
