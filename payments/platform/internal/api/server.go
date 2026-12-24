@@ -869,7 +869,7 @@ func (s *Server) idempotent(next http.HandlerFunc, secret bool) http.HandlerFunc
 		next(rec, r)
 		answer := rec.buf.Bytes()
 		if secret && rec.status < 300 {
-			if answer, err = s.svc.SealAnswer(r.Context(), answer, tenant+":"+key); err != nil {
+			if answer, err = s.svc.SealAnswer(r.Context(), tenant, answer, tenant+":"+key); err != nil {
 				s.log.Error("seal an answer kept for replays", "path", r.URL.Path, "err", err)
 			}
 		}

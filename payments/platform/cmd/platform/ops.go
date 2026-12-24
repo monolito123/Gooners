@@ -21,6 +21,7 @@ import (
 	"github.com/monolito123/Gooners/payments/platform/internal/ledger"
 	"github.com/monolito123/Gooners/payments/platform/internal/payments"
 	"github.com/monolito123/Gooners/payments/platform/internal/receipts"
+	"github.com/monolito123/Gooners/payments/platform/internal/vault"
 	"github.com/monolito123/Gooners/payments/platform/pkg/nostr"
 )
 
@@ -72,6 +73,11 @@ var opsCommands = map[string]func(context.Context, []string) error{
 	"decripto":             deCripto,
 	"decripto-filed":       deCriptoFiled,
 	"compliance-cases":     complianceCases,
+	"partner-keys":         partnerKeys,
+	"partner-key-create":   partnerKeyCreate,
+	"partner-key-destroy":  partnerKeyDestroy,
+	"partner-key-decide":   partnerKeyDecide,
+	"partner-key-restore":  partnerKeyRestore,
 	"audit-verify":         auditVerify,
 	"audit-accept":         auditAccept,
 	"compliance-decide":    complianceDecide,
@@ -338,6 +344,88 @@ func rootRebindCode(ctx context.Context, args []string) error {
 			return err
 		}
 		return printJSON(c)
+	})
+}
+
+// partnerKeys lists the partners' encryption keys, or one with what stands in the way of its
+// destruction (runbook §4.23).
+func partnerKeys(ctx context.Context, args []string) error {
+	var tenant string
+	if _, err := newPlatformOps("partner-keys", args, func(fs *flag.FlagSet) {
+		fs.StringVar(&tenant, "tenant", "", "tenant UUID (optional: its key, and what stands in the way of its destruction)")
+	}); err != nil {
+		return err
+	}
+	return withService(ctx, func(svc *payments.Service) error {
+		l, err := svc.PartnerKeys(ctx, tenant)
+		if err != nil {
+			return err
+		}
+		return printJSON(l)
+	})
+}
+
+// onPartnerKey runs a command about one partner's key. What it does in the KMS it does with the
+// operator's own credentials: the platform's servers have no right to destroy a key.
+func onPartnerKey(ctx context.Context, name string, args []string, define func(*flag.FlagSet), do func(*payments.Service, *opsFlags) (*payments.PartnerKey, error)) error {
+	o, err := newOps(name, args, define)
+	if err != nil {
+		return err
+	}
+	if err := o.requireActor(ctx); err != nil {
+		return err
+	}
+	return withService(ctx, func(svc *payments.Service) error {
+		k, err := do(svc, o)
+		if err != nil {
+			return err
+		}
+		return printJSON(k)
+	})
+}
+
+func partnerKeyCreate(ctx context.Context, args []string) error {
+	return onPartnerKey(ctx, "partner-key-create", args, nil, func(svc *payments.Service, o *opsFlags) (*payments.PartnerKey, error) {
+		kms, err := vault.FromEnv(vault.ForVault)
+		if err != nil {
+			return nil, err
+		}
+		return svc.CreatePartnerKey(ctx, kms, *o.tenant, *o.reason, *o.actor)
+	})
+}
+
+func partnerKeyDestroy(ctx context.Context, args []string) error {
+	return onPartnerKey(ctx, "partner-key-destroy", args, nil, func(svc *payments.Service, o *opsFlags) (*payments.PartnerKey, error) {
+		return svc.RequestKeyDestruction(ctx, *o.tenant, *o.reason, *o.actor)
+	})
+}
+
+func partnerKeyDecide(ctx context.Context, args []string) error {
+	var decision string
+	return onPartnerKey(ctx, "partner-key-decide", args, func(fs *flag.FlagSet) {
+		fs.StringVar(&decision, "decision", "", "approve (another operator than the one who asked: destroys the key) or reject")
+	}, func(svc *payments.Service, o *opsFlags) (*payments.PartnerKey, error) {
+		switch decision {
+		case "reject":
+			return svc.DecideKeyDestruction(ctx, nil, *o.tenant, false, *o.reason, *o.actor)
+		case "approve":
+			kms, err := vault.FromEnv(vault.ForVault)
+			if err != nil {
+				return nil, err
+			}
+			return svc.DecideKeyDestruction(ctx, kms, *o.tenant, true, *o.reason, *o.actor)
+		}
+		return nil, errors.New("-decision is approve or reject")
+	})
+}
+
+func partnerKeyRestore(ctx context.Context, args []string) error {
+	return onPartnerKey(ctx, "partner-key-restore", args, nil, func(svc *payments.Service, o *opsFlags) (*payments.PartnerKey, error) {
+		kms, err := vault.FromEnv(vault.ForVault)
+		if err != nil {
+			return nil, err
+		}
+		return svc.RestorePartnerKey(ctx, kms, *o.tenant, *o.reason, *o.actor)
 	})
 }
 

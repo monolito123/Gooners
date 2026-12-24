@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/monolito123/Gooners/payments/platform/internal/ledger"
 	"github.com/monolito123/Gooners/payments/platform/internal/webhooks"
 )
 
@@ -52,8 +51,8 @@ func audit(ctx context.Context, tx pgx.Tx, tenantID, actor, action, target strin
 }
 
 // SetMerchantStatus moves a merchant through its lifecycle: KYB approval or rejection,
-// restriction by risk, reactivation and closure. Closing needs a zero wallet and reserve
-// and no receivables still to settle; it revokes the merchant's terminals.
+// restriction by risk, reactivation and closure. A merchant is closed for good, so it may have
+// nothing left with the platform; closing revokes its terminals.
 func (s *Service) SetMerchantStatus(ctx context.Context, tenantID, merchantID, to, reason, actor string) (*Merchant, error) {
 	if reason == "" {
 		return nil, invalid("a reason is required")
@@ -65,17 +64,6 @@ func (s *Service) SetMerchantStatus(ctx context.Context, tenantID, merchantID, t
 	if !slices.Contains(merchantTransitions[m.Status], to) {
 		return nil, fmt.Errorf("%w: a %s merchant cannot become %s", ErrConflict, m.Status, to)
 	}
-	if to == MerchantClosed {
-		for _, acc := range []string{ledger.MerchantWallet(m.ID), ledger.MerchantReserve(m.ID), ledger.MerchantPayable(m.ID)} {
-			b, err := s.ledger.Balance(ctx, tenantID, acc)
-			if err != nil {
-				return nil, err
-			}
-			if b != 0 {
-				return nil, fmt.Errorf("%w: %s holds %d; pay it out or settle it before closing", ErrConflict, acc, b)
-			}
-		}
-	}
 	from := m.Status
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `UPDATE merchants SET status = $3, status_reason = $4 WHERE tenant_id = $1 AND id = $2 AND status = $5`, tenantID, m.ID, to, reason, from)
@@ -86,6 +74,13 @@ func (s *Service) SetMerchantStatus(ctx context.Context, tenantID, merchantID, t
 			return fmt.Errorf("%w: merchant status changed concurrently", ErrConflict)
 		}
 		if to == MerchantClosed {
+			still, err := s.open(ctx, tx, tenantID, m.ID)
+			if err != nil {
+				return err
+			}
+			if err := refuseOpen("the merchant", still); err != nil {
+				return err
+			}
 			if _, err := tx.Exec(ctx, `UPDATE terminals SET status = 'revoked', revoked_at = now(), revoked_reason = 'merchant closed' WHERE tenant_id = $1 AND merchant_id = $2 AND status IN ('active', 'frozen')`, tenantID, m.ID); err != nil {
 				return err
 			}

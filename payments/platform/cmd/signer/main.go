@@ -37,7 +37,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/monolito123/Gooners/payments/platform/internal/awsauth"
 	"github.com/monolito123/Gooners/payments/platform/internal/signer"
 	"github.com/monolito123/Gooners/payments/platform/internal/vault"
 	"github.com/monolito123/Gooners/payments/platform/pkg/nostr"
@@ -67,15 +66,6 @@ func main() {
 	}
 }
 
-func kek() (vault.KEK, error) {
-	provider := os.Getenv("KEK_PROVIDER")
-	if (provider == "" || provider == "local") && os.Getenv("PLATFORM_ENV") == "production" {
-		return nil, errors.New("production seals the signer's keys under a KMS key: set KEK_PROVIDER to aws-kms or gcp-kms")
-	}
-	local, _ := hex.DecodeString(os.Getenv("VAULT_KEK_HEX"))
-	return vault.FromSettings(provider, os.Getenv("KEK_KEY_ID"), local, awsauth.Region())
-}
-
 func seal(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("seal", flag.ExitOnError)
 	out := fs.String("out", "", "where to write the sealed key file (required)")
@@ -85,7 +75,7 @@ func seal(ctx context.Context, args []string) error {
 	if *out == "" {
 		return errors.New("-out is required")
 	}
-	k, err := kek()
+	k, err := vault.FromEnv(vault.ForSigner)
 	if err != nil {
 		return err
 	}
@@ -154,7 +144,7 @@ func seal(ctx context.Context, args []string) error {
 }
 
 func serve(ctx context.Context) error {
-	k, err := kek()
+	k, err := vault.FromEnv(vault.ForSigner)
 	if err != nil {
 		return err
 	}

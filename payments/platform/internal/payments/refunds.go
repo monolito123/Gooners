@@ -215,7 +215,7 @@ func refundable(ctx context.Context, q querier, tenantID, paymentIntentID, lock 
 	var lost int64
 	if err := q.QueryRow(ctx, `SELECT COALESCE(bool_or(status = ANY($3)), false), COALESCE(sum(amount - recovered) FILTER (WHERE status = ANY($4)), 0)::bigint
 		FROM disputes WHERE tenant_id = $1 AND payment_intent_id = $2`, tenantID, paymentIntentID,
-		[]string{DisputeEvidenceRequired, DisputeRepresented, DisputePreArbitration}, []string{DisputeAccepted, DisputeLost, DisputeWon}).Scan(&open, &lost); err != nil {
+		openDispute, []string{DisputeAccepted, DisputeLost, DisputeWon}).Scan(&open, &lost); err != nil {
 		return 0, err
 	}
 	if open {
@@ -246,7 +246,7 @@ func (s *Service) refundCard(ctx context.Context, r *Refund) error {
 	switch {
 	case errors.Is(err, authswitch.ErrInFlight):
 		return nil // its outcome is on the way, or FinishInterrupted reverses it
-	case errors.Is(err, vault.ErrNotFound), errors.Is(err, authswitch.ErrSTANReused):
+	case errors.Is(err, vault.ErrNotFound), errors.Is(err, vault.ErrDestroyed), errors.Is(err, authswitch.ErrSTANReused):
 		return s.failRefund(ctx, r, declineProcessing)
 	case err != nil:
 		return err

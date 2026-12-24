@@ -373,7 +373,7 @@ func (s *Service) AddDisputeFile(ctx context.Context, tenantID, disputeID string
 		return nil, fmt.Errorf("%w: the vault is required to keep documents", ErrDisabled)
 	}
 	id, sum := ids.New("file"), sha256.Sum256(content)
-	sealed, err := s.vault.SealSecret(ctx, string(content), id)
+	sealed, err := s.vault.SealSecret(ctx, tenantID, string(content), id)
 	if err != nil {
 		return nil, err
 	}

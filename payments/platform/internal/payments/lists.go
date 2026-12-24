@@ -181,14 +181,8 @@ func (s *Service) GetWebhookEndpoint(ctx context.Context, tenantID, id string) (
 // events to a new endpoint remains possible. Recorded in the audit trail.
 func (s *Service) DisableWebhookEndpoint(ctx context.Context, tenantID, id, actor string) (*WebhookEndpoint, error) {
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `UPDATE webhook_endpoints SET disabled_at = now() WHERE tenant_id = $1 AND id = $2 AND disabled_at IS NULL`, tenantID, id)
-		if err != nil {
-			return err
-		}
-		if tag.RowsAffected() == 0 {
-			return nil // already disabled, or not found: answered below
-		}
-		if _, err := tx.Exec(ctx, `UPDATE webhook_deliveries SET abandoned_at = now() WHERE endpoint_id = $1 AND delivered_at IS NULL AND abandoned_at IS NULL`, id); err != nil {
+		n, err := disableEndpoints(ctx, tx, tenantID, id)
+		if err != nil || n == 0 { // already disabled, or not found: answered below
 			return err
 		}
 		return audit(ctx, tx, tenantID, actor, "webhook_endpoint.disable", id, nil)
@@ -197,6 +191,15 @@ func (s *Service) DisableWebhookEndpoint(ctx context.Context, tenantID, id, acto
 		return nil, err
 	}
 	return s.GetWebhookEndpoint(ctx, tenantID, id)
+}
+
+// disableEndpoints stops one endpoint of a partner, or with an empty id all of them, and gives up
+// what still waits to be sent there. It says how many it stopped.
+func disableEndpoints(ctx context.Context, tx pgx.Tx, tenantID, id string) (int64, error) {
+	tag, err := tx.Exec(ctx, `WITH stopped AS (UPDATE webhook_endpoints SET disabled_at = now() WHERE tenant_id = $1 AND ($2 = '' OR id = $2) AND disabled_at IS NULL RETURNING id),
+		given_up AS (UPDATE webhook_deliveries SET abandoned_at = now() WHERE endpoint_id IN (SELECT id FROM stopped) AND delivered_at IS NULL AND abandoned_at IS NULL)
+		SELECT id FROM stopped`, tenantID, id)
+	return tag.RowsAffected(), err
 }
 
 // SimulatePixPayment, outside production, has the PSP simulator pay a Pix charge as the

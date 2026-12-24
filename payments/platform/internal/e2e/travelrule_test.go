@@ -367,12 +367,19 @@ func TestTravelRule(t *testing.T) {
 	}
 
 	// ---- personal data ----
-	// Nothing names anyone in the clear: payloads and declarations are sealed under the KEK.
+	// Nothing names anyone in the clear: payloads and declarations are sealed, under the key of the
+	// partner they are about as soon as that is known, and under the platform's until then.
 	var clear, sealed, total int
 	_ = st.pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE ivms101 IS NOT NULL), count(*) FILTER (WHERE ivms101_sealed LIKE 'sealed.v1.%'), count(*) FROM travel_rule_messages`).
 		Scan(&clear, &sealed, &total)
 	if clear != 0 || sealed != total || total < 10 {
 		t.Fatalf("payloads: %d in the clear, %d sealed of %d", clear, sealed, total)
+	}
+	var partners, platforms, others int
+	if err := st.pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE m.tenant_id = k.tenant_id AND ivms101_sealed LIKE 'sealed.v1.' || k.kek_id || '.%'),
+		count(*) FILTER (WHERE m.tenant_id = $1 AND ivms101_sealed LIKE 'sealed.v1.kek-test.%'), count(*) FILTER (WHERE m.tenant_id NOT IN (k.tenant_id, $1))
+		FROM travel_rule_messages m CROSS JOIN partner_keys k`, payments.PlatformTenant).Scan(&partners, &platforms, &others); err != nil || partners == 0 || platforms == 0 || partners+platforms != total || others != 0 {
+		t.Fatalf("under the partner's key: %d, under the platform's: %d, of %d: %v", partners, platforms, total, err)
 	}
 	var payers int
 	_ = st.pool.QueryRow(ctx, `SELECT count(*) FROM crypto_charges WHERE payer IS NULL AND payer_sealed LIKE 'sealed.v1.%'`).Scan(&payers)

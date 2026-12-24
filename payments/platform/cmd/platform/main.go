@@ -58,6 +58,11 @@
 //	platform decripto [-month YYYY-MM] [-out FILE]   write a month's DeCripto for filing
 //	platform decripto-filed -month YYYY-MM -sha256 H -receipt N -actor A
 //	platform compliance-cases -tenant T [-status open|all]   held deposits and travel-rule reviews
+//	platform partner-keys [-tenant T]       the partners' encryption keys, or one with what stands in the way of its destruction
+//	platform partner-key-destroy -tenant T -reason R -actor A   ask for the key of a partner that left to be destroyed
+//	platform partner-key-decide -tenant T -decision approve|reject -reason R -actor B
+//	platform partner-key-restore -tenant T -reason R -actor A   the KMS brought a destroyed key back: use it again
+//	platform partner-key-create -tenant T -reason R -actor A    where the platform's servers may not create keys
 //	platform audit-verify                   check the audit trail's hash chain against the published heads
 //	platform compliance-decide -tenant T -case C -action release|block|close -reason R -actor A
 package main
@@ -121,7 +126,7 @@ var log = slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: sl
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: platform serve|migrate|apikey|integrations|login|whoami|verify-ledger|release-due|settle|close-day|merchant-status|merchant-risk|merchant-tier|downgrades|downgrade-clear|root-rebinds|root-rebind|root-rebind-decide|root-rebind-code|app-versions|app-block|app-unblock|device-revoke|payout-schedules|payout-schedule-stop|public-name|public-name-withdraw|terminal-revoke|apikey-list|apikey-revoke|oauth-client|signing-key|signing-key-list|signing-key-revoke|kyb|kyb-recheck|disputes-import|disputes-list|dispute-show|dispute-filed|write-off|recon-card|recon-pix|recon-exceptions|recon-resolve|recon-allocate|recon-custody|nostr-republish|outcomes|outcome-decide|deposit-decide|credit-decide|pix-decide|decripto|decripto-filed|compliance-cases|compliance-decide|audit-verify|audit-accept")
+		fmt.Fprintln(os.Stderr, "usage: platform serve|migrate|apikey|integrations|login|whoami|verify-ledger|release-due|settle|close-day|merchant-status|merchant-risk|merchant-tier|downgrades|downgrade-clear|root-rebinds|root-rebind|root-rebind-decide|root-rebind-code|app-versions|app-block|app-unblock|device-revoke|payout-schedules|payout-schedule-stop|public-name|public-name-withdraw|terminal-revoke|apikey-list|apikey-revoke|oauth-client|signing-key|signing-key-list|signing-key-revoke|kyb|kyb-recheck|disputes-import|disputes-list|dispute-show|dispute-filed|write-off|recon-card|recon-pix|recon-exceptions|recon-resolve|recon-allocate|recon-custody|nostr-republish|outcomes|outcome-decide|deposit-decide|credit-decide|pix-decide|decripto|decripto-filed|compliance-cases|compliance-decide|partner-keys|partner-key-create|partner-key-destroy|partner-key-decide|partner-key-restore|audit-verify|audit-accept")
 		os.Exit(2)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -405,12 +410,12 @@ func serve(ctx context.Context) error {
 	for _, p := range pools {
 		go p.Run(ctx)
 	}
-	kek, err := vault.FromSettings(c.KEKProvider, c.KEKKeyID, c.VaultKEK, c.AWSRegion)
+	kek, err := vault.FromSettings(vault.ForVault, c.KEKProvider, c.KEKKeyID, c.VaultKEK, c.AWSRegion)
 	if err != nil {
 		return err
 	}
 	log.Info("vault KEK", "kek", kek.ID())
-	v, err := vault.New(pool, kek, c.VaultFingerprintKey)
+	v, err := vault.New(pool, kek, c.VaultFingerprintKey, log)
 	if err != nil {
 		return err
 	}

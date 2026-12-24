@@ -181,13 +181,13 @@ All three adapters are built and wired in `serve` (`cmd/platform/main.go`); the 
 
 | # | Interface | Development | Production adapter | Settings |
 |---|-----------|-------------|--------------------|----------|
-| 9 | `vault.KEK` (`internal/vault`): `Wrap`, `Unwrap` | `vault.LocalKEK` (`VAULT_KEK_HEX`) | `vault.AWSKMS`, `vault.GCPKMS` | `KEK_PROVIDER`, `KEK_KEY_ID`, `AWS_REGION` |
+| 9 | `vault.KMS` (`internal/vault`): `Wrap` and `Unwrap` under the platform's key or a partner's, and `Create` and `Destroy` for a partner's | `vault.LocalKEK` (`VAULT_KEK_HEX`) | `vault.AWSKMS`, `vault.GCPKMS` | `KEK_PROVIDER`, `KEK_KEY_ID`, `AWS_REGION` |
 | 10 | `carddata.Decryptor` (`internal/carddata`): `Decrypt(format, ksn, ciphertext)`; `carddata.PINTranslator`: `TranslatePIN(pin, pan)` | The phones' development format; TDES DUKPT with the BDK in memory (`CARDDATA_BDK_HEX`), PIN blocks translated to the network's PIN key in memory (`CARDDATA_PIN_KEY_HEX`) | `carddata.AWSPaymentCryptography` (TDES and AES-128 DUKPT: `DecryptData`, and `TranslatePinData` for online PIN) | `CARDDATA_HSM_KEY_ARN`, `CARDDATA_PIN_KEY_ARN`, `AWS_REGION` |
 | 11 | `nostr.Author` (`pkg/nostr`): `SignEvent`, `SharedKey` | Keys in memory (`RECEIPTS_SECRET_HEX`, `TRANSPARENCY_SECRET_HEX`, `INBOX_SECRET_HEX`) | `signer.Remote`, over mutual TLS to `cmd/signer`, whose keys are sealed under the KMS key | `SIGNER_URL`, `SIGNER_TLS_CERT/KEY/CA` |
 
 What remains is the counterparties' side:
 
-- a KMS key;
+- a KMS key, and the permission to make one for each partner beside it ([hsm.md](hsm.md#who-may-do-what-in-the-kms));
 - the BDK imported into AWS Payment Cryptography through the key ceremony with the reader vendor;
 - for online PIN, the acquirer's PIN key imported from the sponsor's key ceremony with the network ([hsm.md](hsm.md#online-pin));
 - the signer deployed in a Nitro Enclave or confidential VM that alone may use its KMS key.

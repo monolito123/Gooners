@@ -231,7 +231,7 @@ Every external dependency sits behind an interface with a simulator for the sand
 | Pix payouts | The bank's transfer API, through the generic contract (it reuses the API Pix connection's token and mutual TLS) | `PAYOUT_BASE_URL` | Required |
 | Receivables registrar | CERC, Núclea, B3 or TAG, through the generic contract | `REGISTRAR_URL`, `PLATFORM_DOCUMENT` | Required |
 | Device attestation | Apple App Attest, Android key attestation | `APPATTEST_*`, `ANDROID_ATTESTATION_*` | Required |
-| Key custody | A KMS key for the vault, a payment HSM for readers' keys, and the signer service ([integration/hsm.md](../integration/hsm.md)); adapters built | `KEK_PROVIDER`, `KEK_KEY_ID`, `CARDDATA_HSM_KEY_ARN`, `CARDDATA_PIN_KEY_ARN`, `SIGNER_URL` | Required |
+| Key custody | A KMS key for the vault, beside which the platform makes one for each partner; a payment HSM for readers' keys; and the signer service ([integration/hsm.md](../integration/hsm.md)); adapters built | `KEK_PROVIDER`, `KEK_KEY_ID`, `CARDDATA_HSM_KEY_ARN`, `CARDDATA_PIN_KEY_ARN`, `SIGNER_URL` | Required |
 | Crypto exchanges | Binance, Kraken, Coinbase (adapters built) | `EXCHANGES`, each exchange's keys, `CRYPTO_AUTHORIZATION` | With crypto |
 | Sanctions screening | OFAC's `SDN.CSV` (names and addresses), address lists, and optionally a screening provider for addresses | `SANCTIONS_LISTS` (with the SDN file in production), `SCREENING_URL` | With crypto |
 | Deposit sender lookups | Esplora, Ethereum and Polygon JSON-RPC, a Tron node, or a provider | `*_ESPLORA_URL`, `*_RPC_URL`, `TRON_API_URL`, `SENDER_LOOKUP_URL` | With crypto |

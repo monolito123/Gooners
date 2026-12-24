@@ -68,6 +68,7 @@ function explain(e) {
     case 404: return ['Não encontrado.', 'Nada foi alterado. Confira o identificador e o parceiro escolhido.'];
     case 409:
       if (/ sig_\w+ was registered before/.test(d)) return ['Esta chave já foi registrada.', 'Nada foi alterado. Uma chave revogada não volta: o parceiro cria outro par e manda a pública nova.'];
+      if (/ the merchant still has /.test(d)) return ['O lojista ainda tem algo aqui.', `Nada foi alterado. Antes de encerrar, falta resolver: ${d.split(' the merchant still has ')[1].split('; ').map(stillWords).join('; ')}.`];
       return ['Não foi possível agora.', d];
     case 422:
       if (/ the public key: this is a private key/.test(d)) return ['Esta é a chave privada.', 'Nada foi registrado. Ela não pode sair do parceiro: peça que ele crie outro par e mande só a pública.'];
@@ -115,6 +116,21 @@ function stacked(table) {
 }
 const pct = (bps) => `${((bps || 0) / 100).toLocaleString('pt-BR', { maximumFractionDigits: 2 })}%`;
 const when = (iso) => (iso ? new Date(iso).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' }) : '');
+// What keeps a merchant from being closed (payments.StillHere), each as "what: how many".
+const stillHere = {
+  'payments under way': 'vendas em andamento', 'crypto received and not settled': 'pagamentos em cripto ainda não liquidados', 'refunds under way': 'estornos em andamento',
+  'Pix on their way back': 'devoluções de Pix em andamento', 'payouts under way': 'saques em andamento', 'conversions under way': 'conversões em andamento',
+  'crypto withdrawals and payments abroad under way': 'saques de cripto e pagamentos ao exterior em andamento', 'orders at B3 not settled': 'ordens na B3 ainda não liquidadas',
+  'open disputes': 'contestações abertas',
+};
+const stillAccount = { merchant_wallet: 'na carteira', merchant_payable: 'a receber', merchant_reserve: 'na reserva' };
+function stillWords(item) {
+  const [, what, n] = /^(.*): (-?\d+)/.exec(item) || [null, item, ''];
+  const account = /^in the account liability\.(\w+)\.\w+(?:\.(\w+))?$/.exec(what), share = /^shares of (\w+)$/.exec(what);
+  if (account) return stillAccount[account[1]] ? `${brl(Number(n))} ${stillAccount[account[1]]}` : `saldo em ${account[2]}`;
+  return share ? `${n} ${share[1]} na B3` : `${stillHere[what] || what}: ${n}`;
+}
+
 const brl = (c) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format((c || 0) / 100);
 const merchantLink = (id) => (id ? h('a', { href: `#/merchant/${encodeURIComponent(id)}` }, id) : '');
 
@@ -414,7 +430,7 @@ views.merchant = async (id) => {
     }
     out.push(card('Decidir', m.status === 'kyb_in_review'
       ? muted('Aprove só depois de resolver cada apontamento e os ', h('a', { href: '#/compliance' }, 'casos de compliance'), ' do lojista. O parceiro recebe merchant.kyb.approved ou merchant.kyb.rejected.')
-      : muted('Restringir suspende as vendas e os saques e retém o saldo; encerrar exige carteira, reserva e recebíveis zerados (runbook §4.2, §4.3).'),
+      : muted('Restringir suspende as vendas e os saques e retém o saldo; encerrar é definitivo e só é possível quando nada mais resta aqui: saldo, cripto, moeda estrangeira, ações, contestação aberta ou algo em andamento (runbook §4.2, §4.3).'),
     h('div', { class: 'decision' }, why.field, h('div', { class: 'actions' }, buttons))));
   }
   return out;

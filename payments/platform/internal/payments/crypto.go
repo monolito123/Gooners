@@ -150,7 +150,7 @@ func (s *Service) ConfirmCrypto(ctx context.Context, tenantID, id, code, network
 	}
 	var payerSealed string
 	if len(payerJSON) > 0 {
-		sealed, err := s.sealPII(ctx, payerJSON, id) // bound to the payment intent
+		sealed, err := s.sealPII(ctx, tenantID, payerJSON, id) // bound to the payment intent
 		if err != nil {
 			return nil, err
 		}

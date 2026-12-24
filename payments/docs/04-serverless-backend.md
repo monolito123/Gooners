@@ -28,7 +28,7 @@ flowchart TB
     end
     subgraph CDEA["CDE account (PCI DSS scope)"]
       SWT["Authorization switch (ECS, Go)"]
-      VLT["Vault (ECS) + CloudHSM (KEKs)"]
+      VLT["Vault (ECS) + KMS (KEKs)"]
       TDS["3DS server"]
     end
     MSK[["Amazon MSK (Kafka)"]]
@@ -68,7 +68,7 @@ flowchart TB
 | Long workflows (KYB, disputes, payouts, daily clearing) | Step Functions | Durable state machines with timers, retries and human tasks, and nothing to keep running |
 | **Ledger service** | ECS Fargate (Go), always on, ≥ 3 tasks per AZ | Holds a connection pool to the database. Predictable p99. Owns the posting invariants in one place |
 | **Authorization switch, scheme adapters** | ECS in the CDE account; containers in the colocation sites | Persistent ISO 8583 sessions, HSM sessions and strict latency. Lambda cannot keep a socket to MIP |
-| Card vault | ECS in the CDE + CloudHSM | Same reasons, plus a small, auditable PCI footprint |
+| Card vault | ECS in the CDE + KMS | Same reasons, plus a small, auditable PCI footprint |
 | Receipt and statement signer | Nitro Enclave on EC2 | Keys are usable only by attested code ([§4.2](#42-key-management)) |
 | Nostr relays | strfry on containers in three providers | Long-lived WebSockets ([03 §8](03-nostr-layer.md#8-relay-architecture)) |
 | Ledger database | CockroachDB across three providers | Strict serializable, multi-provider survival ([§5](#5-multi-region-multi-provider-resilience)) |
@@ -100,7 +100,7 @@ The ledger hold is written *in parallel* with the scheme round trip. If the hold
 |-------------|----------|---------|
 | `edge-integration` | Cloudflare tunnels, regional ingress | Connected-to (no CHD) |
 | `core-prod` | Lambdas, Step Functions, ledger service, liquidity, risk, signer | Out of scope (tokens only) |
-| `cde-prod` | Switch, vault, 3DS server, CloudHSM | **In scope** |
+| `cde-prod` | Switch, vault, 3DS server, the vault's KMS keys | **In scope** |
 | `data-prod` | MSK, S3 archive, CockroachDB nodes (AWS side) | Out of scope (no CHD in topics, enforced by schema registry rules) |
 | `security` | GuardDuty, Security Hub, SIEM forwarders, KMS root keys | Connected-to |
 | `log-archive` | Organization CloudTrail, VPC flow logs (Object Lock) | Connected-to |
@@ -418,15 +418,16 @@ The CDE is deliberately small: four services and the HSMs. Everything else handl
 
 | Key | Algorithm | Lives in | Rotation | Used for |
 |-----|-----------|----------|----------|----------|
-| Root of trust | Vendor master keys | Payment HSM (Thales payShield 10K or equivalent) and CloudHSM | Key ceremony, dual control, split knowledge | Protects everything below |
-| Tenant KEK | AES-256 | CloudHSM | Yearly, plus on demand | Wraps vault DEKs per tenant. Destroying it crypto-shreds the tenant |
-| Vault DEK | AES-256-GCM | Wrapped by the KEK, unwrapped only in vault memory | Every 30 days or 2³² encryptions | Encrypts PANs |
-| PAN fingerprint key | HMAC-SHA-256 | CloudHSM | Never (re-keying means re-fingerprinting) | Duplicate detection without the PAN |
+| Root of trust | Vendor master keys | Payment HSM (Thales payShield 10K or equivalent), and the cloud KMS's HSMs | Key ceremony, dual control, split knowledge | Protects everything below |
+| Tenant KEK, one per partner | AES-256 | The cloud KMS's HSMs. Made with the first thing sealed for the partner | Yearly, by the KMS | Wraps the data keys of what is sealed for that partner. Destroying it crypto-shreds the partner ([runbook §4.23](../integration/operations-runbook.md#423-when-a-partner-leaves)) |
+| Platform KEK | AES-256 | The cloud KMS's HSMs | Yearly, by the KMS | What belongs to no partner yet: a travel-rule message until its deposit is known, which is then sealed again under the partner's key |
+| Vault DEK | AES-256-GCM | Beside what it encrypts, wrapped by the KEK. In the clear only in memory, while it is used | A new one for every record | Encrypts one PAN, webhook secret, document or message |
+| PAN fingerprint key | HMAC-SHA-256 | Secrets manager, and vault memory | Never (re-keying means re-fingerprinting) | Duplicate detection without the PAN |
 | DUKPT BDKs | AES-128 / AES-256 DUKPT (ANSI X9.24-3) | Payment HSM | Per device batch | Terminal card data and PIN |
 | Zone and working keys (ZMK, ZPK/AWK) | Per scheme | Payment HSM, exchanged as TR-31 / X9.143 key blocks | Scheme schedule | PIN translation, MAC |
 | TLS keys | ECDSA P-256 | KMS / ACM, short-lived workload certs (SPIFFE) | 24 h – 90 days | Transport ([02 §2](02-api-reference.md#2-transport-security-tls-13-with-mutual-authentication)) |
 | **Nostr receipts and transparency keys** | secp256k1 (BIP-340) | Sealed by KMS. Decryptable only inside a Nitro Enclave whose measurements (PCR0–PCR2, PCR8) match the KMS key policy | Yearly; old public keys stay valid for verification | Signing receipts, statements and roots ([03](03-nostr-layer.md)) |
-| Webhook secrets | 256-bit HMAC keys | Secrets Manager, encrypted by KMS | On demand; two active during rotation | [02 §10](02-api-reference.md#10-webhooks) |
+| Webhook secrets | 256-bit HMAC keys | The database, sealed under the tenant KEK | On demand; two active during rotation | [02 §10](02-api-reference.md#10-webhooks) |
 
 Why an enclave for the Nostr keys: HSMs commonly support secp256k1 ECDSA, but BIP-340 Schnorr support is uneven. A Nitro Enclave gives an equivalent property: the key exists in plaintext only inside attested code that has no network, no persistent storage and no operator shell. KMS releases it only to that measured image.
 
@@ -448,7 +449,7 @@ Why an enclave for the Nostr keys: HSMs commonly support secp256k1 ECDSA, but BI
 |-------------|---------|
 | 1 Network security controls | Account-level segmentation, security groups as code, egress proxy with allow-lists, semi-annual segmentation tests |
 | 2 Secure configurations | Hardened, minimal container images (distroless), CIS benchmarks, drift detection |
-| 3 Protect stored account data | PAN encrypted (vault DEK), SAD never stored after authorization, PAN masked to BIN + last 4, key management as in §4.2 |
+| 3 Protect stored account data | PAN encrypted (vault DEK) and deleted 540 days after the card's last sale, when it can no longer be disputed; SAD never stored after authorization; PAN masked to BIN + last 4; key management as in §4.2 |
 | 4 Protect CHD in transit | TLS 1.3 / mTLS, SRED from the terminal |
 | 5 Anti-malware | Runtime threat detection on CDE hosts, immutable images |
 | 6 Secure software | Threat modelling per change, SAST/DAST/SCA in CI, signed images (Sigstore), payment page script integrity (6.4.3) on hosted fields |

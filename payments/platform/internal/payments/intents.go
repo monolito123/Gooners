@@ -20,6 +20,7 @@ import (
 	"github.com/monolito123/Gooners/payments/platform/internal/ids"
 	"github.com/monolito123/Gooners/payments/platform/internal/pricing"
 	"github.com/monolito123/Gooners/payments/platform/internal/risk"
+	"github.com/monolito123/Gooners/payments/platform/internal/vault"
 	"github.com/monolito123/Gooners/payments/platform/pkg/nostr"
 )
 
@@ -377,9 +378,13 @@ func (s *Service) AuthorizeTerminal(ctx context.Context, tenantID string, ta Ter
 		brand = carddata.BrandFromPAN(card.PAN)
 	}
 	stored, err := s.vault.Store(ctx, tenantID, card.PAN)
-	if err != nil {
+	switch {
+	case errors.Is(err, vault.ErrNumber):
 		fail("invalid_number")
 		return nil, invalid("card: %v", err)
+	case err != nil: // the vault's KMS or database, not the card
+		fail(declineProcessing)
+		return nil, err
 	}
 	funding := ta.Application
 	if funding != "debit" {

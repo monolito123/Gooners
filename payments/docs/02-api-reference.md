@@ -1293,7 +1293,7 @@ Only the CSR's key is used: whatever names it asks for, the certificate names th
 
 `POST /v1/terminals/{id}/revoke` with `{ "reason": "device lost" }` revokes a terminal for good: its certificate stops authenticating and its terminal ID takes no further authorizations. The call is recorded in the audit trail and sends `terminal.revoked`. When the terminal is a phone's, the phone stops with it ([§8.10](#810-stopping-a-phone)): otherwise it could still refund sales and send payouts.
 
-A merchant takes payments and receives payouts only while `active`. Risk can make it `restricted` (new payments and payouts refused with `409 merchant_not_active`, balance held) and lift it again; `closed` is final. The status and its reason are on `GET /v1/merchants/{id}` ([operations runbook §4.2](../integration/operations-runbook.md#42-restricting-and-reactivating-a-merchant)).
+A merchant takes payments and receives payouts only while `active`. Risk can make it `restricted` (new payments and payouts refused with `409 merchant_not_active`, balance held) and lift it again. `closed` is final, so it takes a merchant with nothing left here: no money, crypto, foreign currency or shares, no open dispute, and nothing under way. The status and its reason are on `GET /v1/merchants/{id}` ([operations runbook §4.2](../integration/operations-runbook.md#42-restricting-and-reactivating-a-merchant)).
 
 ---
 

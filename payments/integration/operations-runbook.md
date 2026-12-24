@@ -22,6 +22,7 @@ Who ran it comes from the company's identity provider. Run `platform login` once
 | When the sponsor's settlement report arrives | Card settlement reconciliation | `platform recon-card -tenant … -report <report id> -date … -file report.csv` |
 | When the sponsor's chargeback file arrives | Chargeback intake and outcomes | `platform disputes-import -tenant … -file chargebacks.csv` |
 | 02:00 | Custody reconciliation: the balances at each exchange and at the currency provider against the ledger ([09 §8](../docs/09-digital-assets-international-b3.md#8-operations-and-what-is-left)) | Automatic. Re-run with `platform recon-custody`; exceptions under the platform tenant `00000000-0000-0000-0000-000000000000` |
+| 03:17 | Deletes what need not be kept any longer: the numbers of cards without a sale for 540 days, the documents of disputes that ended 180 days ago, old fraud assessments and names in crypto transfers | Automatic |
 | 04:00 | Merchants' dispute ratios against the schemes' programmes, fraud spikes and ticket shifts; those that need it are advanced less (§4.14). A few merchants' CNPJ registrations are also read again each minute, so each is checked about every 30 days | Automatic; `platform downgrades -tenant …` lists the open reasons |
 | First days of the month | Last month's DeCripto written for review (§4.10) | Automatic; `platform decripto -month YYYY-MM` writes the file |
 | By the last business day of the month | File last month's DeCripto at the Coleta Nacional (§4.10) | e-CAC with the company's e-CNPJ; then `platform decripto-filed` |
@@ -168,7 +169,9 @@ Restrict on risk signals (VAMP ratio, MED returns, a fraud report), then lift it
 
 ### 4.3 Closing a merchant
 
-Closing needs a zero wallet, reserve and payable: pay the balance out and wait for the last receivables to settle first. Chargebacks can still arrive for months after closing. They are booked as owed by the merchant (`asset.merchant_recoverable.*`). When collection fails, write the amount off as a loss:
+A closed merchant never opens again, and its account neither pays nor receives. So it may have nothing left with the platform: no money, crypto, foreign currency or shares, no open dispute, and no payment, refund, payout, conversion, withdrawal or order under way. Otherwise the platform refuses to close it and says what is still there. Restrict it if it should stop selling now, pay out or sell what it has, and wait for the rest to settle.
+
+Chargebacks can still arrive for months after closing. They are booked as owed by the merchant (`asset.merchant_recoverable.*`). When collection fails, write the amount off as a loss:
 
 ```bash
 platform write-off -tenant T -merchant mer_… -reason "closed 2026-08; collection exhausted, case 77" -actor ana@goonerspay.example
@@ -508,6 +511,61 @@ platform public-name-withdraw -name cafe-aurora -reason "passes for Café Aurora
 Every address with that name stops at once, printed ones too, and nobody can have the name again. The shop's links go on under a name such as `loja-7k2m`, and it can choose another. Who has a code already may still pay it.
 
 4. **If it was meant to deceive,** that is fraud and not a matter of names: restrict the merchant (`merchant-status`), look at what was paid through its links (their payments have a `payment_link_id`), and tell the partner.
+
+### 4.23 When a partner leaves
+
+What the platform keeps sealed for a partner is under a key of that partner's own: its customers' card numbers, its webhook secrets, the names in its crypto transfers and the documents of its disputes. When none of it is needed any more, two operators destroy the key, and no copy of it opens after that, in a backup either. The ledger, the receipts, the statements and the audit trail are not sealed under it: they stay for as long as the law asks.
+
+1. **Settle.** Every merchant pays out or sells what it has, and you close them one by one (§4.3).
+2. **Stop the partner's access.** Revoke its API keys and its signing keys (§4.5), and its OAuth clients (`platform oauth-client-revoke`).
+3. **See what is in the way,** and until when:
+
+```bash
+platform partner-keys -tenant T
+```
+
+```json
+[
+  {
+    "object": "partner_key",
+    "tenant_id": "00000000-0000-4000-8000-0000000000aa",
+    "key_id": "aws-kms:arn:aws:kms:sa-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab",
+    "status": "in_use",
+    "created_at": "2026-12-24T19:17:08Z",
+    "in_the_way": [
+      { "what": "card numbers, for refunds and disputes", "count": 1843, "until": "2028-06-16" },
+      { "what": "documents of disputes", "count": 2, "until": "2027-05-30" }
+    ]
+  }
+]
+```
+
+What has an `until` goes by itself, each night. A card's number is deleted 540 days after its last sale, the longest a purchase can be disputed (Visa Core Rules §11.11.2.4). The documents of a dispute go 180 days after it ended. The names in crypto transfers go after `TRAVEL_RULE_RETENTION_YEARS`, which is ten years: for a partner that took crypto, that is when this procedure can end.
+
+4. **Ask,** once nothing is in the way:
+
+```bash
+platform partner-key-destroy -tenant T -reason "contract ended on 31 March 2027, case 5310" -actor ana@goonerspay.example
+```
+
+5. **Another operator decides,** with cloud credentials that may destroy a partner's key ([hsm.md](hsm.md#who-may-do-what-in-the-kms)):
+
+```bash
+platform partner-key-decide -tenant T -decision approve -reason "checked with the contract" -actor bia@goonerspay.example
+```
+
+The platform looks once more at what is in the way, has the KMS destroy the key, and stops the partner's webhook endpoints. Whoever asked can withdraw the request (`-decision reject`), never approve it. If the command fails halfway, run it again: the answer is the same.
+
+**The wrong partner?** The KMS keeps a destroyed key for 30 days, until `recoverable_until`. Bring it back there, then have the platform try it and use it again:
+
+```bash
+aws kms cancel-key-deletion --key-id 1234abcd-12ab-34cd-56ef-1234567890ab && aws kms enable-key --key-id 1234abcd-12ab-34cd-56ef-1234567890ab
+platform partner-key-restore -tenant T -reason "the wrong partner, incident 5311" -actor ana@goonerspay.example
+```
+
+In Google Cloud, restore and enable each version of the key (`gcloud kms keys versions restore`, then `enable`), and set its yearly rotation again (`gcloud kms keys update --rotation-period 365d --next-rotation-time …`). The partner's webhook endpoints stay stopped: it creates new ones.
+
+A partner that comes back later is a new partner, with a tenant ID of its own.
 
 ## 5. Reconciliation exceptions
 

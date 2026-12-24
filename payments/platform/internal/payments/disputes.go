@@ -31,6 +31,9 @@ const (
 	DisputeLost             = "lost"
 )
 
+// openDispute are the statuses of a dispute that has not ended.
+var openDispute = []string{DisputeEvidenceRequired, DisputeRepresented, DisputePreArbitration}
+
 // Dispute notices, as the sponsor's chargeback file (or the scheme's case system) reports them.
 const (
 	NoticeOpened         = "opened"
@@ -170,9 +173,9 @@ func (s *Service) ApplyDisputeNotice(ctx context.Context, tenantID string, n Dis
 	case NoticePreArbitration:
 		to, from = DisputePreArbitration, []string{DisputeRepresented}
 	case NoticeWon: // the issuer can also give in before it has an answer
-		to, from = DisputeWon, []string{DisputeEvidenceRequired, DisputeRepresented, DisputePreArbitration}
+		to, from = DisputeWon, openDispute
 	case NoticeLost:
-		to, from = DisputeLost, []string{DisputeEvidenceRequired, DisputeRepresented, DisputePreArbitration}
+		to, from = DisputeLost, openDispute
 	default:
 		return nil, invalid("unknown dispute event %q", n.Event)
 	}

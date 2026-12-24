@@ -431,7 +431,7 @@ func (s *Service) CreateWebhookEndpoint(ctx context.Context, tenantID, url strin
 		Status: "enabled", CreatedAt: s.cfg.Now().UTC().Format(time.RFC3339)}
 	stored := e.Secret
 	if s.vault != nil {
-		sealed, err := s.vault.SealSecret(ctx, e.Secret, e.ID)
+		sealed, err := s.vault.SealSecret(ctx, tenantID, e.Secret, e.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -461,7 +461,7 @@ func (s *Service) RotateWebhookSecret(ctx context.Context, tenantID, endpointID,
 	secret := webhooks.NewSecret()
 	stored := secret
 	if s.vault != nil {
-		sealed, err := s.vault.SealSecret(ctx, secret, endpointID)
+		sealed, err := s.vault.SealSecret(ctx, tenantID, secret, endpointID)
 		if err != nil {
 			return nil, err
 		}

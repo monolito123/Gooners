@@ -197,6 +197,11 @@ func (s *Service) RunPeriodic(ctx context.Context, holder string) {
 		} else if n > 0 {
 			s.log.Info("documents of ended disputes deleted", "count", n)
 		}
+		if n, err := s.PurgeCards(ctx, now); err != nil {
+			s.log.Error("purge card numbers", "err", err)
+		} else if n > 0 {
+			s.log.Info("card numbers past retention deleted", "count", n)
+		}
 		if c, err := s.VerifyAuditChain(ctx); err != nil {
 			s.log.Error("verify the audit trail", "err", err)
 		} else if c.OK() {

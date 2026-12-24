@@ -4,13 +4,13 @@
 package webhooks
 
 import (
-	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -184,8 +184,7 @@ func (d *Dispatcher) Once(ctx context.Context) (int, error) {
 	if client == nil {
 		client = d.Policy.Client(10 * time.Second)
 	}
-	ok := 0
-	for _, j := range jobs {
+	send := func(j job) (int, error) {
 		ts := time.Now().Unix()
 		// During a rotation's overlap the delivery carries both signatures (space-separated,
 		// as Standard Webhooks allows): a receiver with either secret accepts it.
@@ -196,30 +195,37 @@ func (d *Dispatcher) Once(ctx context.Context) (int, error) {
 			}
 			if vault.IsSealed(sec) {
 				if d.Secrets == nil {
-					return ok, fmt.Errorf("webhooks: endpoint %s has a sealed secret and no SecretOpener is configured", j.endpoint)
+					return 0, errors.New("a sealed secret, and no SecretOpener is configured")
 				}
+				var err error
 				if sec, err = d.Secrets.OpenSecret(ctx, sec, j.endpoint); err != nil {
-					return ok, err
+					return 0, err
 				}
 			}
 			s, err := Sign(sec, j.msg, ts, []byte(j.body))
 			if err != nil {
-				return ok, err
+				return 0, err
 			}
 			sigs = append(sigs, s)
 		}
-		sig := strings.Join(sigs, " ")
-		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, j.url, bytes.NewReader([]byte(j.body)))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, j.url, strings.NewReader(j.body))
+		if err != nil {
+			return 0, err
+		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("webhook-id", j.msg)
 		req.Header.Set("webhook-timestamp", strconv.FormatInt(ts, 10))
-		req.Header.Set("webhook-signature", sig)
-		status := 0
+		req.Header.Set("webhook-signature", strings.Join(sigs, " "))
 		resp, err := client.Do(req)
-		if err == nil {
-			status = resp.StatusCode
-			resp.Body.Close()
+		if err != nil {
+			return 0, err
 		}
+		resp.Body.Close()
+		return resp.StatusCode, nil
+	}
+	ok := 0
+	for _, j := range jobs {
+		status, err := send(j) // one that cannot be signed fails like any other, and holds up nobody else's
 		if status >= 200 && status < 300 {
 			ok++
 			_, _ = d.Pool.Exec(ctx, `UPDATE webhook_deliveries SET delivered_at = now(), attempts = attempts + 1, last_status = $2 WHERE id = $1`, j.id, status)
@@ -228,7 +234,7 @@ func (d *Dispatcher) Once(ctx context.Context) (int, error) {
 		next := schedule[min(j.attempts, len(schedule)-1)]
 		_, _ = d.Pool.Exec(ctx, `UPDATE webhook_deliveries SET attempts = attempts + 1, last_status = $2, next_at = now() + $3::interval WHERE id = $1`,
 			j.id, status, fmt.Sprintf("%d seconds", int(next.Seconds())))
-		d.log().Warn("webhook delivery failed", "url", j.url, "type", j.typ, "status", status, "err", err)
+		d.log().Warn("webhook delivery failed", "endpoint", j.endpoint, "url", j.url, "type", j.typ, "status", status, "err", err)
 	}
 	return ok, nil
 }

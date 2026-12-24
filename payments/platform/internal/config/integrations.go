@@ -131,7 +131,7 @@ func (c *Config) Integrations() []Integration {
 	}
 	// Key custody (integration/hsm.md): the vault's KEK, card data and the Nostr keys.
 	{
-		k := Integration{Name: "KEK (KMS)", For: "the vault's data keys: card numbers, webhook secrets, travel-rule data", Settings: []string{"KEK_PROVIDER", "KEK_KEY_ID", "AWS_REGION or GOOGLE_APPLICATION_CREDENTIALS"}, Production: true}
+		k := Integration{Name: "KEK (KMS)", For: "the vault's data keys, under a key for each partner: card numbers, webhook secrets, travel-rule data, dispute documents", Settings: []string{"KEK_PROVIDER", "KEK_KEY_ID", "AWS_REGION or GOOGLE_APPLICATION_CREDENTIALS"}, Production: true}
 		switch {
 		case c.KEKProvider == "aws-kms" || c.KEKProvider == "gcp-kms":
 			k.State, k.Detail = Live, c.KEKProvider+" "+c.KEKKeyID

@@ -84,17 +84,21 @@ func scanTravel(row pgx.Row) (*TravelRuleMessage, error) {
 	return m, nil
 }
 
-// sealPII seals personal data under the vault's KEK, bound to the record it belongs to.
+// sealPII seals personal data under the partner's key, bound to the record it belongs to.
 // Without a vault (unit tests, the sandbox's operator commands) it is kept as it is, which
 // production refuses.
-func (s *Service) sealPII(ctx context.Context, data []byte, aad string) (string, error) {
+func (s *Service) sealPII(ctx context.Context, tenantID string, data []byte, aad string) (string, error) {
 	if s.vault == nil {
 		if s.cfg.Env == "production" {
 			return "", fmt.Errorf("%w: the vault is required to store personal data", ErrDisabled)
 		}
 		return "", nil
 	}
-	return s.vault.SealSecret(ctx, string(data), aad)
+	owner := tenantID
+	if owner == PlatformTenant {
+		owner = vault.Platform
+	}
+	return s.vault.SealSecret(ctx, owner, string(data), aad)
 }
 
 func (s *Service) openPII(ctx context.Context, plain []byte, sealed, aad string) ([]byte, error) {
@@ -110,8 +114,8 @@ func (s *Service) openPII(ctx context.Context, plain []byte, sealed, aad string)
 
 // SealAnswer seals an API answer that shows a secret once, for the time it is kept for replays
 // (docs/02 §1.4). OpenAnswer reads a kept answer, sealed or not.
-func (s *Service) SealAnswer(ctx context.Context, answer []byte, aad string) ([]byte, error) {
-	sealed, err := s.sealPII(ctx, answer, aad)
+func (s *Service) SealAnswer(ctx context.Context, tenantID string, answer []byte, aad string) ([]byte, error) {
+	sealed, err := s.sealPII(ctx, tenantID, answer, aad)
 	if err != nil || sealed == "" {
 		return answer, err
 	}
@@ -290,7 +294,7 @@ func nonEmpty(s, or string) string {
 
 func (s *Service) saveTravel(ctx context.Context, tenantID string, rec *TravelRuleMessage, msg travelrule.Message) error {
 	payload, _ := json.Marshal(msg)
-	sealed, err := s.sealPII(ctx, payload, rec.ID)
+	sealed, err := s.sealPII(ctx, tenantID, payload, rec.ID)
 	if err != nil {
 		return err
 	}
@@ -488,10 +492,16 @@ func (s *Service) payerDeclaration(ctx context.Context, venue string, d exchange
 
 // linkInbound ties a received message to its deposit. If the message names the
 // beneficiary by a document that is not the merchant's, compliance reviews it; a review
-// already open because the data was missing is closed.
+// already open because the data was missing is closed. The message now belongs to the merchant's
+// partner, so it is sealed again, under that partner's key.
 func (s *Service) linkInbound(ctx context.Context, msgID, venue, depID, tenantID, merchantID string, msg travelrule.Message) error {
-	if _, err := s.pool.Exec(ctx, `UPDATE travel_rule_messages SET status = 'matched', deposit_exchange = $2, deposit_id = $3, tenant_id = $4, merchant_id = NULLIF($5, '')
-		WHERE id = $1`, msgID, venue, depID, tenantID, merchantID); err != nil {
+	payload, _ := json.Marshal(msg)
+	sealed, err := s.sealPII(ctx, tenantID, payload, msgID)
+	if err != nil {
+		return err
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE travel_rule_messages SET status = 'matched', deposit_exchange = $2, deposit_id = $3, tenant_id = $4, merchant_id = NULLIF($5, ''),
+		ivms101_sealed = CASE WHEN ivms101_sealed IS NOT NULL THEN NULLIF($6, '') END WHERE id = $1`, msgID, venue, depID, tenantID, merchantID, sealed); err != nil {
 		return err
 	}
 	mTravelRule.Inc("inbound", "matched")

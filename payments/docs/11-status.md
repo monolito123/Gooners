@@ -8,9 +8,9 @@ Every feature the specification describes, one row each: whether it exists, and 
 
 | State | Features | What it means |
 |-------|---------:|---------------|
-| **Built** | 52 | The code exists and tests exercise it. In the sandbox it runs against simulators; the last column says what the real thing needs |
+| **Built** | 53 | The code exists and tests exercise it. In the sandbox it runs against simulators; the last column says what the real thing needs |
 | **Partly** | 2 | Part of it works. The last column names the rest |
-| **To build** | 10 | Specified, no code yet, and nobody outside the project is needed |
+| **To build** | 9 | Specified, no code yet, and nobody outside the project is needed |
 | **Waiting** | 8 | It cannot be finished here: a contract, a licence, hardware, a certificate or real data has to come first |
 | **Later** | 7 | Planned for Phases 2 and 3 of the [roadmap](08-roadmap-risks.md#1-phases) |
 | **Total** | 79 | |
@@ -146,7 +146,7 @@ Two other measures:
 | Signed webhooks with retries and replay | [02 §10](02-api-reference.md#10-webhooks) | Built | |
 | Web console, integration guide, Postman collection | [10](10-integration-guide.md) | Built | |
 | Card vault, reader keys in a payment HSM, receipt keys in a separate signer | [04 §4.2](04-serverless-backend.md#42-key-management) | Built | The key ceremonies |
-| One encryption key per partner, destroyed when the partner leaves | [00 §6.2](00-executive-summary.md#62-tenancy-model) | To build | Today one key protects every partner's cards |
+| One encryption key per partner, destroyed when the partner leaves | [00 §6.2](00-executive-summary.md#62-tenancy-model), [04 §4.2](04-serverless-backend.md#42-key-management) | Built | A trial in a real AWS or Google Cloud account |
 | The database itself keeps partners apart (row-level security), behind queries that already do | [00 §6.2](00-executive-summary.md#62-tenancy-model) | Built | |
 | Metrics, alerts and the runbook for each | [04 §6](04-serverless-backend.md#6-observability-and-slos) | Built | A Prometheus and an on-call rota |
 | Traces across services, and a test sale every minute | [04 §5.3](04-serverless-backend.md#53-proving-it), [§6](04-serverless-backend.md#6-observability-and-slos) | To build | |

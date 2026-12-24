@@ -19,7 +19,7 @@ Go 1.26 implementation of the specification in [`../docs`](../docs). It contains
 | `internal/pixout` | Seam for outgoing Pix (not covered by API Pix), with a generic partner-bank adapter | [integration/pix.md](../integration/pix.md) |
 | `pkg/httpsig` | HTTP Message Signatures (RFC 9421) with Ed25519 and ECDSA P-256 over a Content-Digest (RFC 9530): how partners' servers sign what takes money out of a merchant. A partner's Go server can import it | [02 §1.7](../docs/02-api-reference.md#17-signed-requests) |
 | `pkg/nostr`, `internal/receipts` | NIP-01 / BIP-340 / NIP-44 v2 / NIP-59, reproducing the JavaScript examples byte for byte; receipts and the signed notes on them, and the relay publisher (`internal/payments/nostr.go` archives, queues and retries) | [03](../docs/03-nostr-layer.md) |
-| `internal/vault` | PANs under per-record AES-256-GCM data keys wrapped by a KEK; HMAC fingerprints | [04 §4.2](../docs/04-serverless-backend.md#42-key-management) |
+| `internal/vault` | PANs, secrets and documents under per-record AES-256-GCM data keys, wrapped by the partner's own key in the KMS; HMAC fingerprints | [04 §4.2](../docs/04-serverless-backend.md#42-key-management) |
 | `internal/carddata` | Seam for terminal data decryption (payment HSM), plus a development format | [04 §4.3](../docs/04-serverless-backend.md#43-end-to-end-encryption) |
 | `internal/pricing` | MDR, cost estimates, ANBIMA national holidays, DU/252 advance fees | [07 §1.3](../docs/07-enhancements.md#13-pricing-an-advance) |
 | `internal/payments`, `internal/api` | Business flows and the HTTP API: API keys with scopes, terminal certificates, idempotency keys, Problem Details | [02](../docs/02-api-reference.md) |
@@ -114,7 +114,7 @@ All configuration is environment variables plus a routes file (`deploy/routes.*.
 | `PIX_BASE_URL`, `PIX_TOKEN_URL`, `PIX_CLIENT_ID`, `PIX_CLIENT_SECRET`, `PIX_KEY`, `PIX_TLS_CA/CERT/KEY` | The PSP's API Pix (base URL includes `/v2`) |
 | `PIX_WEBHOOK_ADDR`, `PIX_WEBHOOK_TLS_CA/CERT/KEY`, `PIX_WEBHOOK_PUBLIC_URL` | Listener for the PSP's webhooks (CA = the PSP's client CA). The public URL is registered with `PUT /webhook/{chave}` at start |
 | `PAYOUT_BASE_URL` | Partner bank transfer API (generic adapter) |
-| `KEK_PROVIDER`, `KEK_KEY_ID`, `AWS_REGION` | The vault's KEK: `aws-kms` or `gcp-kms` (production), or `local` with `VAULT_KEK_HEX` (**sandbox and certification only**) |
+| `KEK_PROVIDER`, `KEK_KEY_ID`, `AWS_REGION` | The vault's KMS and the platform's own key in it, beside which the platform makes one for each partner ([permissions](../integration/hsm.md#who-may-do-what-in-the-kms)): `aws-kms` or `gcp-kms` (production), or `local` with `VAULT_KEK_HEX` (**sandbox and certification only**) |
 | `VAULT_FINGERPRINT_KEY_HEX` | The HMAC key of card fingerprints (from the secret manager) |
 | `CARDDATA_HSM_KEY_ARN` | Readers' DUKPT card data decrypted in AWS Payment Cryptography (production) |
 | `CARDDATA_DEV_KEY_HEX`, `CARDDATA_BDK_HEX` | The phones' development format and TDES DUKPT with the BDK in memory: **sandbox and certification only** |
@@ -216,6 +216,7 @@ Operators run the platform with subcommands of the same binary, in the same envi
 | `disputes-import`, `disputes-list`, `dispute-show`, `dispute-filed` | Chargeback notices from the sponsor; the answers to file with it, each with its evidence; noting one as filed ([runbook §4.6](../integration/operations-runbook.md#46-chargebacks)) |
 | `payout-schedules`, `payout-schedule-stop` | A partner's standing payouts, with who set each one up; end one the merchant does not know ([runbook §4.5](../integration/operations-runbook.md#45-api-keys-signing-keys-and-webhook-secrets)) |
 | `public-name`, `public-name-withdraw` | Whose the name in a payment link's address is; take away one that passes for somebody else ([runbook §4.22](../integration/operations-runbook.md#422-a-public-name-that-passes-for-somebody-else)) |
+| `partner-keys`, `partner-key-create`, `partner-key-destroy`, `partner-key-decide`, `partner-key-restore` | The key each partner's data is sealed under. When a partner leaves: what is in the way, one operator who asks for the key's destruction, another who decides, and how to take it back ([runbook §4.23](../integration/operations-runbook.md#423-when-a-partner-leaves)) |
 | `write-off` | What a closed merchant could not repay |
 | `recon-card`, `recon-pix`, `recon-exceptions`, `recon-allocate`, `recon-resolve` | Settlement-report and daily Pix reconciliation, and the exception queue |
 | `recon-custody` | The balances at each exchange and at the currency provider against the ledger's custody, now (the job runs it every night) |

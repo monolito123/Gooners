@@ -77,6 +77,7 @@ type stack struct {
 	svc      *payments.Service
 	pool     *pgxpool.Pool
 	vault    *vault.Vault
+	kms      vault.KMS   // what the vault's keys are in
 	logs     *syncBuffer // everything every component logged, at debug level
 	// travelSecret signs what the travel-rule adapter posts to /v1/travel-rule/inbound;
 	// alertsSecret what the alerts adapter posts to /v1/dispute-alerts/inbound.
@@ -169,8 +170,8 @@ func newStack(t *testing.T, opts ...any) *stack {
 	if err := poolRoute.WaitReady(wc); err != nil {
 		t.Fatal(err)
 	}
-	kek, _ := vault.NewLocalKEK("kek-test", rnd(32))
-	v, _ := vault.New(pool, kek, rnd(32))
+	st.kms, _ = vault.NewLocalKEK("kek-test", rnd(32))
+	v, _ := vault.New(pool, st.kms, rnd(32), log)
 	st.sw = authswitch.New([]*authswitch.Route{{Name: "sponsor", Pool: poolRoute, Codec: codec, AcquirerID: "12345678", ApprovalPrior: 0.9}},
 		authswitch.NewPgStore(pool), v, authswitch.Config{CardPresentTimeout: 600 * time.Millisecond, ReversalTimeout: 600 * time.Millisecond, Logger: log})
 
