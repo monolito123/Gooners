@@ -148,7 +148,7 @@ class SandboxIntegrationTest {
         listOf(5, 0, 0, 0).forEach(sale::digit)
         sale.charge()
         sale.card(EmvApplication.CREDIT)
-        assertTrue(withTimeout(30_000) { sale.state.first { it is CheckoutState.Approved || it is CheckoutState.Declined } } is CheckoutState.Approved)
+        assertTrue(withTimeout(PATIENCE) { sale.state.first { it is CheckoutState.Approved || it is CheckoutState.Declined } } is CheckoutState.Approved)
         val quote = owner.quote(1_000, PixDestination(keyType = "cnpj", key = "12345678000195"))
 
         assertEquals("revoked", till.stopDevice(lostId, Wording.STOP_REASONS.first()).status)
@@ -215,7 +215,7 @@ class SandboxIntegrationTest {
         val stan = AtomicInteger(0)
         val controller = CheckoutController({ authed }, { SandboxCardReader(info["dev_card_key"]!!.jsonPrimitive.content.hexToBytes()) },
             { (stan.incrementAndGet() % 1_000_000).toString().padStart(6, '0') }, this, pixPollMillis = 200, version = version)
-        suspend fun until(ended: (CheckoutState) -> Boolean) = withTimeout(30_000) { controller.state.first(ended) }
+        suspend fun until(ended: (CheckoutState) -> Boolean) = withTimeout(PATIENCE) { controller.state.first(ended) }
         listOf(1, 5, 0, 0).forEach(controller::digit)
         controller.charge()
         val pixOnly = CheckoutState.ChoosingMethod(Money(1_500), listOf(PayMethod.PIX), cardsOff = true)
@@ -250,7 +250,7 @@ class SandboxIntegrationTest {
             listOf(8, 0, 0).forEach(cards::digit)
             cards.charge()
             cards.choose(PayMethod.CREDIT)
-            return withTimeout(30_000) { cards.state.first { it is CheckoutState.Approved || it is CheckoutState.Declined } }.also { cards.nextSale() }
+            return withTimeout(PATIENCE) { cards.state.first { it is CheckoutState.Approved || it is CheckoutState.Declined } }.also { cards.nextSale() }
         }
         val approved = sell()
         assertTrue("$approved", approved is CheckoutState.Approved)
@@ -299,7 +299,7 @@ class SandboxIntegrationTest {
         listOf(1, 2, 9, 9, 0).forEach(controller::digit)
         controller.charge()
         controller.card(EmvApplication.CREDIT)
-        val done = withTimeout(30_000) { controller.state.first { it is CheckoutState.Approved || it is CheckoutState.Declined } }
+        val done = withTimeout(PATIENCE) { controller.state.first { it is CheckoutState.Approved || it is CheckoutState.Declined } }
         assertTrue("$done", done is CheckoutState.Approved)
         assertTrue((done as CheckoutState.Approved).claimUrl!!.contains("#k="))
 
@@ -311,7 +311,7 @@ class SandboxIntegrationTest {
             listOf(4, 2, 0, 0).forEach(mpoc::digit)
             mpoc.charge()
             mpoc.card(EmvApplication.DEBIT)
-            val r = withTimeout(30_000) { mpoc.state.first { it is CheckoutState.Approved || it is CheckoutState.Declined } }
+            val r = withTimeout(PATIENCE) { mpoc.state.first { it is CheckoutState.Approved || it is CheckoutState.Declined } }
             assertTrue("$r", r is CheckoutState.Approved)
             assertTrue((r as CheckoutState.Approved).method, r.method.contains("7013"))
 
@@ -325,7 +325,7 @@ class SandboxIntegrationTest {
                 digits.forEach(pinSales::digit)
                 pinSales.charge()
                 pinSales.card(EmvApplication.DEBIT)
-                return withTimeout(30_000) { pinSales.state.first { it is CheckoutState.Approved || it is CheckoutState.Declined } }
+                return withTimeout(PATIENCE) { pinSales.state.first { it is CheckoutState.Approved || it is CheckoutState.Declined } }
                     .also { pinSales.nextSale() }
             }
             val withPin = sellWithPin(listOf(2, 5, 0, 6, 5))
@@ -340,7 +340,7 @@ class SandboxIntegrationTest {
         listOf(2, 7, 0, 6, 5).forEach(devPin::digit)
         devPin.charge()
         devPin.card(EmvApplication.CREDIT)
-        val devPinDone = withTimeout(30_000) { devPin.state.first { it is CheckoutState.Approved || it is CheckoutState.Declined } }
+        val devPinDone = withTimeout(PATIENCE) { devPin.state.first { it is CheckoutState.Approved || it is CheckoutState.Declined } }
         assertTrue("$devPinDone", devPinDone is CheckoutState.Approved)
         devPin.nextSale()
 
@@ -362,7 +362,7 @@ class SandboxIntegrationTest {
             digits.forEach(tlsSales::digit)
             tlsSales.charge()
             tlsSales.card(EmvApplication.CREDIT)
-            val r = withTimeout(30_000) { tlsSales.state.first { it is CheckoutState.Approved || it is CheckoutState.Declined } }
+            val r = withTimeout(PATIENCE) { tlsSales.state.first { it is CheckoutState.Approved || it is CheckoutState.Declined } }
             assertTrue("$r", r is CheckoutState.Approved)
             tlsSales.nextSale()
         }
@@ -381,13 +381,13 @@ class SandboxIntegrationTest {
         listOf(2, 3, 9, 0).forEach(controller::digit)
         controller.charge()
         controller.pix()
-        val qr = withTimeout(30_000) { controller.state.first { it is CheckoutState.PixQr || it is CheckoutState.Declined } }
+        val qr = withTimeout(PATIENCE) { controller.state.first { it is CheckoutState.PixQr || it is CheckoutState.Declined } }
         assertTrue("$qr", qr is CheckoutState.PixQr)
         // A dynamic code may leave the amount to its payload location (the payer's bank fetches it).
         val decoded = BrCode.decode((qr as CheckoutState.PixQr).brCode)
         assertTrue(decoded.dynamic && decoded.url != null && (decoded.amount == null || decoded.amount == "23.90"))
         controller.nextSale()
-        withTimeout(10_000) { controller.openSales.list.first { it.isEmpty() } } // taken away, so canceled at the platform
+        withTimeout(PATIENCE) { controller.openSales.list.first { it.isEmpty() } } // taken away, so canceled at the platform
         assertEquals("canceled", authed.intent(qr.intentId).status)
 
         // Without the platform (docs/05 §2.5): the phone makes the Pix code itself, the customer pays it at
@@ -404,7 +404,7 @@ class SandboxIntegrationTest {
             alone.choose(method)
         }
         sellAlone(4_500, PayMethod.PIX)
-        val static = withTimeout(5_000) { alone.state.first { it is CheckoutState.StaticQr } } as CheckoutState.StaticQr
+        val static = withTimeout(PATIENCE) { alone.state.first { it is CheckoutState.StaticQr } } as CheckoutState.StaticQr
         fun customerPays(brCode: String) = http.newCall(Request.Builder().url("$base/v1/sandbox/pix/payments").header("Authorization", "Bearer $apiKey").header("Idempotency-Key", UUID.randomUUID().toString())
             .post("""{"br_code":"$brCode"}""".toRequestBody("application/json".toMediaType())).build()).execute().use { it.code to Json.parseToJsonElement(it.body.string()).jsonObject }
         val (status, sale) = customerPays(static.brCode)
@@ -419,7 +419,7 @@ class SandboxIntegrationTest {
         alone.nextSale()
         up = true
         alone.openSales.nudge()
-        val found = withTimeout(10_000) { alone.openSales.list.first { l -> l.any { it.end != null } } }.single()
+        val found = withTimeout(PATIENCE) { alone.openSales.list.first { l -> l.any { it.end != null } } }.single()
         alone.see(found)
         val byCode = alone.state.value as CheckoutState.Approved
         assertEquals(sale["id"]!!.jsonPrimitive.content, byCode.intentId)
@@ -443,7 +443,7 @@ class SandboxIntegrationTest {
         assertEquals(before.cash.gross + 1_250, authed.daySummary().cash.gross) // the platform counts the cash now, and the phone adds nothing
         assertEquals(0L, journal.cashNotCounted(here, here).gross)
         alone.cancelSale() // a Pix by the phone's own code goes back as any other
-        assertEquals(Wording.RETURNED_PIX, (withTimeout(10_000) { alone.state.first { it is CheckoutState.Cancelled } } as CheckoutState.Cancelled).message)
+        assertEquals(Wording.RETURNED_PIX, (withTimeout(PATIENCE) { alone.state.first { it is CheckoutState.Cancelled } } as CheckoutState.Cancelled).message)
 
         // The day at a glance counts the sale.
         val day = authed.daySummary()

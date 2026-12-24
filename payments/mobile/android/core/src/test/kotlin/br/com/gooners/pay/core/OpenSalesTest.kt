@@ -153,9 +153,9 @@ class OpenSalesTest {
         choose(method, installments)
     }
 
-    private suspend inline fun <reified S : CheckoutState> CheckoutController.reaches(): S = withTimeout(5_000) { state.first { it is S } } as S
-    private suspend fun CheckoutController.ended(): OpenSale = withTimeout(5_000) { openSales.list.first { l -> l.any { it.end != null } } }.single()
-    private suspend fun until(what: () -> Boolean) = withTimeout(5_000) { while (!what()) delay(5) }
+    private suspend inline fun <reified S : CheckoutState> CheckoutController.reaches(): S = withTimeout(PATIENCE) { state.first { it is S } } as S
+    private suspend fun CheckoutController.ended(): OpenSale = withTimeout(PATIENCE) { openSales.list.first { l -> l.any { it.end != null } } }.single()
+    private suspend fun until(what: () -> Boolean) = withTimeout(PATIENCE) { while (!what()) delay(5) }
     private fun asked(line: String) = seen.count { it.first == line }
 
     @Test
@@ -278,7 +278,7 @@ class OpenSalesTest {
         answers["GET $PAYMENT"] = { lost() }
         val c = phone({ a }, unanswered = 100)
         c.sell(PayMethod.CREDIT)
-        withTimeout(5_000) { c.state.first { it == CheckoutState.Checking(Money(4_500), unanswered = true) } }
+        withTimeout(PATIENCE) { c.state.first { it == CheckoutState.Checking(Money(4_500), unanswered = true) } }
         c.nextSale()
         assertEquals(CheckoutState.Entering(Money.zero(), PayMethod.CREDIT), c.state.value)
         val open = c.openSales.list.value.single()
@@ -337,7 +337,7 @@ class OpenSalesTest {
         assertTrue(phone({ a }).openSales.list.value.isEmpty())
         memory.text = written.replace("pi_1", "pi_other")
         val none = phone({ a })
-        withTimeout(5_000) { none.openSales.list.first { it.isEmpty() } }
+        withTimeout(PATIENCE) { none.openSales.list.first { it.isEmpty() } }
         assertEquals("[]", memory.text)
     }
 
@@ -347,12 +347,12 @@ class OpenSalesTest {
         val c = phone({ a })
         answers["GET $PAYMENT"] = { lost() }
         c.sell(PayMethod.PIX)
-        withTimeout(5_000) { c.state.first { it is CheckoutState.PixQr && it.offline } }
+        withTimeout(PATIENCE) { c.state.first { it is CheckoutState.PixQr && it.offline } }
         answers["GET $PAYMENT"] = { refused(503, "upstream_unavailable") }
         delay(100)
         assertTrue((c.state.value as CheckoutState.PixQr).offline)
         answers.remove("GET $PAYMENT")
-        withTimeout(5_000) { c.state.first { it is CheckoutState.PixQr && !it.offline } }
+        withTimeout(PATIENCE) { c.state.first { it is CheckoutState.PixQr && !it.offline } }
         payment = intent("captured")
         val paid = c.reaches<CheckoutState.Approved>()
         assertEquals("Pix", paid.method)
@@ -374,7 +374,7 @@ class OpenSalesTest {
         val open = c.openSales.list.value.single()
         assertTrue(open.givenUp && !open.showsOnKeypad)
         answers.remove("GET $PAYMENT")
-        withTimeout(5_000) { c.openSales.list.first { it.isEmpty() } }
+        withTimeout(PATIENCE) { c.openSales.list.first { it.isEmpty() } }
         assertEquals(1, asked("POST $PAYMENT/cancel"))
         assertEquals(listOf("canceled"), results())
 
@@ -407,7 +407,7 @@ class OpenSalesTest {
         assertTrue(open.showsOnKeypad && open.words.startsWith("O QR Code continua valendo."))
         assertEquals(0, asked("POST $PAYMENT/cancel"))
         c.openSales.giveUp(open.intentId) // "Cancelar cobrança" on the keypad
-        withTimeout(5_000) { c.openSales.list.first { it.isEmpty() } }
+        withTimeout(PATIENCE) { c.openSales.list.first { it.isEmpty() } }
         assertEquals(1, asked("POST $PAYMENT/cancel"))
     }
 
@@ -432,10 +432,10 @@ class OpenSalesTest {
         payment = sent("processing", "confirming")
         assertEquals(CheckoutState.Arriving(Money(4_500), "confirming"), c.reaches<CheckoutState.Arriving>())
         answers["GET $PAYMENT"] = { lost() }
-        withTimeout(5_000) { c.state.first { it == CheckoutState.Arriving(Money(4_500), "confirming", offline = true) } }
+        withTimeout(PATIENCE) { c.state.first { it == CheckoutState.Arriving(Money(4_500), "confirming", offline = true) } }
         answers.remove("GET $PAYMENT")
         payment = sent("processing", "selling")
-        withTimeout(5_000) { c.state.first { it == CheckoutState.Arriving(Money(4_500), "selling") } }
+        withTimeout(PATIENCE) { c.state.first { it == CheckoutState.Arriving(Money(4_500), "selling") } }
         payment = sent("captured", "paid")
         assertEquals("USDT (Tron)", c.reaches<CheckoutState.Approved>().method)
         assertEquals(listOf("approved"), results())
@@ -471,7 +471,7 @@ class OpenSalesTest {
         c.cryptoSale()
         answers["POST $PAYMENT/cancel"] = { payment = sent("processing", "confirming"); refused(409, "already_paid") }
         c.back()
-        val open = withTimeout(5_000) { c.openSales.list.first { l -> l.any { it.showsOnKeypad && it.givenUp } } }.single()
+        val open = withTimeout(PATIENCE) { c.openSales.list.first { l -> l.any { it.showsOnKeypad && it.givenUp } } }.single()
         assertEquals(Wording.arriving("confirming"), open.words)
         payment = sent("captured", "paid")
         assertTrue(c.ended().words.startsWith("O cliente pagou depois de você cancelar."))
@@ -504,7 +504,7 @@ class OpenSalesTest {
         answers["POST $PAYMENT/confirm"] = { payment = intent("requires_action"); lost() }
         c.sell(PayMethod.PIX)
         assertTrue(c.reaches<CheckoutState.Declined>().message.startsWith("Não foi possível gerar o Pix agora."))
-        withTimeout(5_000) { c.openSales.list.first { it.isEmpty() } }
+        withTimeout(PATIENCE) { c.openSales.list.first { it.isEmpty() } }
         assertEquals(1, asked("POST $PAYMENT/cancel"))
     }
 
@@ -522,7 +522,7 @@ class OpenSalesTest {
         c.nextSale()
         c.digit(7)
         fail.countDown()
-        withTimeout(5_000) { c.openSales.list.first { it.isEmpty() } }
+        withTimeout(PATIENCE) { c.openSales.list.first { it.isEmpty() } }
         delay(100)
         assertEquals(Money(7), (c.state.value as CheckoutState.Entering).amount)
         assertEquals(1, asked("POST $PAYMENT/cancel"))
@@ -536,7 +536,7 @@ class OpenSalesTest {
         answers["POST /v1/terminal/authorizations"] = { session = again(api, expiresIn = 0); lost() }
         val c = phone({ session }, unanswered = 50)
         c.sell(PayMethod.CREDIT)
-        withTimeout(5_000) { c.state.first { it is CheckoutState.Checking && it.unanswered } }
+        withTimeout(PATIENCE) { c.state.first { it is CheckoutState.Checking && it.unanswered } }
         delay(200)
         assertEquals(1, logins.get())
         c.openSales.checkNow()
@@ -591,7 +591,7 @@ class OpenSalesTest {
         assertTrue(memory.text, txid in memory.text) // on disk while it is on screen
 
         answers.clear() // the connection is back, and then the Pix comes
-        withTimeout(5_000) { c.state.first { it is CheckoutState.StaticQr && !it.offline } }
+        withTimeout(PATIENCE) { c.state.first { it is CheckoutState.StaticQr && !it.offline } }
         paid(txid)
         val sold = c.reaches<CheckoutState.Approved>()
         assertEquals(CheckoutState.Approved(Money(4_500), "Pix", "https://r.example/c#k=9", null, true, intentId = "pi_9", paidWith = PayMethod.PIX, returnsInMillis = 60_000), sold)
@@ -641,7 +641,7 @@ class OpenSalesTest {
         assertTrue((System.nanoTime() - from) / 1_000_000 < 4_000)
         until { asked("POST $PAYMENT/cancel") == 1 }
         late.countDown()
-        withTimeout(5_000) { c.openSales.list.first { it.size == 1 } }
+        withTimeout(PATIENCE) { c.openSales.list.first { it.size == 1 } }
         assertTrue(c.openSales.list.value.single().byCode)
         delay(100)
         assertTrue(c.state.value is CheckoutState.StaticQr)
@@ -726,7 +726,7 @@ class OpenSalesTest {
         delay(100)
         assertEquals(Wording.CODE_WAITING, c.openSales.list.value.single().words) // nobody could be asked: nothing is known
         answers.clear()
-        withTimeout(5_000) { c.openSales.list.first { it.single().missing } }
+        withTimeout(PATIENCE) { c.openSales.list.first { it.single().missing } }
         assertEquals(Wording.CODE_MISSING, c.openSales.list.value.single().words)
         delay(100)
         val polls = asked("GET /v1/payment-intents")
@@ -791,7 +791,7 @@ class OpenSalesTest {
         assertEquals(sales.drop(1) to sales.take(1), KeypadSales.of(late).let { k -> k.waiting.map { it.intentId } to k.others.map { it.intentId } })
         answers.clear()
         sales.forEach { paid(it, "pi_$it") }
-        withTimeout(5_000) { c.openSales.list.first { l -> l.all { it.end != null } } }
+        withTimeout(PATIENCE) { c.openSales.list.first { l -> l.all { it.end != null } } }
         assertEquals(3, results().size)
         c.openSales.list.value.forEach { assertEquals("pi_" + it.intentId, (it.end as CheckoutState.Approved).intentId) }
         keypad = KeypadSales.of(c.openSales.list.value)
@@ -865,7 +865,7 @@ class OpenSalesTest {
         until { asked("GET /healthz") >= 3 }
         assertFalse(reached.value)
         answers["GET /healthz"] = { MockResponse.Builder().code(200).build() }
-        withTimeout(5_000) { reached.first { it } }
+        withTimeout(PATIENCE) { reached.first { it } }
         delay(50)
         val asked = asked("GET /healthz")
         delay(150)
@@ -913,7 +913,7 @@ class OpenSalesTest {
 
     private fun CheckoutController.undo(): CheckoutState.Cancelled = runBlocking {
         cancelSale()
-        withTimeout(5_000) { state.first { it is CheckoutState.Cancelled } } as CheckoutState.Cancelled
+        withTimeout(PATIENCE) { state.first { it is CheckoutState.Cancelled } } as CheckoutState.Cancelled
     }
 
     @Test

@@ -144,7 +144,7 @@ final class InvestmentsTests: XCTestCase {
     private let orders = "POST /v1/investments/orders"
 
     @MainActor private func until(_ what: () -> Bool) async throws {
-        for _ in 0..<1000 {
+        for _ in 0..<6000 { // half a minute, for a cold, busy machine
             if what() { return }
             try await Task.sleep(for: .milliseconds(5))
         }

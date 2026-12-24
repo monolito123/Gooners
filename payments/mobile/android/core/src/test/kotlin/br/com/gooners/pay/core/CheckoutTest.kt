@@ -140,21 +140,21 @@ class CheckoutTest {
         c.charge()
         assertEquals(PayMethod.CRYPTO, (c.state.value as CheckoutState.ChoosingMethod).methods.last())
         c.choose(PayMethod.CRYPTO)
-        val qr = withTimeout(5_000) { c.state.first { it is CheckoutState.CryptoQr } } as CheckoutState.CryptoQr
+        val qr = withTimeout(PATIENCE) { c.state.first { it is CheckoutState.CryptoQr } } as CheckoutState.CryptoQr
         assertEquals("24.054000", qr.units)
         assertEquals("tron:TQ1?amount=24.054", qr.uri)
-        val paid = withTimeout(5_000) { c.state.first { it is CheckoutState.Approved } } as CheckoutState.Approved
+        val paid = withTimeout(PATIENCE) { c.state.first { it is CheckoutState.Approved } } as CheckoutState.Approved
         assertEquals(300L, paid.returnsInMillis)
         assertEquals(PayMethod.CRYPTO, paid.paidWith)
         assertEquals("USDT (Tron)", paid.method)
         // Nobody touches the phone: the keypad is back, ready to repeat the method with a long press.
-        val back = withTimeout(5_000) { c.state.first { it is CheckoutState.Entering } } as CheckoutState.Entering
+        val back = withTimeout(PATIENCE) { c.state.first { it is CheckoutState.Entering } } as CheckoutState.Entering
         assertEquals(PayMethod.CRYPTO, back.repeat)
 
         // One tap: a long press on Cobrar repeats crypto.
         listOf(1, 2, 9, 9, 0).forEach(c::digit)
         c.repeatLast()
-        val again = withTimeout(5_000) { c.state.first { it is CheckoutState.Approved } } as CheckoutState.Approved
+        val again = withTimeout(PATIENCE) { c.state.first { it is CheckoutState.Approved } } as CheckoutState.Approved
         c.stay() // the cashier is about to cancel: the result stays on screen
         delay(500)
         assertEquals(again.copy(returnsInMillis = null), c.state.value)
@@ -172,7 +172,7 @@ class CheckoutTest {
         listOf(8, 0, 0, 0).forEach(c::digit)
         c.charge()
         c.choose(PayMethod.CRYPTO)
-        val review = withTimeout(5_000) { c.state.first { it is CheckoutState.Reviewing } } as CheckoutState.Reviewing
+        val review = withTimeout(PATIENCE) { c.state.first { it is CheckoutState.Reviewing } } as CheckoutState.Reviewing
         assertEquals(CheckoutState.Reviewing(Money(8_000), CheckoutController.CRYPTO_REVIEW), review)
         delay(200) // the checkout stops polling and stays put until the cashier moves on
         assertEquals(review, c.state.value)
@@ -187,18 +187,18 @@ class CheckoutTest {
         listOf(1, 2, 9, 9, 0).forEach(c::digit)
         c.charge()
         c.choose(PayMethod.CREDIT, installments = 3)
-        val paid = withTimeout(5_000) { c.state.first { it is CheckoutState.Approved } } as CheckoutState.Approved
+        val paid = withTimeout(PATIENCE) { c.state.first { it is CheckoutState.Approved } } as CheckoutState.Approved
         assertEquals("Visa •••• 1111 · 3×", paid.method)
         assertEquals(PayMethod.CREDIT, paid.paidWith)
         assertTrue(seen.toString(), seen.any { it.startsWith("POST /v1/payment-intents ") && "\"installments\":{\"count\":3,\"type\":\"merchant\"}" in it })
         c.stay()
         cancelFails = true
         c.cancelSale()
-        val failed = withTimeout(5_000) { c.state.first { it is CheckoutState.Cancelled } } as CheckoutState.Cancelled
+        val failed = withTimeout(PATIENCE) { c.state.first { it is CheckoutState.Cancelled } } as CheckoutState.Cancelled
         assertTrue(!failed.done && failed.sale == paid.copy(returnsInMillis = null))
         cancelFails = false
         c.cancelSale() // "Tentar de novo"
-        val done = withTimeout(5_000) { c.state.first { it is CheckoutState.Cancelled && it.done } } as CheckoutState.Cancelled
+        val done = withTimeout(PATIENCE) { c.state.first { it is CheckoutState.Cancelled && it.done } } as CheckoutState.Cancelled
         assertEquals("Venda cancelada. O cliente não será cobrado.", done.message)
         assertTrue(seen.toString(), seen.count { it.startsWith("POST /v1/payment-intents/pi_1/cancel") } == 2)
     }
@@ -216,10 +216,10 @@ class CheckoutTest {
         listOf(1, 2, 9, 9, 0).forEach(c::digit)
         c.charge()
         c.choose(PayMethod.CREDIT)
-        val declined = withTimeout(5_000) { c.state.first { it is CheckoutState.Declined } } as CheckoutState.Declined
+        val declined = withTimeout(PATIENCE) { c.state.first { it is CheckoutState.Declined } } as CheckoutState.Declined
         assertEquals(MpocResult.Reason.TIMED_OUT.message, declined.message)
         // Nothing was sent for authorization, so the app cancels the intent itself.
-        withTimeout(5_000) { while (seen.none { it.startsWith("POST /v1/payment-intents/pi_1/cancel") }) delay(10) }
+        withTimeout(PATIENCE) { while (seen.none { it.startsWith("POST /v1/payment-intents/pi_1/cancel") }) delay(10) }
         assertTrue(authorizations.isEmpty())
 
         // A phone without a reader says so, rather than blaming the connection.
@@ -227,7 +227,7 @@ class CheckoutTest {
         listOf(5, 0, 0).forEach(none::digit)
         none.charge()
         none.choose(PayMethod.DEBIT)
-        val noReader = withTimeout(5_000) { none.state.first { it is CheckoutState.Declined } } as CheckoutState.Declined
+        val noReader = withTimeout(PATIENCE) { none.state.first { it is CheckoutState.Declined } } as CheckoutState.Declined
         assertEquals("Nenhum leitor de cartão disponível neste aparelho. Use Pix.", noReader.message)
     }
 
@@ -242,7 +242,7 @@ class CheckoutTest {
         listOf(1, 2, 9, 9, 0).forEach(c::digit)
         c.charge()
         c.choose(PayMethod.DEBIT)
-        withTimeout(5_000) { c.state.first { it is CheckoutState.Approved } }
+        withTimeout(PATIENCE) { c.state.first { it is CheckoutState.Approved } }
         val (body, header) = authorizations.single()
         assertEquals(requestHash(body), asked.single())
         assertEquals("token-for-${requestHash(body)}", header)
@@ -254,7 +254,7 @@ class CheckoutTest {
         listOf(5, 0, 0).forEach(c::digit)
         c.charge()
         c.choose(PayMethod.DEBIT)
-        withTimeout(5_000) { c.state.first { it is CheckoutState.Approved } }
+        withTimeout(PATIENCE) { c.state.first { it is CheckoutState.Approved } }
         assertEquals(2, authorizations.size)
         assertNull(authorizations[1].second)
     }
@@ -281,7 +281,7 @@ class CheckoutTest {
         listOf(2, 5, 0, 6, 5).forEach(c::digit)
         c.charge()
         c.choose(PayMethod.DEBIT)
-        val paid = withTimeout(5_000) { c.state.first { it is CheckoutState.Approved } } as CheckoutState.Approved
+        val paid = withTimeout(PATIENCE) { c.state.first { it is CheckoutState.Approved } } as CheckoutState.Approved
         assertEquals(PayMethod.DEBIT, paid.paidWith)
         // The first sale ended with pin_required; a second, on its own intent, carried the PIN.
         assertEquals(listOf(false to CheckoutState.WaitingForCard(Money(25_065), mpoc.readerName),
@@ -306,7 +306,7 @@ class CheckoutTest {
         listOf(2, 5, 0, 6, 5).forEach(c::digit)
         c.charge()
         c.choose(PayMethod.CREDIT)
-        val declined = withTimeout(5_000) { c.state.first { it is CheckoutState.Declined } } as CheckoutState.Declined
+        val declined = withTimeout(PATIENCE) { c.state.first { it is CheckoutState.Declined } } as CheckoutState.Declined
         assertEquals(CheckoutController.PIN_AGAIN, declined.message)
         assertEquals(2, authorizations.size)
     }
@@ -320,7 +320,7 @@ class CheckoutTest {
         listOf(2, 5, 0, 6, 5).forEach(c::digit)
         c.charge()
         c.choose(PayMethod.CREDIT)
-        withTimeout(5_000) { c.state.first { it is CheckoutState.Approved } }
+        withTimeout(PATIENCE) { c.state.first { it is CheckoutState.Approved } }
         val cards = bodies().map {
             val sred = it["sred"]!!.jsonObject
             assertNull(it["pin"])
@@ -345,7 +345,7 @@ class CheckoutTest {
         listOf(2, 5, 0, 6, 5).forEach(c::digit)
         c.charge()
         c.choose(PayMethod.DEBIT)
-        val declined = withTimeout(5_000) { c.state.first { it is CheckoutState.Declined } } as CheckoutState.Declined
+        val declined = withTimeout(PATIENCE) { c.state.first { it is CheckoutState.Declined } } as CheckoutState.Declined
         assertEquals(CheckoutController.PIN_AGAIN, declined.message)
         assertEquals(listOf(false), asked.map { it.pin })
         assertEquals(Base64.getEncoder().encodeToString(pinBlock), bodies().single()["pin"]!!.jsonObject["ciphertext"]!!.jsonPrimitive.content)
@@ -366,10 +366,10 @@ class CheckoutTest {
         listOf(2, 5, 0, 6, 5).forEach(c::digit)
         c.charge()
         c.choose(PayMethod.DEBIT)
-        val declined = withTimeout(5_000) { c.state.first { it is CheckoutState.Declined } } as CheckoutState.Declined
+        val declined = withTimeout(PATIENCE) { c.state.first { it is CheckoutState.Declined } } as CheckoutState.Declined
         assertEquals(MpocResult.Reason.PIN_CANCELLED.message, declined.message)
         // The first intent ended with pin_required on the platform; the app cancels only the second.
-        withTimeout(5_000) { while (seen.none { "/cancel" in it }) delay(10) }
+        withTimeout(PATIENCE) { while (seen.none { "/cancel" in it }) delay(10) }
         delay(100)
         assertEquals(1, seen.count { it.startsWith("POST /v1/payment-intents/pi_1/cancel") })
         assertEquals(1, authorizations.size)

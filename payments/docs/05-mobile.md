@@ -655,9 +655,12 @@ The tools of this specification have their own record (`tools/package-lock.json`
 
 ```bash
 cd payments/mobile/android
-./gradlew --write-verification-metadata sha256 :core:test :app:assembleDebug :app:assembleRelease :app:lintDebug
+GRADLE_USER_HOME=$(mktemp -d) ./gradlew --no-configuration-cache --write-verification-metadata sha256 \
+  :core:test :app:assembleDebug :app:assembleRelease :app:lintDebug :app:releaseComponents
 git diff gradle/verification-metadata.xml   # only what you expected? Then delete the old versions' entries
 ```
+
+It has to start from an empty Gradle home, as CI does. Gradle records only what it reads anew, so with a warm cache some description files go missing, and then the first build elsewhere refuses them. Gradle also drops the comments in that file: put them back.
 
 Gradle records `aapt2`, the one build tool that differs between systems, only for the system it runs on. When the Android Gradle plugin changes, add the hashes of the other two from Google's repository.
 

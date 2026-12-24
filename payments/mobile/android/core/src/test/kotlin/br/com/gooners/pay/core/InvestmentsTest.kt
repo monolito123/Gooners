@@ -92,7 +92,7 @@ class InvestmentsTest {
     private fun asked(line: String) = seen.filter { it.first == line }
     /** The orders asked for, by their keys: a request the network drops is sent again with its own. */
     private fun placed() = asked("POST /v1/investments/orders").map { checkNotNull(it.second) }.distinct()
-    private suspend fun until(what: () -> Boolean) = withTimeout(5_000) { while (!what()) delay(5) }
+    private suspend fun until(what: () -> Boolean) = withTimeout(PATIENCE) { while (!what()) delay(5) }
     private suspend fun quoted() = i.quote(a, "buy", " petr4f", "150")
     private suspend fun confirm() = i.confirm(a) { fingers.incrementAndGet() }
 

@@ -216,10 +216,10 @@ private final class Clock: @unchecked Sendable {
 final class OpenSalesTests: XCTestCase {
     private struct TooLate: Error, CustomStringConvertible { let description: String }
 
-    /// Waits up to five seconds for a value.
+    /// Waits up to half a minute for a value: the first test of a run starts cold, on a machine that may be compiling.
     @MainActor @discardableResult
     private func until<T>(_ what: String = "", _ value: () -> T?) async throws -> T {
-        for _ in 0..<1000 {
+        for _ in 0..<6000 {
             if let v = value() { return v }
             try await Task.sleep(for: .milliseconds(5))
         }
