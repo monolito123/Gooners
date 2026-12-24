@@ -255,6 +255,9 @@ type Config struct {
 	ClaimBase              string
 	// LinkBase is where payment links begin (docs/02 §4.8): /l on a public host of the platform.
 	LinkBase string
+	// NostrHost is what follows the @ of the platform's and the shops' Nostr addresses (NIP-05,
+	// docs/03 §4.5): a public host whose /.well-known/nostr.json reaches the platform.
+	NostrHost string
 
 	BootstrapTenant  string
 	BootstrapCapital int64
@@ -558,6 +561,9 @@ func Read() (*Config, error) {
 	if c.LinkBase = strings.TrimRight(os.Getenv("PAYMENT_LINK_BASE"), "/"); c.LinkBase == "" && c.PublicURL != "" {
 		c.LinkBase = strings.TrimRight(c.PublicURL, "/") + "/l"
 	}
+	if c.NostrHost = os.Getenv("NOSTR_HOST"); c.NostrHost == "" {
+		c.NostrHost = plainHost(c.PublicURL)
+	}
 	if v := os.Getenv("MAX_PAYMENT_AMOUNT"); v != "" {
 		if c.MaxPaymentAmount, err = strconv.ParseInt(v, 10, 64); err != nil || c.MaxPaymentAmount <= 0 {
 			return nil, fmt.Errorf("config: MAX_PAYMENT_AMOUNT must be a positive number of centavos")
@@ -584,6 +590,15 @@ func Read() (*Config, error) {
 		}
 	}
 	return c, nil
+}
+
+// plainHost is the host of an https address with nothing else to it, or "": Nostr apps look names up
+// at https://<host>/.well-known/nostr.json.
+func plainHost(address string) string {
+	if u, err := url.Parse(address); err == nil && u.Scheme == "https" && u.Hostname() == u.Host && strings.Trim(u.Path, "/") == "" {
+		return u.Host
+	}
+	return ""
 }
 
 // Validate enforces the environment rules.
@@ -616,6 +631,9 @@ func (c *Config) Validate() error {
 	}
 	if u, err := url.Parse(c.LinkBase); c.LinkBase != "" && (err != nil || u.Host == "" || u.Path != "/l" || u.RawQuery != "" || u.Fragment != "" || u.Scheme != "https" && (strict || u.Scheme != "http")) {
 		return errors.New("config: PAYMENT_LINK_BASE is https://<a public host of the platform>/l, where payment links begin")
+	}
+	if u, err := url.Parse("https://" + c.NostrHost + "/"); c.NostrHost != "" && (err != nil || u.Hostname() != c.NostrHost || strings.ToLower(c.NostrHost) != c.NostrHost) {
+		return errors.New("config: NOSTR_HOST is a public host in small letters, without a scheme or a port, such as goonerspay.com.br")
 	}
 	// In every environment: a half-configured PSP connection fails at start, not at the first sale.
 	if c.PixBaseURL != "" && (c.PixTLS == nil || c.PixClientID == "" || c.PixKey == "") {

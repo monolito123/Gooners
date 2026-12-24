@@ -17,6 +17,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -125,7 +126,7 @@ class GoonersPayApi(
         reached.value = status < 500 || problem != null // an error of the platform's own says that it is there; a gateway's does not
         if (status !in 200..299) throw ApiException(status, problem).also { version?.refused(it) }
         try {
-            json.decodeFromString(out, text)
+            json.decodeFromString(out, text.ifEmpty { "{}" }) // 204: done, and nothing to say about it
         } catch (e: IllegalArgumentException) {
             throw IOException("an answer this app cannot read", e) // it says as little as none: what was done is to be asked again
         }
@@ -378,6 +379,34 @@ class GoonersPayApi(
 
         /** Ends a standing payout. The money stays in the balance, so nobody has to confirm it. */
         suspend fun stopStandingPayout(id: String): PayoutSchedule = once("/v1/payout-schedules/$id/cancel", null, PayoutSchedule.serializer())
+
+        /** The shop's payment links, the newest first, and those after [cursor] (docs/02 §4.8). */
+        suspend fun paymentLinks(cursor: String? = null): PaymentLinks =
+            call("GET", "/v1/payment-links?limit=5" + cursor?.let { "&starting_after=$it" }.orEmpty(), null, PaymentLinks.serializer())
+
+        suspend fun paymentLink(id: String): PaymentLink = call("GET", "/v1/payment-links/$id", null, PaymentLink.serializer())
+
+        suspend fun createLink(link: LinkCreate): PaymentLink = once("/v1/payment-links", json.encodeToString(LinkCreate.serializer(), link), PaymentLink.serializer())
+
+        suspend fun closeLink(id: String): PaymentLink = once("/v1/payment-links/$id/close", null, PaymentLink.serializer())
+
+        /** Hands in a link as this phone's key signed it. The same again changes nothing. */
+        suspend fun signLink(id: String, signed: Event): PaymentLink =
+            call("PUT", "/v1/payment-links/$id/event", json.encodeToString(Event.serializer(), signed), PaymentLink.serializer())
+
+        /** What the shop shows of itself (docs/02 §8.11). */
+        suspend fun publicProfile(): PublicProfile = call("GET", "/v1/merchants/${session.merchantId}/public-profile", null, PublicProfile.serializer())
+
+        suspend fun choosePublicName(name: String): PublicProfile = changeProfile(PublicProfileUpdate(name = name))
+
+        /** Publishes the profile as the root key signed it. */
+        suspend fun publishProfile(signed: Event): PublicProfile = changeProfile(PublicProfileUpdate(event = signed))
+
+        private suspend fun changeProfile(to: PublicProfileUpdate): PublicProfile =
+            call("PUT", "/v1/merchants/${session.merchantId}/public-profile", json.encodeToString(PublicProfileUpdate.serializer(), to), PublicProfile.serializer())
+
+        /** The platform stops answering for the shop's address in Nostr apps. The name and the links stay. */
+        suspend fun withdrawProfile() = call("DELETE", "/v1/merchants/${session.merchantId}/public-profile", null, Unit.serializer())
 
         suspend fun uploadJournal(entries: List<Event>): JournalStatus =
             call("POST", "/v1/terminal/journal", json.encodeToString(JournalUpload.serializer(), JournalUpload(entries)), JournalStatus.serializer())

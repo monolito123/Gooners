@@ -273,7 +273,7 @@ This is the honest limit of "sovereign identity" in a regulated business. The me
 
 What a shop says to everybody. All of it is optional: a shop that makes no link and publishes no profile has no name here and signs nothing public but its device list. The API is in [02 §4.8](02-api-reference.md#48-payment-links) and [02 §8.11](02-api-reference.md#811-what-a-shop-shows-of-itself).
 
-**The name.** `cafe-aurora` begins the addresses of the shop's links. While its profile is out it is a Nostr address too (NIP-05): `/.well-known/nostr.json?name=cafe-aurora` on the platform's host answers with the root key, and the receipts of new sales name `cafe-aurora@<host>`. Asked without a name, the file lists the platform's own keys and no shop, so nobody can copy the list of merchants from it.
+**The name.** `cafe-aurora` begins the addresses of the shop's links. While its profile is out it is a Nostr address too (NIP-05): `/.well-known/nostr.json?name=cafe-aurora` on the host in `NOSTR_HOST` answers with the root key, and the receipts of new sales name `cafe-aurora@<host>`. Asked without a name, the file lists the platform's own keys and no shop, so nobody can copy the list of merchants from it.
 
 **What is signed:**
 
@@ -306,7 +306,7 @@ A real link, signed by the phone *Caixa 1* of [§4.2](#42-device-authorization):
 - **The platform takes only what it would have written itself.** It works out the event from the link, or from what it knows of the shop, and compares kind, tags and content; the event must be from the last ten minutes and signed by the session's own phone, or by the root key. So nobody can use a shop's key to promise a price its page does not ask, or a name and a CNPJ it does not have.
 - **What a reader checks.** The signature; that the root key's device list (kind 17710) names the phone that signed; and, when the shop has a profile, that NIP-05 answers its address with that root key. The amount and the receiver of the money come from the page in any case, never from the event.
 - **When something changes.** A new version of the profile, or of a link after the shop took another name, replaces the one before on the relays (NIP-01). Closing a link leaves its event there: whoever follows it finds a page that says so and takes no money. The platform asks no relay to delete anything (NIP-09), because no relay has to.
-- **When a name is taken away** ([runbook §4.22](../integration/operations-runbook.md#422-a-public-name-that-passes-for-somebody-else)), what was signed under it leads nowhere, and `published.current` and the links say that they want a new signature.
+- **When a name is taken away** ([runbook §4.22](../integration/operations-runbook.md#422-a-public-name-that-passes-for-somebody-else)), what was signed under it leads nowhere. `published.current` turns false until the owner signs again, and the links lose their events and work on without them.
 
 ---
 

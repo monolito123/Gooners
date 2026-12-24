@@ -214,6 +214,24 @@ final class ConformanceTests: XCTestCase {
         XCTAssertThrowsError(try BrCode.code(for: shop, txid: String(repeating: "x", count: 96), centavos: 0)) // too long for its field: no code rather than a broken one
     }
 
+    /// What a shop signs for everybody: the platform takes only what it would write itself.
+    func testPublicEventsAreReproduced() throws {
+        struct Link: Decodable { var aux: String; var link: PaymentLink; var event: NostrEvent }
+        struct Profile: Decodable { var aux: String; var profile: ProfileContent; var event: NostrEvent }
+        struct Events: Decodable { var deviceRole, rootRole: String; var links: [Link]; var profiles: [Profile] }
+        struct File: Decodable { var publicEvents: Events }
+        let data = try Data(contentsOf: Self.mobile.appendingPathComponent("conformance/vectors.json"))
+        let x = try GoonersPayAPI.decoder.decode(File.self, from: data).publicEvents
+        let device = try key(x.deviceRole), root = try key(x.rootRole)
+        for l in x.links {
+            XCTAssertEqual(l.event, try PublicEvents.link(l.link, root: root.publicKeyHex, at: l.event.createdAt)?.signed(by: device, aux: Data(hex: l.aux)!))
+        }
+        for p in x.profiles {
+            XCTAssertEqual(p.event, try PublicEvents.profile(p.profile, at: p.event.createdAt).signed(by: root, aux: Data(hex: p.aux)!))
+        }
+        XCTAssertTrue(x.links.count >= 4 && x.profiles.count >= 2)
+    }
+
     /// A standing payout is described in the sentence the platform writes to the merchant.
     func testStandingPayoutsReadAlike() throws {
         struct Case: Decodable { var schedule: PayoutTerms; var words: String }

@@ -477,6 +477,98 @@ public struct PayoutRun: Codable, Sendable, Equatable {
     public var amount: Int64?
 }
 
+/// An address a customer pays at (docs/02 §4.8), as somebody asks for it.
+public struct LinkCreate: Codable, Sendable, Equatable {
+    /// The platform takes a title of so many characters.
+    public static let longest = 80
+
+    public var title: String
+    public var amount: Int64
+    public var singleUse: Bool
+    public var expiresAt: String?
+
+    public init(title: String, amount: Int64, singleUse: Bool = false, expiresAt: String? = nil) {
+        self.title = title
+        self.amount = amount
+        self.singleUse = singleUse
+        self.expiresAt = expiresAt
+    }
+
+    /// What somebody typed; throws the words for why it is no link. It ends with the last minute of the day `days` from now, in Brasília; nil sets no end.
+    public static func typed(title: String, amount: String, singleUse: Bool, days: Int?, now: Date = Date()) throws -> LinkCreate {
+        let words = title.unicodeScalars.split { $0.properties.isWhitespace }.map(String.init).joined(separator: " ") // as the platform writes it
+        guard !words.isEmpty, words.unicodeScalars.count <= longest else { throw NotTyped(message: Wording.noTitle) }
+        guard let price = Money.parseReais(amount), price.centavos > 0 else { throw NotTyped(message: Wording.notReais) }
+        return LinkCreate(title: words, amount: price.centavos, singleUse: singleUse, expiresAt: days.map { Wording.dayAfter($0, now) + "T23:59:59-03:00" })
+    }
+}
+
+public struct PaymentLink: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    /// open, paid (one that is paid once), expired or closed.
+    public var status: String
+    public var url: String
+    public var title: String
+    public var amount: Int64
+    public var currency: String
+    /// What one customer owes: it is paid once, and its address cannot be guessed.
+    public var singleUse: Bool
+    public var expiresAt: String?
+    public var payments: LinkPayments
+
+    public var open: Bool { status == "open" }
+}
+
+/// What was paid through a link.
+public struct LinkPayments: Codable, Sendable, Equatable {
+    public var count: Int
+    public var amount: Int64
+}
+
+public struct PaymentLinks: Codable, Sendable {
+    public var data: [PaymentLink]
+    public var nextCursor: String?
+}
+
+/// What a shop shows of itself to everybody (docs/02 §8.11).
+public struct PublicProfile: Codable, Sendable, Equatable {
+    /// Its public name, with which the addresses of its links begin; its first link gives it one.
+    public var name: String?
+    public var linksUrl: String?
+    /// What the root key signs to publish the profile; nil while there is nothing to publish.
+    public var profile: ProfileContent?
+    public var published: PublishedProfile?
+}
+
+public struct ProfileContent: Codable, Sendable, Equatable {
+    public var v: Int
+    public var displayName: String
+    /// The shop's address in Nostr apps.
+    public var nip05: String
+    public var cnpj: String?
+    public var city: String
+    public var methods: [String]
+    public var receipts: ProfileReceipts
+}
+
+/// Who signs the shop's receipts, and where they are.
+public struct ProfileReceipts: Codable, Sendable, Equatable {
+    public var relays: [String]
+    public var signer: String
+}
+
+/// The profile that is out. Not `current` when something in it has changed since.
+public struct PublishedProfile: Codable, Sendable, Equatable {
+    public var eventId: String
+    public var at: String
+    public var current: Bool
+}
+
+struct PublicProfileUpdate: Codable, Sendable {
+    var name: String?
+    var event: NostrEvent?
+}
+
 struct PayoutSchedules: Codable, Sendable {
     var data: [PayoutSchedule]
 }

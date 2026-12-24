@@ -39,10 +39,10 @@ private fun qrBitmap(text: String): Bitmap {
 }
 
 /**
- * The counter's Pix code as a page to print (A4 at 150 dots an inch, the console's words), handed
- * to another app: this one's screens take no screenshots.
+ * A code as a page to print (A4 at 150 dots an inch), with the shop's name and [above] over it and
+ * [below] under it, handed to another app as [file]: this one's screens take no screenshots.
  */
-fun sharePoster(context: Context, shop: String, brCode: String) {
+fun sharePoster(context: Context, shop: String, code: String, above: List<String>, below: List<String>, file: String) {
     val page = createBitmap(1240, 1754)
     val canvas = AndroidCanvas(page)
     canvas.drawColor(AndroidColor.WHITE)
@@ -53,12 +53,13 @@ fun sharePoster(context: Context, shop: String, brCode: String) {
         canvas.drawText(text, 620f, y, paint)
     }
     line(shop, 300f, 84f, bold = true)
-    line("Pague com Pix", 400f, 52f)
-    canvas.drawBitmap(qrBitmap(brCode), null, Rect(220, 470, 1020, 1270), Paint()) // unfiltered: the modules keep their edges
-    line("Leia o código no app do seu banco e digite o valor.", 1370f, 40f)
-    val file = File(File(context.cacheDir, "shared").apply { mkdirs() }, "pix-do-balcao.png")
-    file.outputStream().use { page.compress(Bitmap.CompressFormat.PNG, 100, it) }
-    val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+    above.forEachIndexed { i, text -> line(text, 400f + 80 * i, 52f) }
+    val top = 390 + 80 * above.size
+    canvas.drawBitmap(qrBitmap(code), null, Rect(220, top, 1020, top + 800), Paint()) // unfiltered: the modules keep their edges
+    below.forEachIndexed { i, text -> line(text, top + 900f + 70 * i, 40f) }
+    val out = File(File(context.cacheDir, "shared").apply { mkdirs() }, file)
+    out.outputStream().use { page.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", out)
     val send = Intent(Intent.ACTION_SEND).setType("image/png").putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     send.clipData = ClipData.newRawUri(null, uri)
     context.startActivity(Intent.createChooser(send, null))

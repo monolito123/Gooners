@@ -273,6 +273,29 @@ func TestPaymentLinkBase(t *testing.T) {
 	}
 }
 
+// Nostr addresses are looked up at https://<host>/.well-known/nostr.json: a plain host, by default the API's.
+func TestNostrHost(t *testing.T) {
+	for api, want := range map[string]string{
+		"": "", "https://api.goonerspay.com.br": "api.goonerspay.com.br", "https://api.goonerspay.com.br/": "api.goonerspay.com.br",
+		"https://goonerspay.com.br/api": "", "https://localhost:8443": "", "http://localhost": "",
+	} {
+		if got := plainHost(api); got != want {
+			t.Errorf("%q: %q, want %q", api, got, want)
+		}
+	}
+	c := base()
+	if c.NostrHost = "goonerspay.com.br"; c.Validate() != nil {
+		t.Error(c.Validate())
+	}
+	for _, host := range []string{"https://goonerspay.com.br", "goonerspay.com.br:443", "goonerspay.com.br/x", "GoonersPay.com.br", "a b"} {
+		c := base()
+		c.NostrHost = host
+		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "NOSTR_HOST") {
+			t.Errorf("%q: %v", host, err)
+		}
+	}
+}
+
 // Production refuses to start without each connection the report marks required, so the
 // report and the startup check cannot drift apart.
 func TestProductionRequiresWhatTheReportRequires(t *testing.T) {

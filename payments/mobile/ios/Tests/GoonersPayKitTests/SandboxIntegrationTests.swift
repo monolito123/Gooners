@@ -179,6 +179,90 @@ final class SandboxIntegrationTests: XCTestCase {
         XCTAssertEqual(sent.status, "paid")
     }
 
+    /// What a shop shows on the internet (docs/05 §2.10): links customers pay, signed by the phone that made them, and a profile signed by the owner.
+    @MainActor
+    func testAShopOnTheInternet() async throws {
+        guard let file = ProcessInfo.processInfo.environment["GOONERSPAY_SANDBOX"] else { throw XCTSkip("GOONERSPAY_SANDBOX not set") }
+        let info = try GoonersPayAPI.decoder.decode(Info.self, from: Data(contentsOf: URL(fileURLWithPath: file)))
+        func ask(_ method: String, _ url: String, _ body: String = "", key: Bool = false) async throws -> (Int, Data) {
+            var req = URLRequest(url: URL(string: url)!)
+            req.httpMethod = method
+            if method == "POST" { req.httpBody = Data(body.utf8) }
+            if key { for (k, v) in ["Authorization": "Bearer \(info.apiKey)", "Idempotency-Key": UUID().uuidString, "Content-Type": "application/json"] { req.setValue(v, forHTTPHeaderField: k) } }
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            return ((resp as! HTTPURLResponse).statusCode, data)
+        }
+        func partner(_ path: String, _ body: String) async throws -> [String: Any] {
+            let (code, data) = try await ask("POST", info.apiUrl + path, body, key: true)
+            XCTAssertTrue((200...201).contains(code), "\(path): \(code) \(String(decoding: data, as: UTF8.self))")
+            return try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        }
+        let merchant = try await partner("/v1/merchants", #"{"legal":{"document":{"type":"cnpj","number":"12345678000195"},"legal_name":"Sorveteria Swift Ltda","trade_name":"Sorveteria Swift","mcc":"5451","city":"Recife"}}"#)["id"] as! String
+        let api = GoonersPayAPI(baseURL: info.apiUrl)
+        let root = NostrKeys.generate(), device = NostrKeys.generate(), dpop = SoftwareP256Signer(), secret = device.exportSecret(), rootSecret = root.exportSecret()
+        let list = try DeviceList.event(root: root, merchantID: merchant, devices: [DeviceList.Entry(pubkeyHex: device.publicKeyHex, platform: "ios", label: "Dono")], createdAt: Int64(Date().timeIntervalSince1970))
+        let code = try await partner("/v1/merchants/\(merchant)/enrollment-codes", "")["code"] as! String
+        _ = try await api.enroll(code: code, DeviceCreate(deviceNpub: device.npub, platform: "ios", model: "XCTest", attestation: ["type": "none"], authorizationEvent: list))
+        let a = api.authed(deviceKey: { try NostrKeys(secret: secret) }, dpop: dpop, session: try await api.login(device: device, dpop: dpop))
+        let links = ShopLinks(every: .milliseconds(200))
+        func make(_ title: String, _ price: String, once: Bool) async throws -> PaymentLink {
+            try await links.create(a, LinkCreate.typed(title: title, amount: price, singleUse: once, days: nil), root: root.publicKeyHex) { try NostrKeys(secret: secret) }
+            return try XCTUnwrap(links.shown)
+        }
+        func shown(_ what: (PaymentLink) -> Bool) async throws {
+            for _ in 0..<600 where !(links.shown.map(what) ?? false) { try await Task.sleep(for: .milliseconds(50)) }
+            XCTAssertTrue(links.shown.map(what) ?? false, "\(String(describing: links.shown))")
+        }
+        func pays(_ l: PaymentLink) async throws { // the customer presses the page's button, then pays in the bank's app
+            let (code, data) = try await ask("POST", l.url + "/payments")
+            XCTAssertEqual(code, 200, String(decoding: data, as: UTF8.self))
+            let charge = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+            _ = try await partner("/v1/sandbox/pix/payments/\(charge["id"] as! String)", "")
+        }
+
+        // One that anybody pays, signed by the phone: whoever has the address can read what it signed.
+        let scoop = try await make("Uma bola", "9,90", once: false)
+        XCTAssertTrue(scoop.url.hasSuffix("/uma-bola"), scoop.url)
+        var signed: NostrEvent?
+        for _ in 0..<600 where signed == nil {
+            let (code, data) = try await ask("GET", scoop.url + "/event")
+            if code == 200 { signed = try JSONDecoder().decode(NostrEvent.self, from: data) } else { try await Task.sleep(for: .milliseconds(50)) }
+        }
+        XCTAssertTrue(signed?.verify() == true && signed?.pubkey == device.publicKeyHex)
+        try await pays(scoop)
+        try await shown { $0.payments.count == 1 && $0.payments.amount == 990 }
+        try await links.close(a)
+        XCTAssertEqual(links.shown?.status, "closed")
+        let late = try await ask("POST", scoop.url + "/payments")
+        XCTAssertEqual(late.0, 409)
+
+        // What one customer owes: the screen changes when it is paid.
+        let cake = try await make("Torta de sorvete", "129,90", once: true)
+        XCTAssertTrue(cake.open && cake.expiresAt != nil)
+        try await pays(cake)
+        try await shown { $0.status == "paid" }
+        try await links.refresh(a)
+        XCTAssertEqual(links.links?.map(\.status), ["paid", "closed"])
+
+        // The owner's signature makes the shop's name an address in Nostr apps.
+        try await links.loadProfile(a)
+        try await links.rename(a, "sorveteria-" + merchant.suffix(6).lowercased())
+        let name = try XCTUnwrap(links.profile?.name), content = try XCTUnwrap(links.profile?.profile)
+        XCTAssertEqual(content.displayName, "Sorveteria Swift")
+        try await links.publish(a, content) { try NostrKeys(secret: rootSecret) }
+        XCTAssertEqual(links.profile?.published?.current, true)
+        func known() async throws -> String? {
+            let (_, data) = try await ask("GET", "\(info.apiUrl)/.well-known/nostr.json?name=\(name)")
+            return ((try JSONSerialization.jsonObject(with: data) as! [String: Any])["names"] as? [String: String])?[name]
+        }
+        let out = try await known()
+        XCTAssertEqual(out, root.publicKeyHex)
+        try await links.withdraw(a)
+        XCTAssertNil(links.profile?.published)
+        let gone = try await known()
+        XCTAssertNil(gone)
+    }
+
     /// The kill switch (docs/05 §2.4) with the versions the sandbox keeps stopped: a phone whose
     /// reader was stopped goes on by Pix; one whose app was stopped finishes the sale it is in
     /// and has to update.

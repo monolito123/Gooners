@@ -56,7 +56,7 @@ Two other measures:
 | Split payments for marketplaces | [02 §6.4](02-api-reference.md#64-split-payments) | Built | |
 | Routing each card sale by expected margin, and to a second route when the first is down | [01 §6](01-acquiring-engine.md#6-smart-transaction-routing) | Partly | Each route has a fixed approval rate. The trained approval model and its experiments (§6.4) need real sales |
 | Pix QR without a connection, and cash sales | [03 §7.2](03-nostr-layer.md#72-what-works-offline), [05 §2.5](05-mobile.md#25-offline-first-queue-and-nostr-sync) | Built | |
-| Payment links, what one customer owes (a payment request), and the shop's public name and profile (kinds 37710, 7710, 17711; NIP-05) | [02 §4.8](02-api-reference.md#48-payment-links), [02 §8.11](02-api-reference.md#811-what-a-shop-shows-of-itself), [03 §4.5](03-nostr-layer.md#45-a-shops-public-name-links-and-profile) | Built | The screens in the two apps; a public host for the page |
+| Payment links, what one customer owes (a payment request), and the shop's public name and profile (kinds 37710, 7710, 17711; NIP-05) | [02 §4.8](02-api-reference.md#48-payment-links), [02 §8.11](02-api-reference.md#811-what-a-shop-shows-of-itself), [03 §4.5](03-nostr-layer.md#45-a-shops-public-name-links-and-profile) | Built | A public host for the page |
 | Charging on a colleague's phone (kind 27710) | [05 §3.2](05-mobile.md#32-acceptance-modes-and-fallback) | To build | |
 | Online card payments: 3-D Secure, network tokens, stored cards | [01 §4–5](01-acquiring-engine.md#4-emv-3-d-secure-card-not-present) | Waiting | A certified 3DS server; Visa and Mastercard token contracts |
 

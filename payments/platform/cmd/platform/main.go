@@ -72,7 +72,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -582,7 +581,11 @@ func serve(ctx context.Context) error {
 			deps.TravelRule = travelrule.Sandbox{}
 		}
 	}
-	svc := payments.New(payments.Config{Env: c.Env, AcquirerID: c.AcquirerID, PixKey: c.PixKey, RelayURL: firstOr(c.RelaysPublic, ""), InboxAddress: inboxAddress(c.PublicURL), PublicRelays: c.RelaysPublic, LinkBase: c.LinkBase, RootMirrors: c.RootMirrors, TransparencyKeys: c.FormerTransparencyKeys, MaxPaymentAmount: c.MaxPaymentAmount, TransparencyPadTo: c.TransparencyPadTo, PlatformDocument: c.PlatformDocument, RiskMode: c.RiskMode,
+	inbox := ""
+	if c.NostrHost != "" {
+		inbox = "inbox@" + c.NostrHost
+	}
+	svc := payments.New(payments.Config{Env: c.Env, AcquirerID: c.AcquirerID, PixKey: c.PixKey, RelayURL: firstOr(c.RelaysPublic, ""), InboxAddress: inbox, PublicRelays: c.RelaysPublic, LinkBase: c.LinkBase, RootMirrors: c.RootMirrors, TransparencyKeys: c.FormerTransparencyKeys, MaxPaymentAmount: c.MaxPaymentAmount, TransparencyPadTo: c.TransparencyPadTo, PlatformDocument: c.PlatformDocument, RiskMode: c.RiskMode,
 		Limits: c.Advances.Limits, ReserveDays: c.Advances.ReserveDays, Programmes: c.Advances.Programmes, RebindHold: c.RebindHold,
 		ReportingName: c.ReportingName, ReportingURL: c.ReportingURL, PlatformLEI: c.PlatformLEI, TravelRuleThreshold: c.TravelRuleThreshold, TravelRuleReview: c.TravelRuleReview, TravelRuleRetention: c.TravelRuleRetention,
 		CryptoFeeBps: c.CryptoFeeBps, CryptoSpreadBps: c.CryptoSpreadBps, FXFeeBps: c.FXFeeBps, FXSpreadBps: c.FXSpreadBps, IOFOutBps: c.IOFOutBps, IOFInBps: c.IOFInBps,
@@ -696,16 +699,6 @@ func newServer(addr string, h http.Handler, authTimeout time.Duration) *http.Ser
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    32 << 10,
 	}
-}
-
-// inboxAddress is the name Nostr apps show for whoever writes to merchants (NIP-05): they look it
-// up at the API's host, which has to be a plain one.
-func inboxAddress(publicURL string) string {
-	u, err := url.Parse(publicURL)
-	if err != nil || u.Scheme != "https" || u.Hostname() != u.Host || strings.Trim(u.Path, "/") != "" {
-		return ""
-	}
-	return "inbox@" + u.Host
 }
 
 func firstOr(xs []string, d string) string {

@@ -7,11 +7,14 @@ import br.com.gooners.pay.core.api.Device
 import br.com.gooners.pay.core.api.InstrumentQuote
 import br.com.gooners.pay.core.api.InvestmentOrder
 import br.com.gooners.pay.core.api.OrderEstimate
+import br.com.gooners.pay.core.api.PaymentLink
 import br.com.gooners.pay.core.api.Payout
 import br.com.gooners.pay.core.api.PayoutRun
 import br.com.gooners.pay.core.api.PayoutSchedule
 import br.com.gooners.pay.core.api.PayoutTerms
 import br.com.gooners.pay.core.api.Portfolio
+import br.com.gooners.pay.core.api.ProfileContent
+import br.com.gooners.pay.core.api.PublicProfile
 import br.com.gooners.pay.core.invest.Investments
 import java.time.Instant
 import java.time.LocalDate
@@ -384,6 +387,56 @@ object Wording {
     const val STANDING_LASTS = "Vale até alguém parar ou trocar."
     const val STANDING_STOP = "Parar o saque programado? O dinheiro fica no saldo."
 
+    // ---- payment links and what the shop shows of itself (docs/05 §2.10), in the web console's words ----
+
+    private val links = mapOf("open" to "Aberto", "paid" to "Pago", "expired" to "Venceu", "closed" to "Encerrado")
+
+    /** How a link stands. What one customer owes is waited for. */
+    fun link(l: PaymentLink): String = if (l.open && l.singleUse) "Aguardando" else links[l.status] ?: l.status
+
+    /** What came in through a link that anybody may pay; null for one that is paid once. */
+    fun linkPaid(l: PaymentLink): String? = when {
+        l.singleUse -> null
+        l.payments.count == 0 -> "Nenhum pagamento ainda"
+        else -> "${l.payments.count} ${if (l.payments.count == 1) "pagamento" else "pagamentos"}, ${Money(l.payments.amount).format()}"
+    }
+
+    /** What the shop writes to a customer with a link: the address comes last, so that every messenger finds it. */
+    fun linkMessage(shop: String, l: PaymentLink): String = "$shop: ${l.title}, ${Money(l.amount).format()}. Pague com Pix em ${l.url}"
+
+    const val LINK_ABOUT = "O cliente abre o endereço em qualquer celular, vê a loja e o valor, e paga com Pix. O preço não muda depois: para outro preço, faça outro link."
+    const val LINK_SCAN = "Aponte a câmera do celular e pague com Pix."
+    const val LINK_SECRET = "Mande só a quem vai pagar: o link vale uma vez, e o endereço não dá para adivinhar."
+    fun linkUntil(l: PaymentLink, zone: ZoneId = ZoneId.systemDefault()): String? = l.expiresAt?.takeIf { l.open }?.let { "Vale até ${moment(it, zone)}." }
+    fun closeLink(l: PaymentLink): String = if (l.singleUse) "Encerrar este link? O cliente não consegue mais pagar por ele."
+        else "Encerrar este link? Ninguém mais começa a pagar por ele. Um link encerrado não volta."
+    const val LINK_CLOSED = "O endereço continua no ar e diz ao cliente que não recebe mais."
+    const val NO_TITLE = "Falta dizer o que está sendo pago. Nada foi feito. Escreva um título de até 80 letras."
+
+    /** What the shop's public name does, or what gives it one. */
+    fun publicName(p: PublicProfile): String = p.linksUrl?.let { "Os endereços começam com $it/. Quem já tem um endereço continua pagando por ele se o nome mudar." }
+        ?: "O primeiro link dá à loja um nome tirado do nome dela. Se preferir, escolha antes."
+    const val NAME_CHANGED = "Os links novos já saem com ele. Uma loja pode ter até cinco nomes, e nenhum passa para outra."
+
+    /** What the owner's signature under the shop's profile does. */
+    const val PROFILE_ABOUT = "Clientes que usam Nostr encontram a loja por este endereço e conferem que ele é dela. O perfil é público, assinado com a chave raiz."
+    const val PROFILE_OUT = "O perfil público da loja está no ar no Nostr, assinado pelo dono."
+    const val PROFILE_OLD = "O perfil público da loja no Nostr ainda diz o que valia antes. Confira o novo e assine de novo."
+    const val PROFILE_WITHDRAW = "Tirar o perfil do ar? A goonersPAY deixa de confirmar o endereço da loja no Nostr. O nome e os links continuam."
+    const val PROFILE_UNKNOWN = "Esta versão do app não conhece o perfil que a goonersPAY propõe. Nada foi assinado. Atualize o app."
+
+    /** What the shop's profile will say, line by line, before the owner signs it. */
+    fun profile(p: ProfileContent): List<Pair<String, String>> = listOfNotNull(
+        "Nome" to p.displayName,
+        "Endereço no Nostr" to p.nip05,
+        p.cnpj?.let { "CNPJ" to it },
+        p.city.takeIf { it.isNotEmpty() }?.let { "Cidade" to it },
+        p.methods.takeIf { it.isNotEmpty() }?.let { m -> "Recebe por" to m.joinToString(", ") { methods[it] ?: it } },
+        "Recibos assinados por" to p.receipts.signer,
+        p.receipts.relays.takeIf { it.isNotEmpty() }?.let { "Relays" to it.joinToString(", ") },
+    )
+    private val methods = mapOf("card_present" to "cartão", "card" to "cartão pela internet", "pix" to "Pix", "payment_link" to "link de pagamento")
+
     const val NOT_REAIS = "Digite o valor em reais, por exemplo 150,00."
     const val NOT_A_DAY = "Digite o dia do mês, de 1 a 31."
     const val NO_KEY = "Digite a chave Pix."
@@ -414,6 +467,12 @@ object Wording {
             code == "not_configured" -> "A goonersPAY ainda não oferece isto na sua loja. Nada foi feito."
             code == "step_up_required" -> NOT_CONFIRMED
             code == "device_in_doubt" -> FORKED
+            code == "merchant_not_active" -> "A loja não pode receber nem sacar agora. Nada foi feito. Fale com o suporte."
+            code == "already_paid" || status == 409 && d.endsWith(" was already paid") -> "O cliente já tinha pago. O link já acabou, e a venda está em Dinheiro."
+            "too many links with this title" in d -> "Já há muitos links com este título. Nada foi feito. Escreva outro."
+            status == 409 && d.endsWith(" is taken") -> "Este nome já é de outra loja. Nada mudou. Escolha outro."
+            status == 409 && d.endsWith(" was withdrawn") -> "Este nome não pode mais ser usado. Nada mudou. A operação da goonersPAY o retirou; escolha outro."
+            "a shop has at most" in d -> "Esta loja já teve cinco nomes. Nada mudou. Ela pode voltar a um que já foi dela."
             status == 409 && "already revoked" in d -> "Este aparelho já estava parado."
             status == 409 && "payout has already ended" in d -> "Este saque programado já tinha parado."
             "payouts are frozen" in d -> frozen(d, zone)
@@ -432,6 +491,11 @@ object Wording {
             "already used" in d -> "Este pedido já foi feito. Confira o extrato em Dinheiro antes de repetir."
             "still in progress" in d -> "Este pedido ainda está em andamento. Espere um instante e confira."
             status == 422 && "destination.key " in d -> "A chave Pix não confere com o tipo escolhido. Nada saiu. Confira o tipo e a chave."
+            ": title says what" in d -> NO_TITLE
+            " above the limit of " in d -> "Valor alto demais. Nada foi feito. O máximo por pagamento é ${Money(d.substringAfter(" limit of ").takeWhile { it.isDigit() }.toLongOrNull() ?: 0).format()}."
+            ": name has " in d -> "Este nome não serve. Nada mudou. Use de 3 a 30 letras minúsculas sem acento, números e hífens."
+            " is kept free," in d -> "Este nome é reservado. Nada mudou. Um cliente o tomaria por outra empresa; escolha outro."
+            ": event: " in d -> "A goonersPAY não aceitou a assinatura. Nada foi publicado. Confira a data e a hora do celular, atualize o app e tente de novo."
             status == 422 -> "Algo no pedido não confere: $d"
             status == 409 -> "Não foi possível agora: $d"
             status == 503 -> "Um parceiro não respondeu. Tente de novo em instantes: o mesmo pedido não é feito duas vezes."

@@ -444,6 +444,70 @@ public enum Wording {
     public static let standingLasts = "Vale até alguém parar ou trocar."
     public static let standingStop = "Parar o saque programado? O dinheiro fica no saldo."
 
+    // MARK: payment links and what the shop shows of itself (docs/05 §2.10), in the web console's words
+
+    private static let links = ["open": "Aberto", "paid": "Pago", "expired": "Venceu", "closed": "Encerrado"]
+
+    /// How a link stands. What one customer owes is waited for.
+    public static func link(_ l: PaymentLink) -> String { l.open && l.singleUse ? "Aguardando" : links[l.status] ?? l.status }
+
+    /// What came in through a link that anybody may pay; nil for one that is paid once.
+    public static func linkPaid(_ l: PaymentLink) -> String? {
+        if l.singleUse { return nil }
+        if l.payments.count == 0 { return "Nenhum pagamento ainda" }
+        return "\(l.payments.count) \(l.payments.count == 1 ? "pagamento" : "pagamentos"), \(Money(l.payments.amount).format())"
+    }
+
+    /// What the shop writes to a customer with a link: the address comes last, so that every messenger finds it.
+    public static func linkMessage(_ shop: String, _ l: PaymentLink) -> String { "\(shop): \(l.title), \(Money(l.amount).format()). Pague com Pix em \(l.url)" }
+
+    public static let linkAbout = "O cliente abre o endereço em qualquer celular, vê a loja e o valor, e paga com Pix. O preço não muda depois: para outro preço, faça outro link."
+    public static let linkScan = "Aponte a câmera do celular e pague com Pix."
+    public static let linkSecret = "Mande só a quem vai pagar: o link vale uma vez, e o endereço não dá para adivinhar."
+    public static func linkUntil(_ l: PaymentLink, zone: TimeZone = .current) -> String? { l.open ? l.expiresAt.map { "Vale até \(moment($0, zone))." } : nil }
+    public static func closeLink(_ l: PaymentLink) -> String {
+        l.singleUse ? "Encerrar este link? O cliente não consegue mais pagar por ele."
+            : "Encerrar este link? Ninguém mais começa a pagar por ele. Um link encerrado não volta."
+    }
+    public static let linkClosed = "O endereço continua no ar e diz ao cliente que não recebe mais."
+    public static let noTitle = "Falta dizer o que está sendo pago. Nada foi feito. Escreva um título de até 80 letras."
+
+    /// What the shop's public name does, or what gives it one.
+    public static func publicName(_ p: PublicProfile) -> String {
+        guard let base = p.linksUrl else { return "O primeiro link dá à loja um nome tirado do nome dela. Se preferir, escolha antes." }
+        return "Os endereços começam com \(base)/. Quem já tem um endereço continua pagando por ele se o nome mudar."
+    }
+    public static let nameChanged = "Os links novos já saem com ele. Uma loja pode ter até cinco nomes, e nenhum passa para outra."
+
+    /// What the owner's signature under the shop's profile does.
+    public static let profileAbout = "Clientes que usam Nostr encontram a loja por este endereço e conferem que ele é dela. O perfil é público, assinado com a chave raiz."
+    public static let profileOut = "O perfil público da loja está no ar no Nostr, assinado pelo dono."
+    public static let profileOld = "O perfil público da loja no Nostr ainda diz o que valia antes. Confira o novo e assine de novo."
+    public static let profileWithdraw = "Tirar o perfil do ar? A goonersPAY deixa de confirmar o endereço da loja no Nostr. O nome e os links continuam."
+    public static let profileUnknown = "Esta versão do app não conhece o perfil que a goonersPAY propõe. Nada foi assinado. Atualize o app."
+
+    /// What the shop's profile will say, line by line, before the owner signs it.
+    public static func profile(_ p: ProfileContent) -> [(what: String, says: String)] {
+        let lines: [(what: String, says: String)] = [
+            ("Nome", p.displayName),
+            ("Endereço no Nostr", p.nip05),
+            ("CNPJ", p.cnpj ?? ""),
+            ("Cidade", p.city),
+            ("Recebe por", p.methods.map { methods[$0] ?? $0 }.joined(separator: ", ")),
+            ("Recibos assinados por", p.receipts.signer),
+            ("Relays", p.receipts.relays.joined(separator: ", ")),
+        ]
+        return lines.filter { !$0.says.isEmpty }
+    }
+    private static let methods = ["card_present": "cartão", "card": "cartão pela internet", "pix": "Pix", "payment_link": "link de pagamento"]
+
+    /// The day so many days from now, in Brasília, as YYYY-MM-DD.
+    static func dayAfter(_ days: Int, _ now: Date) -> String {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = brasilia
+        return iso(cal.dateComponents([.year, .month, .day], from: cal.date(byAdding: .day, value: days, to: now) ?? now))
+    }
+
     public static let notReais = "Digite o valor em reais, por exemplo 150,00."
     public static let notADay = "Digite o dia do mês, de 1 a 31."
     public static let noKey = "Digite a chave Pix."
@@ -469,6 +533,8 @@ public enum Wording {
         return f.string(from: date)
     }
 
+    private static let linkWasPaid = "O cliente já tinha pago. O link já acabou, e a venda está em Dinheiro."
+
     /// An API failure as a calm sentence.
     public static func calm(status: Int, detail: String?, zone: TimeZone = .current, code: String? = nil, now: Date = Date()) -> String {
         let d = detail ?? ""
@@ -482,8 +548,15 @@ public enum Wording {
         case "not_configured": return "A goonersPAY ainda não oferece isto na sua loja. Nada foi feito."
         case "step_up_required": return notConfirmed
         case "device_in_doubt": return forked
+        case "merchant_not_active": return "A loja não pode receber nem sacar agora. Nada foi feito. Fale com o suporte."
+        case "already_paid": return linkWasPaid
         default: break
         }
+        if status == 409, d.hasSuffix(" was already paid") { return linkWasPaid }
+        if d.contains("too many links with this title") { return "Já há muitos links com este título. Nada foi feito. Escreva outro." }
+        if status == 409, d.hasSuffix(" is taken") { return "Este nome já é de outra loja. Nada mudou. Escolha outro." }
+        if status == 409, d.hasSuffix(" was withdrawn") { return "Este nome não pode mais ser usado. Nada mudou. A operação da goonersPAY o retirou; escolha outro." }
+        if d.contains("a shop has at most") { return "Esta loja já teve cinco nomes. Nada mudou. Ela pode voltar a um que já foi dela." }
         if status == 409, d.contains("already revoked") { return "Este aparelho já estava parado." }
         if status == 409, d.contains("payout has already ended") { return "Este saque programado já tinha parado." }
         if d.contains("payouts are frozen") { return frozen(d, zone) }
@@ -512,6 +585,14 @@ public enum Wording {
         if d.contains("still in progress") { return "Este pedido ainda está em andamento. Espere um instante e confira." }
         switch status {
         case 422 where d.contains("destination.key "): return "A chave Pix não confere com o tipo escolhido. Nada saiu. Confira o tipo e a chave."
+        case 422 where d.contains(": title says what"): return noTitle
+        case 422 where d.contains(" above the limit of "):
+            let most = d.range(of: " limit of ").flatMap { Int64(d[$0.upperBound...].prefix { $0.isNumber }) } ?? 0
+            return "Valor alto demais. Nada foi feito. O máximo por pagamento é \(Money(most).format())."
+        case 422 where d.contains(": name has "): return "Este nome não serve. Nada mudou. Use de 3 a 30 letras minúsculas sem acento, números e hífens."
+        case 422 where d.contains(" is kept free,"): return "Este nome é reservado. Nada mudou. Um cliente o tomaria por outra empresa; escolha outro."
+        case 422 where d.contains(": event: "):
+            return "A goonersPAY não aceitou a assinatura. Nada foi publicado. Confira a data e a hora do celular, atualize o app e tente de novo."
         case 422: return "Algo no pedido não confere: \(d)"
         case 409: return "Não foi possível agora: \(d)"
         case 503: return "Um parceiro não respondeu. Tente de novo em instantes: o mesmo pedido não é feito duas vezes."

@@ -5,6 +5,8 @@ import br.com.gooners.pay.core.api.AppVersion
 import br.com.gooners.pay.core.api.CertificateRequest
 import br.com.gooners.pay.core.api.DeviceCreate
 import br.com.gooners.pay.core.api.GoonersPayApi
+import br.com.gooners.pay.core.api.LinkCreate
+import br.com.gooners.pay.core.api.PaymentLink
 import br.com.gooners.pay.core.api.PayoutTerms
 import br.com.gooners.pay.core.api.PixDestination
 import br.com.gooners.pay.core.api.SuitabilityAnswers
@@ -19,6 +21,8 @@ import br.com.gooners.pay.core.checkout.PayMethod
 import br.com.gooners.pay.core.invest.Investments
 import br.com.gooners.pay.core.journal.Journal
 import br.com.gooners.pay.core.journal.MemoryJournalStore
+import br.com.gooners.pay.core.links.ShopLinks
+import br.com.gooners.pay.core.nostr.Event
 import br.com.gooners.pay.core.nostr.NostrKeys
 import br.com.gooners.pay.core.pix.BrCode
 import br.com.gooners.pay.core.mpoc.EmulatedMpoc
@@ -29,6 +33,8 @@ import br.com.gooners.pay.core.terminal.TerminalCertificate
 import br.com.gooners.pay.core.wording.Wording
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -52,6 +58,7 @@ import java.io.File
 import java.security.KeyPairGenerator
 import java.security.Signature
 import java.security.spec.ECGenParameterSpec
+import java.time.LocalDate
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -106,6 +113,86 @@ class SandboxIntegrationTest {
         assertEquals(merchant, api.login(cashier, SoftwareSigner()).merchantId)
         val gone = runCatching { api.login(lost, SoftwareSigner()) }.exceptionOrNull() as ApiException
         assertTrue("$gone", gone.deviceNotListed)
+    }
+
+    /** What a shop shows on the internet (docs/05 §2.10): links customers pay, signed by the phone that made them, and a profile signed by the owner. */
+    @Test fun aShopOnTheInternet() = runBlocking {
+        val file = System.getenv("GOONERSPAY_SANDBOX")
+        assumeTrue("GOONERSPAY_SANDBOX not set", file != null)
+        val info = Json.parseToJsonElement(File(file!!).readText()).jsonObject
+        val base = info["api_url"]!!.jsonPrimitive.content
+        val http = OkHttpClient()
+        fun ask(method: String, url: String, body: String? = null, key: Boolean = false): Pair<Int, String> {
+            val r = Request.Builder().url(url).method(method, if (method == "POST") body.orEmpty().toRequestBody("application/json".toMediaType()) else null)
+            if (key) r.header("Authorization", "Bearer ${info["api_key"]!!.jsonPrimitive.content}").header("Idempotency-Key", UUID.randomUUID().toString())
+            return http.newCall(r.build()).execute().use { it.code to it.body.string() }
+        }
+        fun partner(path: String, body: String) = ask("POST", base + path, body, key = true).let { (code, text) ->
+            assertTrue("$path: $code $text", code in 200..201)
+            Json.parseToJsonElement(text).jsonObject
+        }
+        val merchant = partner("/v1/merchants", """{"legal":{"document":{"type":"cnpj","number":"12345678000195"},"legal_name":"Sorveteria Kotlin Ltda",""" +
+            """"trade_name":"Sorveteria Kotlin","mcc":"5451","city":"Natal"}}""")["id"]!!.jsonPrimitive.content
+        val api = GoonersPayApi(base)
+        val (root, device) = List(2) { NostrKeys.generate() }
+        val list = DeviceList.event(root, merchant, listOf(DeviceList.Entry(device.publicKeyHex, "android", "Dono")), System.currentTimeMillis() / 1000)
+        api.enroll(partner("/v1/merchants/$merchant/enrollment-codes", "")["code"]!!.jsonPrimitive.content, DeviceCreate(device.npub, "android", "JVM test", buildJsonObject { put("type", "none") }, list))
+        val dpop = SoftwareSigner()
+        val a = api.Authed({ NostrKeys(device.exportSecret()) }, dpop, api.login(device, dpop))
+        val scope = CoroutineScope(SupervisorJob())
+        val links = ShopLinks(scope, everyMillis = 200)
+        suspend fun make(title: String, price: String, once: Boolean): PaymentLink {
+            links.create(a, LinkCreate.typed(title, price, once, null, LocalDate.now()), root.publicKeyHex) { NostrKeys(device.exportSecret()) }
+            return checkNotNull(links.state.value.shown)
+        }
+        suspend fun shown(what: (PaymentLink) -> Boolean) = withTimeout(PATIENCE) { links.state.first { s -> s.shown?.let(what) == true } }
+        fun pays(l: PaymentLink) { // the customer presses the page's button, then pays in the bank's app
+            val (code, text) = ask("POST", l.url + "/payments", "")
+            assertEquals(text, 200, code)
+            partner("/v1/sandbox/pix/payments/" + Json.parseToJsonElement(text).jsonObject["id"]!!.jsonPrimitive.content, "")
+        }
+
+        // One that anybody pays, signed by the phone: whoever has the address can read what it signed.
+        val scoop = make("Uma bola", "9,90", once = false)
+        assertTrue(scoop.url, scoop.url.endsWith("/uma-bola"))
+        val signed = withTimeout(PATIENCE) {
+            while (true) {
+                val (code, text) = ask("GET", scoop.url + "/event")
+                if (code == 200) return@withTimeout Json.decodeFromString(Event.serializer(), text)
+                delay(50)
+            }
+            error("never")
+        }
+        assertTrue(signed.verify())
+        assertEquals(device.publicKeyHex, signed.pubkey)
+        pays(scoop)
+        shown { it.payments.count == 1 && it.payments.amount == 990L }
+        links.close(a)
+        assertEquals("closed", links.state.value.shown?.status)
+        assertEquals(409, ask("POST", scoop.url + "/payments", "").first)
+
+        // What one customer owes: the screen changes when it is paid.
+        val cake = make("Torta de sorvete", "129,90", once = true)
+        assertTrue(cake.open && cake.expiresAt != null)
+        pays(cake)
+        shown { it.status == "paid" }
+        links.refresh(a)
+        assertEquals(listOf("paid", "closed"), links.state.value.links?.map { it.status })
+
+        // The owner's signature makes the shop's name an address in Nostr apps.
+        links.loadProfile(a)
+        links.rename(a, "sorveteria-" + merchant.takeLast(6).lowercase())
+        val profile = checkNotNull(links.state.value.profile)
+        val content = checkNotNull(profile.profile)
+        assertEquals("Sorveteria Kotlin", content.displayName)
+        links.publish(a, content) { NostrKeys(root.exportSecret()) }
+        assertEquals(true, links.state.value.profile?.published?.current)
+        fun known() = Json.parseToJsonElement(ask("GET", "$base/.well-known/nostr.json?name=${profile.name}").second).jsonObject["names"]?.jsonObject?.get(profile.name)?.jsonPrimitive?.content
+        assertEquals(root.publicKeyHex, known())
+        links.withdraw(a)
+        assertNull(links.state.value.profile?.published)
+        assertNull(known())
+        scope.cancel()
     }
 
     /**

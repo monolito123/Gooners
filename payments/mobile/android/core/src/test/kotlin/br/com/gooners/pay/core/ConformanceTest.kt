@@ -1,12 +1,15 @@
 package br.com.gooners.pay.core
 
+import br.com.gooners.pay.core.api.PaymentLink
 import br.com.gooners.pay.core.api.PayoutTerms
 import br.com.gooners.pay.core.api.PixCode
+import br.com.gooners.pay.core.api.ProfileContent
 import br.com.gooners.pay.core.auth.DeviceList
 import br.com.gooners.pay.core.auth.Jwk
 import br.com.gooners.pay.core.auth.Nip98
 import br.com.gooners.pay.core.journal.Journal
 import br.com.gooners.pay.core.journal.MemoryJournalStore
+import br.com.gooners.pay.core.links.PublicEvents
 import br.com.gooners.pay.core.nostr.Bech32
 import br.com.gooners.pay.core.nostr.CanonicalJson
 import br.com.gooners.pay.core.nostr.Event
@@ -185,6 +188,23 @@ class ConformanceTest {
         assertTrue(txids.all { Regex("GPA43WG9TM7C[0-9A-Z]{10}").matches(it) })
         assertEquals(200, txids.toSet().size)
         assertTrue(runCatching { BrCode.static(shop, "x".repeat(96), 0) }.isFailure) // too long for its field: no code rather than a broken one
+    }
+
+    /** What a shop signs for everybody: the platform takes only what it would write itself. */
+    @Test fun publicEventsAreReproduced() {
+        val x = v["public_events"]!!.jsonObject
+        val (device, root) = listOf("device_role", "root_role").map { NostrKeys(sha256("goonerspay-spec/test-key/" + x.s(it))) }
+        val links = x["links"]!!.jsonArray.map { it.jsonObject }
+        for (l in links) {
+            val ev = event(l["event"]!!.jsonObject)
+            assertEquals(ev, PublicEvents.link(json.decodeFromJsonElement(PaymentLink.serializer(), l["link"]!!), root.publicKeyHex, ev.createdAt).signedBy(device, l.s("aux").hexToBytes()))
+        }
+        val profiles = x["profiles"]!!.jsonArray.map { it.jsonObject }
+        for (p in profiles) {
+            val ev = event(p["event"]!!.jsonObject)
+            assertEquals(ev, PublicEvents.profile(json.decodeFromJsonElement(ProfileContent.serializer(), p["profile"]!!), ev.createdAt).signedBy(root, p.s("aux").hexToBytes()))
+        }
+        assertTrue(links.size >= 4 && profiles.size >= 2)
     }
 
     /** A standing payout is described in the sentence the platform writes to the merchant. */

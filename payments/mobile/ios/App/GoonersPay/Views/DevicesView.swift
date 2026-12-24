@@ -161,6 +161,7 @@ struct SettingsView: View {
                 Text("Aprovação e recusa têm som e vibração diferentes, para o caixa sentir o resultado sem olhar. Os sons seguem a chave de silêncio.")
             }
             if let code = model.settings.pixCode { CounterCode(code: code, shop: model.settings.tradeName) }
+            if model.isOwner { PublicSections() }
             Section { UnpairButton() }
             Section {
                 Text("goonersPAY \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")")
@@ -170,6 +171,7 @@ struct SettingsView: View {
         .onAppear {
             crypto = model.settings.acceptsCrypto
             tone = model.settings.approvalTone
+            model.refreshProfile()
         }
         .onChange(of: tone) { _, on in model.settings.approvalTone = on }
         .onChange(of: crypto) { _, on in if on != model.settings.acceptsCrypto { model.setAcceptsCrypto(on) } }

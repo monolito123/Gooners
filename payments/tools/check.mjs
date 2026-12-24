@@ -726,6 +726,24 @@ if (existsSync(consoleFormat)) {
     check(parts.length === 2 && sources.every((src) => parts.every((part) => src.includes(part))), 'the console and both apps say what a merchant owes in the same words');
   }
   {
+    // Payment links and the shop's public name: how a link stands, every sentence of the console's page, and its refusals.
+    const console_ = ['app.js', 'format.js'].map((file) => readFileSync(join(root, 'platform', 'internal', 'console', 'static', file), 'utf8')).join('\n');
+    const apps = ['mobile/android/core/src/main/kotlin/br/com/gooners/pay/core/wording/Wording.kt', 'mobile/ios/Sources/GoonersPayKit/Wording.swift'].map((file) => readFileSync(join(root, ...file.split('/')), 'utf8'));
+    const states = Object.fromEntries([...(console_.match(/const LINK = \{(.*)\};/)?.[1] ?? '').matchAll(/(\w+): \['([^']*)'/g)].map((m) => [m[1], m[2]]));
+    const table = (src, block, pair) => Object.fromEntries([...(src.match(block)?.[1] ?? '').matchAll(pair)].map((m) => [m[1], m[2]]));
+    check(same(Object.keys(states), openapi.components.schemas.PaymentLinkStatus.enum) && same(states, table(apps[0], /val links = mapOf\((.*)\)/, /"(\w+)" to "([^"]*)"/g))
+      && same(states, table(apps[1], /let links = \[(.*)\]/, /"(\w+)": "([^"]*)"/g)), 'the console and both apps have the same word for every state of a payment link');
+    const sentences = ['O cliente abre o endereço em qualquer celular, vê a loja e o valor, e paga com Pix. O preço não muda depois: para outro preço, faça outro link.', 'Nenhum pagamento ainda', '. Pague com Pix em ',
+      'Aponte a câmera do celular e pague com Pix.', 'Mande só a quem vai pagar: o link vale uma vez, e o endereço não dá para adivinhar.', 'Encerrar este link? O cliente não consegue mais pagar por ele.',
+      'Encerrar este link? Ninguém mais começa a pagar por ele. Um link encerrado não volta.', 'O endereço continua no ar e diz ao cliente que não recebe mais.', 'Os endereços começam com ',
+      '. Quem já tem um endereço continua pagando por ele se o nome mudar.', 'O primeiro link dá à loja um nome tirado do nome dela. Se preferir, escolha antes.',
+      'Os links novos já saem com ele. Uma loja pode ter até cinco nomes, e nenhum passa para outra.', 'O perfil público da loja está no ar no Nostr, assinado pelo dono.', 'O perfil público da loja no Nostr ainda diz o que valia antes.'];
+    const refusals = ['Já há muitos links com este título.', 'Falta dizer o que está sendo pago.', 'Este nome já é de outra loja.', 'Este nome não pode mais ser usado.', 'Esta loja já teve cinco nomes.', 'Este nome não serve.', 'Este nome é reservado.']
+      .map((first) => `${first} ${console_.split(`['${first}', '`)[1]?.split("'")[0]}`);
+    const odd = [...sentences.filter((x) => !console_.includes(x)), ...[...sentences, ...refusals].filter((x) => !apps.every((src) => src.includes(x)))];
+    check(odd.length === 0, `the console and both apps say the same of links and public names, in ${sentences.length + refusals.length} sentences${odd.length ? `; not everywhere: ${odd.join(' | ')}` : ''}`);
+  }
+  {
     // The three suitability questions: each line is a name, the question and its three answers.
     const questions = (file, block) => (readFileSync(join(root, ...file.split('/')), 'utf8').match(block)?.[1] ?? '').trim().split('\n')
       .map((line) => [line.match(/\w+/)?.[0], [...line.matchAll(/(["'])(.*?)\1/g)].map((m) => m[2]).filter((w) => !/^[a-z]+$/.test(w))]);

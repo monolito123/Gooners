@@ -126,10 +126,16 @@ fun toneColor(t: Today.Tone): Color = when (t) {
     Today.Tone.NEUTRAL -> semantic.textSecondary
 }
 
-/** A payment's state: a dot and a word on a raised pill. */
+/** A payment's state. */
 @Composable
 fun StatusChip(status: String) {
     val (label, tone) = Today.status(status)
+    WordChip(label, tone)
+}
+
+/** A state: a dot and a word on a raised pill. */
+@Composable
+fun WordChip(label: String, tone: Today.Tone) {
     val c = toneColor(tone)
     Row(Modifier.clip(RoundedCornerShape(Radius.Pill)).background(semantic.surfaceRaised).padding(horizontal = 10.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {

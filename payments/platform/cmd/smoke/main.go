@@ -229,7 +229,7 @@ func main() {
 	env := []string{
 		"PLATFORM_ENV=sandbox", "DATABASE_URL=" + dsn, "HTTP_ADDR=" + apiAddr, "ROUTES_FILE=" + routes, "CARD_PRESENT_TIMEOUT=2s",
 		"VAULT_KEK_HEX=" + kekHex, "VAULT_FINGERPRINT_KEY_HEX=" + hexKey(), "CARDDATA_DEV_KEY_HEX=" + devKey, "CARDDATA_BDK_HEX=" + bdk, "CARDDATA_PIN_KEY_HEX=" + pinKey,
-		"RELAYS=ws://" + relayAddr, "RECEIPT_CLAIM_BASE=http://" + apiAddr + "/c", "PAYMENT_LINK_BASE=http://" + apiAddr + "/l",
+		"RELAYS=ws://" + relayAddr, "RECEIPT_CLAIM_BASE=http://" + apiAddr + "/c", "PAYMENT_LINK_BASE=http://" + apiAddr + "/l", "NOSTR_HOST=shops.goonerspay.example",
 		"SIGNER_URL=https://" + signerAddr, "SIGNER_TLS_CA=" + p("ca.pem"), "SIGNER_TLS_CERT=" + p("platform-client.pem"), "SIGNER_TLS_KEY=" + p("platform-client.key"),
 		"PIX_BASE_URL=https://" + pixAddr + "/api/v2", "PIX_TOKEN_URL=https://" + pixAddr + "/oauth/token", "PIX_CLIENT_ID=platform",
 		"PIX_CLIENT_SECRET=dev-secret", "PIX_KEY=12345678000195", "PIX_TLS_CA=" + p("ca.pem"), "PIX_TLS_CERT=" + p("platform-client.pem"),

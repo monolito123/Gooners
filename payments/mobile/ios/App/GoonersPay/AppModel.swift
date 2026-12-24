@@ -22,6 +22,11 @@ enum HomeTab: Hashable {
     case charge, money, assets, devices, settings
 }
 
+/// A payment link somebody is writing. `amount` comes from the keypad: the sale goes on at the link's address.
+struct LinkForm: Equatable {
+    var amount: Money?
+}
+
 enum AppError: LocalizedError {
     case noSession, noScreenLock, notHTTPS, alreadyListed, removeSelf, notAnAmount, notUnits
 
@@ -118,6 +123,10 @@ final class AppModel {
     var conversionResult: Conversion?
     /// Shares, FIIs, ETFs and BDRs: what the merchant holds, and the order on the screen.
     @ObservationIgnored let investments = Investments()
+    /// The shop's payment links, and what it shows of itself (docs/05 §2.10).
+    @ObservationIgnored let links = ShopLinks()
+    /// The payment link somebody is writing.
+    var linkForm: LinkForm?
 
     @ObservationIgnored let settings: AppSettings
     @ObservationIgnored let vault = KeyVault()
@@ -562,6 +571,7 @@ final class AppModel {
             settlements = try await a.settlements().data
             countCash()
             await refreshStanding(a)
+            try? await links.refresh(a) // so do its links
             if period > 1 { try await loadRange(a, days: period) }
         }
     }
@@ -609,11 +619,13 @@ final class AppModel {
     func openStatement(_ s: Settlement) {
         run { [self] in
             let a = try box.session()
-            let keys = Set(((Bundle.main.infoDictionary?["GoonersPayPlatformKeys"] as? String) ?? "").split(separator: ",")
-                .map { $0.trimmingCharacters(in: .whitespaces) }.filter { $0.count == 64 })
-            statement = try await a.verifiedStatement(s, platformKeys: keys)
+            statement = try await a.verifiedStatement(s, platformKeys: Self.platformKeys)
         }
     }
+
+    /// The keys the platform signs receipts, statements and roots with, as this build knows them.
+    private static let platformKeys = Set(((Bundle.main.infoDictionary?["GoonersPayPlatformKeys"] as? String) ?? "").split(separator: ",")
+        .map { $0.trimmingCharacters(in: .whitespaces) }.filter { $0.count == 64 })
 
     func quotePayout(_ amount: Money, keyType: String, key: String) {
         run { [self] in
@@ -682,6 +694,62 @@ final class AppModel {
             }
         }
     }
+
+    // MARK: payment links
+
+    /// A link is being written or is open, over the tab it was opened from.
+    var linkOpen: Bool { linkForm != nil || links.shown != nil }
+
+    func writeLink(_ amount: Money? = nil) { linkForm = LinkForm(amount: amount) }
+
+    func openLink(_ l: PaymentLink) { run { [self] in links.show(try box.session(), l) } }
+
+    func moreLinks() { run { [self] in try await links.more(box.session()) } }
+
+    /// Makes the link and signs it with this phone's key, which a face unlocks before anything is sent.
+    func createLink(title: String, amount: String, singleUse: Bool, days: Int?) {
+        run { [self] in
+            let a = try box.session(), vault = vault
+            let typed = try LinkCreate.typed(title: title, amount: amount, singleUse: singleUse, days: days)
+            try await links.create(a, typed, root: settings.merchantRootPub) { try await Task.detached { try vault.load(.device) }.value }
+            if linkForm?.amount != nil { checkout.nextSale() }
+            linkForm = nil
+        }
+    }
+
+    func closeLink() { run { [self] in try await links.close(box.session()) } }
+
+    /// Back from a link to the tab it was opened from.
+    func leaveLink() {
+        linkForm = nil
+        links.hide()
+    }
+
+    /// What the shop shows of itself, on the owner's phone. Without an answer it stays as it was.
+    func refreshProfile() {
+        guard isOwner, let a = box.authed else { return }
+        Task { if await a.live { try? await links.loadProfile(a) } }
+    }
+
+    func renameShop(_ name: String) {
+        run { [self] in
+            try await links.rename(box.session(), name)
+            message = Wording.nameChanged
+        }
+    }
+
+    /// Publishes the profile the owner has read, signed with the root key after a fresh Face ID confirmation.
+    func publishProfile(_ p: ProfileContent) {
+        run { [self] in
+            let a = try box.session(), vault = vault
+            try await links.publish(a, p, platformKeys: Self.platformKeys) {
+                try await vault.confirm("Assinar o perfil da loja")
+                return try await Task.detached { try vault.load(.root) }.value
+            }
+        }
+    }
+
+    func withdrawProfile() { run { [self] in try await links.withdraw(box.session()) } }
 
     // MARK: crypto and foreign currency
 
@@ -959,6 +1027,8 @@ final class AppModel {
         holdings = []
         accounts = []
         investments.forget()
+        links.forget()
+        linkForm = nil
         conversion = nil
         conversionResult = nil
     }

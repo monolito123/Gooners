@@ -195,7 +195,7 @@ func (s *Service) WithdrawPublicName(ctx context.Context, name, reason, actor st
 				return err
 			}
 		}
-		// What a phone signed names an address that leads nowhere now. A phone signs the link again.
+		// What a phone signed names an address that leads nowhere now. The link works without it.
 		if _, err := tx.Exec(ctx, `UPDATE payment_links SET event = NULL WHERE merchant_id = $1 AND starts_with((event->>'content')::jsonb->>'checkout_url', $2)`, n.MerchantID, s.cfg.LinkBase+"/"+name+"/"); err != nil {
 			return err
 		}

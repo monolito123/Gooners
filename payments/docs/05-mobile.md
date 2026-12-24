@@ -362,6 +362,17 @@ Built in both apps, with the same tests (`Investments.kt`, `Investments.swift`).
 
 **On the owner's phone only.** The card is shown where the merchant's root key is, because the suitability answers are the owner's own statement and the money is theirs to risk. This is a rule of the app. The platform cannot tell which of the merchant's phones holds the root key, so it takes an order from any phone on the list.
 
+### 2.10 Payment links and the shop's profile
+
+Built in both apps, with the same tests (`ShopLinks.kt`, `ShopLinks.swift`). What a link is: [02 §4.8](02-api-reference.md#48-payment-links). What is signed: [03 §4.5](03-nostr-layer.md#45-a-shops-public-name-links-and-profile).
+
+- **Making one.** In *Dinheiro*, below what was sold for cash: what is paid for, how much, any customer or a single one, and until when. The method sheet offers a link too, for a customer who is not at the counter. It takes the amount from the keypad, and starts with one customer and seven days. The platform makes the address, so there is no new link without a connection.
+- **Giving it.** The link's page has the code to scan, sends the message through any app on the phone, copies the address and makes a page to print. While it is on the screen, the app asks how the link stands every 4 to 32 seconds, and the page says so when it is paid.
+- **Its signature.** The phone unlocks its device key first, so whoever cannot unlock it makes no link. When the platform's answer has the title, the amount, the kind and the end that were typed, the phone signs the event and hands it in, again and again for ten minutes when no answer comes. To an answer that says anything else it gives no signature. The link works without one, and a phone signs only the links it has just made.
+- **A lost answer.** Asking again sends the same request with the same key, so there is one link and not two.
+- **Closing.** The app asks first. When the customer had just paid, it says that, and the link shows as paid.
+- **The shop's name and profile**, in *Ajustes* on the owner's phone. The owner can choose the name the addresses begin with. Before the profile is signed, the app shows every line it will say in public. It does not sign one of a version it does not know, nor, in a build that carries the platform's keys, one that names somebody else as the signer of the receipts. Then come a fresh biometric confirmation and the root key.
+
 ---
 
 ## 3. iOS architecture
@@ -438,7 +449,7 @@ final class CheckoutModel {
         do {
             intent = try await payments.createCardPresentIntent(amount: amount)
         } catch {
-            phase = .declined(message: "Sem conexão. Tente Pix ou link de pagamento.")
+            phase = .declined(message: "Sem conexão. Cobre com o código Pix da loja ou em dinheiro.")
             return
         }
         let mode = await router.bestMode()

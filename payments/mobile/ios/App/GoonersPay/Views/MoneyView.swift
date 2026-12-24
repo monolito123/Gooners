@@ -61,6 +61,7 @@ struct MoneyView: View {
                     }
                 }
             }
+            LinksSection()
             if let b = model.balance {
                 Section("A receber") {
                     LabeledContent("Total", value: Money(b.pending).format()).bold()
@@ -128,6 +129,7 @@ struct MoneyView: View {
         }
         .refreshable { model.refreshMoney() }
         .onAppear { model.refreshMoney() }
+        .navigationDestination(isPresented: Binding(get: { model.linkOpen && model.tab == .money }, set: { if !$0 { model.leaveLink() } })) { LinkPage().sunlitBars() }
         .confirmationDialog(undoing.map { Wording.undoCash($0.amount, time: timeOfDay($0.at)) } ?? "",
                             isPresented: Binding(get: { undoing != nil }, set: { if !$0 { undoing = nil } }), titleVisibility: .visible, presenting: undoing) { s in
             Button("Desfazer", role: .destructive) { model.undoCash(s.id) }

@@ -7,6 +7,7 @@ import br.com.gooners.pay.core.wording.Wording
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
+import java.time.LocalDate
 import java.util.Locale
 
 // The subset of payments/api/openapi.yaml the merchant app uses.
@@ -423,6 +424,87 @@ data class PayoutRun(val at: String, val result: String, val reason: String? = n
 
 @Serializable
 data class PayoutSchedules(val data: List<PayoutSchedule>)
+
+/** An address a customer pays at (docs/02 §4.8), as somebody asks for it. */
+@Serializable
+data class LinkCreate(
+    val title: String,
+    val amount: Long,
+    @SerialName("single_use") val singleUse: Boolean = false,
+    @SerialName("expires_at") val expiresAt: String? = null,
+) {
+    companion object {
+        /** The platform takes a title of so many characters. */
+        const val TITLE = 80
+
+        /** What somebody typed, or why it is no link. It ends with the last minute of the day [days] from [today], in Brasília; null sets no end. */
+        fun typed(title: String, amount: String, singleUse: Boolean, days: Int?, today: LocalDate): LinkCreate {
+            val words = title.replace(Regex("[\\s\\p{Z}]+"), " ").trim() // as the platform writes it
+            require(words.isNotEmpty() && words.codePointCount(0, words.length) <= TITLE) { Wording.NO_TITLE }
+            val price = requireNotNull(Money.parseReais(amount)?.takeIf { it.centavos > 0 }) { Wording.NOT_REAIS }
+            return LinkCreate(words, price.centavos, singleUse, days?.let { "${today.plusDays(it.toLong())}T23:59:59-03:00" })
+        }
+    }
+}
+
+@Serializable
+data class PaymentLink(
+    val id: String,
+    /** open, paid (one that is paid once), expired or closed. */
+    val status: String,
+    val url: String,
+    val title: String,
+    val amount: Long,
+    val currency: String = "BRL",
+    /** What one customer owes: it is paid once, and its address cannot be guessed. */
+    @SerialName("single_use") val singleUse: Boolean = false,
+    @SerialName("expires_at") val expiresAt: String? = null,
+    val payments: LinkPayments = LinkPayments(),
+    @SerialName("created_at") val createdAt: String = "",
+) {
+    val open: Boolean get() = status == "open"
+}
+
+/** What was paid through a link. */
+@Serializable
+data class LinkPayments(val count: Int = 0, val amount: Long = 0)
+
+@Serializable
+data class PaymentLinks(val data: List<PaymentLink>, @SerialName("next_cursor") val next: String? = null)
+
+/** What a shop shows of itself to everybody (docs/02 §8.11). */
+@Serializable
+data class PublicProfile(
+    /** Its public name, with which the addresses of its links begin; its first link gives it one. */
+    val name: String? = null,
+    @SerialName("links_url") val linksUrl: String? = null,
+    /** What the root key signs to publish the profile; null while there is nothing to publish. */
+    val profile: ProfileContent? = null,
+    val published: PublishedProfile? = null,
+)
+
+@Serializable
+data class ProfileContent(
+    val v: Int,
+    @SerialName("display_name") val displayName: String,
+    /** The shop's address in Nostr apps. */
+    val nip05: String,
+    val cnpj: String? = null,
+    val city: String = "",
+    val methods: List<String> = emptyList(),
+    val receipts: ProfileReceipts,
+)
+
+/** Who signs the shop's receipts, and where they are. */
+@Serializable
+data class ProfileReceipts(val relays: List<String> = emptyList(), val signer: String)
+
+/** The profile that is out. Not [current] when something in it has changed since. */
+@Serializable
+data class PublishedProfile(@SerialName("event_id") val eventId: String, val at: String, val current: Boolean)
+
+@Serializable
+data class PublicProfileUpdate(val name: String? = null, val event: Event? = null)
 
 @Serializable
 data class JournalUpload(val entries: List<Event>)

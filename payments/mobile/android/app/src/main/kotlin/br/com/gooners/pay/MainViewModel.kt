@@ -17,10 +17,13 @@ import br.com.gooners.pay.core.api.DeviceCreate
 import br.com.gooners.pay.core.api.Enrollment
 import br.com.gooners.pay.core.api.Entry
 import br.com.gooners.pay.core.api.GoonersPayApi
+import br.com.gooners.pay.core.api.LinkCreate
+import br.com.gooners.pay.core.api.PaymentLink
 import br.com.gooners.pay.core.api.Payout
 import br.com.gooners.pay.core.api.PayoutSchedule
 import br.com.gooners.pay.core.api.PayoutTerms
 import br.com.gooners.pay.core.api.PixDestination
+import br.com.gooners.pay.core.api.ProfileContent
 import br.com.gooners.pay.core.api.Quote
 import br.com.gooners.pay.core.auth.DeviceList
 import br.com.gooners.pay.core.auth.KeyAttestation
@@ -38,6 +41,7 @@ import br.com.gooners.pay.core.checkout.CryptoChoice
 import br.com.gooners.pay.core.checkout.watchConnection
 import br.com.gooners.pay.core.invest.Investments
 import br.com.gooners.pay.core.journal.Journal
+import br.com.gooners.pay.core.links.ShopLinks
 import br.com.gooners.pay.core.nostr.Bech32
 import br.com.gooners.pay.core.nostr.Event
 import br.com.gooners.pay.core.nostr.NostrKeys
@@ -118,6 +122,9 @@ data class AssetsState(
     val result: Conversion? = null,
 )
 
+/** A payment link somebody is writing. [amount] comes from the keypad: the sale goes on at the link's address. */
+data class LinkForm(val amount: Money? = null)
+
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val c = (app as GoonersPayApp).container
     val unlocker = c.unlocker
@@ -140,6 +147,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val assets: StateFlow<AssetsState> = _assets.asStateFlow()
     /** Shares, FIIs, ETFs and BDRs: what the merchant holds, and the order on the screen. */
     val investments = Investments(viewModelScope)
+    /** The shop's payment links, and what it shows of itself (docs/05 §2.10). */
+    val links = ShopLinks(viewModelScope)
+    private val _linkForm = MutableStateFlow<LinkForm?>(null)
+    val linkForm: StateFlow<LinkForm?> = _linkForm.asStateFlow()
     private val _phones = MutableStateFlow(listedPhones())
     /** The shop's phones (docs/02 §8.10); until the platform answers, the ones on the owner's own list. */
     val phones: StateFlow<List<ShopPhone>> = _phones.asStateFlow()
@@ -208,10 +219,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun select(t: Tab) {
+        leaveLink()
         _tab.value = t
         if (t == Tab.MONEY) refreshMoney()
         if (t == Tab.ASSETS) refreshAssets()
         if (t == Tab.DEVICES) refreshPhones()
+        if (t == Tab.SETTINGS && isOwner) viewModelScope.launch { runCatching { authed?.takeIf { it.live }?.let { links.loadProfile(it) } } }
     }
 
     fun dismissMessage() {
@@ -525,6 +538,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val settlements = a.settlements().data
         _money.update { withCash(it.copy(balance = balance, today = today, entries = entries, settlements = settlements)) }
         refreshStanding(a)
+        runCatching { links.refresh(a) } // so do its links
         if (_money.value.period > 1) loadRange(a, _money.value.period)
     }
 
@@ -544,9 +558,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Opens a day's statement: fetched, then checked against the public root on the phone. */
     fun openStatement(s: Settlement) = run {
         val a = authed()
-        val keys = BuildConfig.PLATFORM_KEYS.split(',').map { it.trim() }.filter { it.length == 64 }.toSet()
-        _money.update { it.copy(statement = a.verifiedStatement(s, keys)) }
+        _money.update { it.copy(statement = a.verifiedStatement(s, platformKeys)) }
     }
+
+    /** The keys the platform signs receipts, statements and roots with, as this build knows them. */
+    private val platformKeys = BuildConfig.PLATFORM_KEYS.split(',').map { it.trim() }.filter { it.length == 64 }.toSet()
 
     fun closeStatement() = _money.update { it.copy(statement = null) }
 
@@ -599,6 +615,46 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             throw e
         }
     }
+
+    // ---- payment links ----
+
+    fun writeLink(amount: Money? = null) {
+        _linkForm.value = LinkForm(amount)
+    }
+
+    fun openLink(l: PaymentLink) = run { links.show(authed(), l) }
+
+    fun moreLinks() = run { links.more(authed()) }
+
+    /** Makes the link and signs it with this phone's key, which a finger unlocks before anything is sent. */
+    fun createLink(title: String, amount: String, singleUse: Boolean, days: Int?) = run {
+        links.create(authed(), LinkCreate.typed(title, amount, singleUse, days, LocalDate.now(Brasilia)), settings.merchantRootPub) { unlocker.withKeys { c.vault.load(KeyVault.DEVICE) } }
+        if (_linkForm.value?.amount != null) checkout.nextSale()
+        _linkForm.value = null
+    }
+
+    fun closeLink() = run { links.close(authed()) }
+
+    /** Back from a link to the tab it was opened from. */
+    fun leaveLink() {
+        _linkForm.value = null
+        links.hide()
+    }
+
+    fun renameShop(name: String) = run {
+        links.rename(authed(), name)
+        _message.value = Wording.NAME_CHANGED
+    }
+
+    /** Publishes the profile the owner has read, signed with the root key after a fresh confirmation. */
+    fun publishProfile(p: ProfileContent) = run {
+        links.publish(authed(), p, platformKeys) {
+            unlocker.confirm(UnlockReason.PROFILE)
+            unlocker.withKeys { c.vault.load(KeyVault.ROOT) }
+        }
+    }
+
+    fun withdrawProfile() = run { links.withdraw(authed()) }
 
     // ---- crypto and foreign currency ----
 
@@ -812,6 +868,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _money.value = MoneyState()
         _assets.value = AssetsState()
         investments.forget()
+        links.forget()
+        _linkForm.value = null
     }
 
     private companion object {

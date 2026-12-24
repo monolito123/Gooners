@@ -6,8 +6,12 @@ struct ChargeView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
+        if model.linkOpen, model.tab == .charge { NavigationStack { LinkPage().sunlitBars() } } else { till }
+    }
+
+    private var till: some View {
         let co = model.checkout
-        GeometryReader { geo in
+        return GeometryReader { geo in
             ScrollView {
                 VStack(spacing: 16) {
                     SunlightControl()
@@ -34,7 +38,7 @@ struct ChargeView: View {
             ChargeButton(enabled: !amount.isZero, repeating: last, charge: co.charge, repeatLast: co.repeatLast)
         case let .choosingMethod(amount, methods, cardsOff, offline):
             MethodSheet(amount: amount, methods: methods, cardsOff: cardsOff, offline: offline, sandboxReader: model.sandboxReader,
-                        choose: { co.choose($0, installments: $1) }, back: co.back)
+                        choose: { co.choose($0, installments: $1) }, link: { model.writeLink(amount) }, back: co.back)
         case let .preparing(amount):
             Waiting(amount: amount, title: "Preparando a venda…", detail: nil)
             Button("Cancelar") { co.back() }.quietAction()
@@ -302,6 +306,7 @@ private struct MethodSheet: View {
     let offline: Bool
     let sandboxReader: SandboxCardReader?
     let choose: @MainActor (PayMethod, Int) -> Void
+    let link: @MainActor () -> Void
     let back: @MainActor () -> Void
     @State private var parcelas = 1
 
@@ -343,6 +348,7 @@ private struct MethodSheet: View {
             Text(Wording.cardsOff).font(.footnote).foregroundStyle(Theme.textSecondary).multilineTextAlignment(.center)
             UpdateLink().buttonStyle(.secondary)
         }
+        if !offline { Button("Mandar um link de pagamento") { link() }.quietAction() }
         Button("Voltar") { back() }.quietAction()
     }
 }

@@ -202,7 +202,7 @@ private fun SunlightOffer(accept: () -> Unit, dismiss: () -> Unit) {
 }
 
 @Composable
-private fun Page(content: @Composable () -> Unit) {
+internal fun Page(content: @Composable () -> Unit) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -210,7 +210,7 @@ private fun Page(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun Title(text: String) = Text(text, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+internal fun Title(text: String) = Text(text, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
 
 @Composable
 internal fun Hint(text: String) = Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -383,7 +383,7 @@ private fun HomeScreen(vm: MainViewModel) {
         // On the keypad it stands among the open sales, and a sale under way is left alone.
         if (tab != AppTab.CHARGE) connection?.let { Box(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) { ConnectionCard(it, busy, vm::connect) } }
         Box(Modifier.weight(1f)) {
-            when (tab) {
+            if (!linkPage(vm, busy)) when (tab) {
                 AppTab.CHARGE -> ChargeTab(vm)
                 AppTab.MONEY -> MoneyTab(vm)
                 AppTab.ASSETS -> AssetsTab(vm)
@@ -429,7 +429,7 @@ private fun Amount(m: Money, modifier: Modifier = Modifier, scale: Float = 1f) =
 )
 
 @Composable
-private fun SecondaryButton(text: String, enabled: Boolean = true, onClick: () -> Unit) =
+internal fun SecondaryButton(text: String, enabled: Boolean = true, onClick: () -> Unit) =
     OutlinedButton(onClick, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = Tokens.CtaHeight), border = outlinedBorder(enabled)) { Text(text) }
 
 @Composable
@@ -472,6 +472,7 @@ private fun ChargeTab(vm: MainViewModel) {
                     Hint(Wording.CARDS_OFF)
                     UpdateButton { label, open -> SecondaryButton(label, onClick = open) }
                 }
+                if (!s.offline) TextButton({ vm.writeLink(s.amount) }, Modifier.fillMaxWidth(), border = controlBorder) { Text("Mandar um link de pagamento") }
                 TextButton(co::back, Modifier.fillMaxWidth(), border = controlBorder) { Text("Voltar") }
             }
             is CheckoutState.Preparing -> {
@@ -833,7 +834,7 @@ private val Brasilia = ZoneId.of("America/Sao_Paulo")
 private val HourMinute = DateTimeFormatter.ofPattern("HH:mm")
 
 @Composable
-private fun SectionTitle(text: String) = Text(text, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+internal fun SectionTitle(text: String) = Text(text, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
     modifier = Modifier.padding(top = 8.dp).semantics { heading() })
 
 @Composable
@@ -868,6 +869,7 @@ private fun MoneyTab(vm: MainViewModel) {
             if (d.recent.isNotEmpty()) item { RecentSales(d.recent) }
         }
         if (m.cash.isNotEmpty()) item { CashSales(m.cash, vm::undoCash) }
+        item { LinksCard(vm, busy) }
         item {
             val b = m.balance ?: return@item
             SectionCard {
@@ -1032,7 +1034,7 @@ private fun StandingForm(vm: MainViewModel, now: PayoutTerms?, last: PixDestinat
 
 /** One of a few, in a row that scrolls when it is wider than the phone. */
 @Composable
-private fun <T> Choices(all: List<Pair<T, String>>, chosen: T, choose: (T) -> Unit) =
+internal fun <T> Choices(all: List<Pair<T, String>>, chosen: T, choose: (T) -> Unit) =
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         all.forEach { (v, l) -> ChoiceChip(chosen == v, { choose(v) }, label = { Text(l) }) }
     }
@@ -1373,6 +1375,10 @@ private fun SettingsTab(vm: MainViewModel) = Page {
             sunlight, vm::setSunlightAuto)
     }
     vm.settings.pixCode?.let { CounterCode(it, vm.settings.tradeName) }
+    if (vm.isOwner) {
+        val busy by vm.busy.collectAsStateWithLifecycle()
+        PublicCard(vm, busy)
+    }
     HorizontalDivider()
     Unpair(vm)
     Hint("goonersPAY ${BuildConfig.VERSION_NAME}")
@@ -1386,7 +1392,9 @@ private fun CounterCode(shop: PixCode, name: String) {
     SectionTitle("Código Pix do balcão")
     Hint(Wording.COUNTER_CODE)
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { QrCode(shop.brCode, "QR Code Pix da loja, sem valor", size = 200.dp) }
-    SecondaryButton("Compartilhar para imprimir") { sharePoster(context, name.ifEmpty { shop.merchantName }, shop.brCode) }
+    SecondaryButton("Compartilhar para imprimir") {
+        sharePoster(context, name.ifEmpty { shop.merchantName }, shop.brCode, listOf("Pague com Pix"), listOf("Leia o código no app do seu banco e digite o valor."), "pix-do-balcao.png")
+    }
     TextButton({ context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Pix copia e cola", shop.brCode)) },
         Modifier.fillMaxWidth(), border = controlBorder) { Text("Copiar Pix copia e cola") }
 }

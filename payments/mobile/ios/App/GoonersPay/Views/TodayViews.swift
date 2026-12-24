@@ -69,11 +69,20 @@ extension Theme {
     }
 }
 
-/// A payment's state: a dot and a word on a raised pill.
+/// A payment's state.
 struct StatusChip: View {
     let status: String
     var body: some View {
         let (label, tone) = Today.status(status)
+        WordChip(label: label, tone: tone)
+    }
+}
+
+/// A state: a dot and a word on a raised pill.
+struct WordChip: View {
+    let label: String
+    let tone: Today.Tone
+    var body: some View {
         HStack(spacing: 6) {
             Circle().fill(Theme.tone(tone)).frame(width: 6, height: 6).accessibilityHidden(true)
             Text(label).font(.scale(TypeScale.caption).weight(.semibold))

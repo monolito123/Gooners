@@ -158,7 +158,7 @@ public final class GoonersPayAPI: Sendable {
             throw e
         }
         await reach?.heard(true)
-        guard let out = try? Self.decoder.decode(T.self, from: data) else {
+        guard let out = try? Self.decoder.decode(T.self, from: data.isEmpty ? Data("{}".utf8) : data) else { // empty: done, and nothing to say about it
             throw URLError(.cannotParseResponse) // it says as little as none: what was done is to be asked again
         }
         return out
@@ -500,6 +500,39 @@ public final class GoonersPayAPI: Sendable {
 
         /// Ends a standing payout. The money stays in the balance, so nobody has to confirm it.
         public func stopStandingPayout(_ id: String) async throws -> PayoutSchedule { try await once("/v1/payout-schedules/\(id)/cancel") }
+
+        /// The shop's payment links, the newest first, and those after `cursor` (docs/02 §4.8).
+        public func paymentLinks(after cursor: String? = nil) async throws -> PaymentLinks {
+            try await call("GET", "/v1/payment-links?limit=5" + (cursor.map { "&starting_after=\($0)" } ?? ""))
+        }
+
+        public func paymentLink(_ id: String) async throws -> PaymentLink { try await call("GET", "/v1/payment-links/\(id)") }
+
+        public func createLink(_ link: LinkCreate) async throws -> PaymentLink { try await once("/v1/payment-links", body: encode(link)) }
+
+        public func closeLink(_ id: String) async throws -> PaymentLink { try await once("/v1/payment-links/\(id)/close") }
+
+        /// Hands in a link as this phone's key signed it. The same again changes nothing.
+        public func signLink(_ id: String, _ signed: NostrEvent) async throws -> PaymentLink {
+            try await call("PUT", "/v1/payment-links/\(id)/event", body: encode(signed))
+        }
+
+        /// What the shop shows of itself (docs/02 §8.11).
+        public func publicProfile() async throws -> PublicProfile { try await call("GET", "/v1/merchants/\(session.merchantId)/public-profile") }
+
+        public func choosePublicName(_ name: String) async throws -> PublicProfile { try await changeProfile(PublicProfileUpdate(name: name)) }
+
+        /// Publishes the profile as the root key signed it.
+        public func publishProfile(_ signed: NostrEvent) async throws -> PublicProfile { try await changeProfile(PublicProfileUpdate(event: signed)) }
+
+        private func changeProfile(_ to: PublicProfileUpdate) async throws -> PublicProfile {
+            try await call("PUT", "/v1/merchants/\(session.merchantId)/public-profile", body: encode(to))
+        }
+
+        /// The platform stops answering for the shop's address in Nostr apps. The name and the links stay.
+        public func withdrawProfile() async throws {
+            let _: JSONValue = try await call("DELETE", "/v1/merchants/\(session.merchantId)/public-profile")
+        }
 
         public func uploadJournal(_ entries: [NostrEvent]) async throws -> JournalStatus {
             try await call("POST", "/v1/terminal/journal", body: encode(JournalUpload(entries: entries)))
