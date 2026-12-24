@@ -65,6 +65,7 @@ header.top .who { display: flex; gap: var(--space-sm); align-items: center; }
 .kv dt { color: var(--text-secondary); }
 .kv dd { margin: 0; overflow-wrap: anywhere; }
 code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; overflow-wrap: anywhere; }
+pre { white-space: pre-wrap; }
 
 label { display: block; font-size: 14px; font-weight: 600; margin-bottom: var(--space-xs); }
 input, select, textarea { width: 100%; min-height: var(--size-touch-min); padding: 10px var(--space-md); border-radius: var(--radius-sm); border: 1px solid var(--border);

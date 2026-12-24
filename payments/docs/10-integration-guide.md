@@ -8,12 +8,12 @@ This module is for the developers who connect a partner's systems to the platfor
 
 | Client | Authenticates with | Calls |
 |--------|--------------------|-------|
-| A partner's server | An API key with scopes: `Authorization: Bearer sk_test_…` (sandbox) or `sk_live_…` ([02 §3.1](02-api-reference.md#31-post-oauth2token-partners)) | Every partner route: merchants, payments, refunds, payouts, lists, summaries, webhooks, compliance |
+| A partner's server | An API key with scopes: `Authorization: Bearer sk_test_…` (sandbox) or `sk_live_…` ([02 §3.1](02-api-reference.md#31-post-oauth2token-partners)); and its own signature on what takes money out of a merchant ([§5](#5-signing-what-sends-money-out)) | Every partner route: merchants, payments, refunds, payouts, lists, summaries, webhooks, compliance |
 | The merchant apps | A 15-minute session from a NIP-98 login, bound to a DPoP key in the phone's hardware ([02 §3.2](02-api-reference.md#32-post-v1authnostr-merchant-apps)) | Their own merchant only |
 | Terminals | A certificate issued after attestation | Card-present authorizations |
 | The partner's webhook receiver | Verifies the platform's signature ([§4](#4-webhooks)) | Receives events |
 
-Keys never go into an app or a browser that someone else controls: a merchant's phone logs in with its own key, and the web console asks for the key each session and keeps it in memory only.
+Keys never go into an app or a browser that someone else controls: a merchant's phone logs in with its own key, and the web console asks for the key each session and keeps it in memory only. What the console signs payouts with is made in the browser and cannot be read out of it.
 
 ---
 
@@ -109,12 +109,62 @@ Both are run by `npm run check` against the signed test vector of [02 §10.1](02
 
 - **Answer fast.** Return `2xx` within 10 seconds and do the work afterwards; anything else is retried after 5 s, 30 s, 2 min, 10 min, 1 h and then every 3 h, for 72 hours.
 - **Deduplicate** on `webhook-id`: delivery is at least once.
-- **Recover** what you missed with `POST /v1/webhook-endpoints/{id}/replay` (up to 30 days), or read the lists ([§5](#5-the-rules-every-integration-follows)).
+- **Recover** what you missed with `POST /v1/webhook-endpoints/{id}/replay` (up to 30 days), or read the lists ([§6](#6-the-rules-every-integration-follows)).
 - **Rotate** the secret with `POST /v1/webhook-endpoints/{id}/rotate-secret`: both secrets sign during the overlap, so you can deploy the new one at your own pace.
 
 ---
 
-## 5. The rules every integration follows
+## 5. Signing what sends money out
+
+Payouts, crypto withdrawals, payments abroad, transfers and enrollment codes need your server's signature beside the API key: in production always, in the sandbox once you have a signing key ([02 §1.7](02-api-reference.md#17-signed-requests)). An API key that leaks then moves no money.
+
+Make the pair as the reference shows, send operations the public half, and have them hear its ID from you on the phone. Your own sandbox takes it from standard input:
+
+```bash
+docker compose exec -T platform platform signing-key -tenant 00000000-0000-4000-8000-000000000001 \
+  -name my-server -key - -reason "my own sandbox" -actor me@example.com < signing.pub.pem
+```
+
+Then send these three headers with each of those requests:
+
+```js
+// The headers that sign a request which sends money out (RFC 9421). privateKey is your server's key
+// (PEM, Ed25519 or ECDSA P-256), body the exact text you send, now the time in seconds.
+import { createHash, createPrivateKey, createPublicKey, sign } from 'node:crypto';
+
+export function signatureHeaders(privateKey, { method, url, body, idempotencyKey }, now = Math.floor(Date.now() / 1000)) {
+  const key = createPrivateKey(privateKey);
+  const spki = createPublicKey(key).export({ type: 'spki', format: 'der' });
+  const id = 'sig_' + createHash('sha256').update(spki).digest('hex').slice(0, 32);
+  const { host, pathname } = new URL(url);
+  const digest = `sha-256=:${createHash('sha256').update(body).digest('base64')}:`;
+  const params = `("@method" "@authority" "@path" "content-digest" "idempotency-key");created=${now};keyid="${id}"`;
+  const base = Buffer.from([
+    `"@method": ${method}`, `"@authority": ${host}`, `"@path": ${pathname}`,
+    `"content-digest": ${digest}`, `"idempotency-key": ${idempotencyKey}`, `"@signature-params": ${params}`,
+  ].join('\n'));
+  const value = key.asymmetricKeyType === 'ed25519' ? sign(null, base, key) : sign('sha256', base, { key, dsaEncoding: 'ieee-p1363' });
+  return { 'Content-Digest': digest, 'Signature-Input': `sig1=${params}`, Signature: `sig1=:${value.toString('base64')}:` };
+}
+```
+
+`npm run check` runs this code and compares it with the reference's example. A server in Go imports `github.com/monolito123/Gooners/payments/platform/pkg/httpsig` and calls `httpsig.Sign(request, body, key, time.Now())`, where the key is a `crypto.Signer`, so it can live in an HSM. Any library for RFC 9421 does as well: cover the five parts that `Accept-Signature` names.
+
+When the platform answers `403 signature_required`:
+
+| `detail` says | Look at |
+|---------------|---------|
+| `the request is not signed` | The three headers did not arrive. A proxy of yours may drop them |
+| `no active signing key has the ID` | The key was not registered, was revoked, or belongs to another environment: `GET /v1/signing-keys` |
+| `more than 5m0s from this server's clock` | Your server's clock, or a request that waited in a queue: sign when you send |
+| `the sha-256 is not the one of the body received` | You signed one serialization of the JSON and sent another: serialize once, sign and send that text |
+| `does not verify` | Compare `signature_base` in the answer with the text you signed. Often it is the address: sign the one you call, not your proxy's |
+
+Sign every retry anew, with the same `Idempotency-Key`. The Postman collection does not sign: try these requests there while your sandbox has no signing key.
+
+---
+
+## 6. The rules every integration follows
 
 | Rule | What to do |
 |------|-----------|
@@ -132,7 +182,7 @@ Reconcile every day: `GET /v1/settlements` gives each merchant's signed daily st
 
 ---
 
-## 6. How the contract stays true
+## 7. How the contract stays true
 
 The OpenAPI file is the contract, and CI holds the platform to it on every change:
 
@@ -143,20 +193,21 @@ The OpenAPI file is the contract, and CI holds the platform to it on every chang
 
 ---
 
-## 7. Going live
+## 8. Going live
 
 The partner's side:
 
 1. A live key (`platform apikey -live`, issued by the operator) with the narrowest scopes, kept in a secret manager. Keys expire after a year by default: issue the next one before (`goonerspay_api_keys_expiring_14d` warns the operator).
 2. Webhook endpoints on public `https` (production refuses others), the secret in a secret manager, the verifier above.
 3. Idempotency keys stored with every write, retries with backoff, `Request-Id` in your logs.
-4. A daily reconciliation against settlements and entries.
+4. A signing key registered by operations, its private half in a secret manager or HSM ([§5](#5-signing-what-sends-money-out)). Production takes no payout, withdrawal, payment abroad, transfer or enrollment code without it.
+5. A daily reconciliation against settlements and entries.
 
-The platform's side is the operator's: `platform integrations` lists every external API the platform talks to and how ready each is, and `-strict` exits non-zero until everything production needs is live. Production refuses to start without them anyway ([§8](#8-the-providers-behind-the-platform)).
+The platform's side is the operator's: `platform integrations` lists every external API the platform talks to and how ready each is, and `-strict` exits non-zero until everything production needs is live. Production refuses to start without them anyway ([§9](#9-the-providers-behind-the-platform)).
 
 ---
 
-## 8. The providers behind the platform
+## 9. The providers behind the platform
 
 Every external dependency sits behind an interface with a simulator for the sandbox and an adapter for the real provider. [`integration/integration-points.md`](../integration/integration-points.md) lists each one with the exact place it plugs into the code, what exists and what remains to build. `platform integrations` reports each from the environment alone, and production refuses to start without the ones it marks required:
 

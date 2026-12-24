@@ -76,7 +76,7 @@ func (s *Service) GetPayout(ctx context.Context, tenantID, id string) (*Payout, 
 }
 
 // ExecutePayout advances the quoted receivables, debits the wallet and sends the Pix.
-func (s *Service) ExecutePayout(ctx context.Context, tenantID, quoteID string) (*Payout, error) {
+func (s *Service) ExecutePayout(ctx context.Context, tenantID, quoteID string, by Order) (*Payout, error) {
 	if s.payout == nil {
 		return nil, fmt.Errorf("%w: payout bank", ErrDisabled)
 	}
@@ -168,9 +168,11 @@ func (s *Service) ExecutePayout(ctx context.Context, tenantID, quoteID string) (
 	// The wallet is debited together with the payout's row: from here on it is paid or given back.
 	id, net := ids.New("po"), amount-fees
 	_, err = s.postAlso(ctx, tenantID, "payout:"+id, "payout_send", id, ledger.PayoutSend(merchantID, net, 0), func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `INSERT INTO payouts (id, tenant_id, merchant_id, quote_id, amount, status, created_at) VALUES ($1, $2, $3, $4, $5, 'processing', $6)`,
-			id, tenantID, merchantID, quoteID, net, s.cfg.Now())
-		return err
+		if _, err := tx.Exec(ctx, `INSERT INTO payouts (id, tenant_id, merchant_id, quote_id, amount, status, created_at) VALUES ($1, $2, $3, $4, $5, 'processing', $6)`,
+			id, tenantID, merchantID, quoteID, net, s.cfg.Now()); err != nil {
+			return err
+		}
+		return audit(ctx, tx, tenantID, by.Actor, "payout.order", id, by.detail(map[string]any{"merchant_id": merchantID, "amount": net}))
 	})
 	if err != nil {
 		return nil, err

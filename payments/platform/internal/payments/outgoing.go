@@ -42,6 +42,7 @@ type outgoing struct {
 	to                   destination
 	ref, txid, reason    string
 	askedAt              time.Time
+	by                   Order // who asked for it, while it is sent
 }
 
 // destination is where a transfer goes: an address, or a bank account.
@@ -138,9 +139,11 @@ func (s *Service) send(ctx context.Context, t *outgoing) (*outgoing, error) {
 	}
 	t.askedAt, t.status = s.cfg.Now(), OutgoingProcessing
 	posted, err := s.postAlso(ctx, t.tenant, names.key+":"+t.id, names.typ, t.id, t.taken(), func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `INSERT INTO asset_transfers (id, tenant_id, merchant_id, kind, venue, asset, units, fee_units, destination, status, value_brl, created_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'processing', $10, $11)`, t.id, t.tenant, t.merchant, t.kind, t.venue, t.asset, t.units, t.fee, to, t.value, t.askedAt)
-		return err
+		if _, err := tx.Exec(ctx, `INSERT INTO asset_transfers (id, tenant_id, merchant_id, kind, venue, asset, units, fee_units, destination, status, value_brl, created_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'processing', $10, $11)`, t.id, t.tenant, t.merchant, t.kind, t.venue, t.asset, t.units, t.fee, to, t.value, t.askedAt); err != nil {
+			return err
+		}
+		return audit(ctx, tx, t.tenant, t.by.Actor, names.typ+".order", t.id, t.by.detail(map[string]any{"merchant_id": t.merchant, "asset": t.asset, "units": t.units}))
 	})
 	if err != nil {
 		return nil, err
@@ -372,6 +375,7 @@ type CryptoWithdrawalRequest struct {
 	BeneficiaryVASP                                                    *travelrule.VASP
 	// Key identifies the request (the caller's Idempotency-Key): made again, it finds the first.
 	Key string
+	By  Order
 }
 
 func (t *outgoing) withdrawal() *CryptoWithdrawal {
@@ -431,7 +435,7 @@ func (s *Service) WithdrawCrypto(ctx context.Context, tenantID string, r CryptoW
 		return nil, invalid("amount: a positive %s amount", a.Code)
 	}
 	t := &outgoing{id: requestID("cw", tenantID, r.Key), tenant: tenantID, merchant: r.MerchantID, kind: "crypto", asset: a.Code, units: units, fee: cryptoNetworkFees[a.Code+"/"+r.Network],
-		to: destination{Network: r.Network, Address: r.Address, Memo: r.Memo, Type: r.DestinationType}}
+		to: destination{Network: r.Network, Address: r.Address, Memo: r.Memo, Type: r.DestinationType}, by: r.By}
 	if was, err := s.askedBefore(ctx, t); err != nil {
 		return nil, err
 	} else if was != nil {
@@ -497,6 +501,7 @@ type PayoutAbroad struct {
 	Beneficiary                             fx.Beneficiary
 	// Key identifies the request (the caller's Idempotency-Key): made again, it finds the first.
 	Key string
+	By  Order
 }
 
 func (t *outgoing) payout() *InternationalPayout {
@@ -538,7 +543,7 @@ func (s *Service) PayAbroad(ctx context.Context, tenantID string, r PayoutAbroad
 		return nil, invalid("reference is limited to 35 characters")
 	}
 	t := &outgoing{id: requestID("ip", tenantID, r.Key), tenant: tenantID, merchant: r.MerchantID, kind: "fx", venue: s.fx.Name(), asset: a.Code, units: units, fee: fxPayoutFees[a.Code],
-		to: destination{Beneficiary: r.Beneficiary, Reference: r.Reference}}
+		to: destination{Beneficiary: r.Beneficiary, Reference: r.Reference}, by: r.By}
 	if was, err := s.askedBefore(ctx, t); err != nil {
 		return nil, err
 	} else if was != nil {

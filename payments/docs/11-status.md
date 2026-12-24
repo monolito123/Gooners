@@ -8,9 +8,9 @@ Every feature the specification describes, one row each: whether it exists, and 
 
 | State | Features | What it means |
 |-------|---------:|---------------|
-| **Built** | 48 | The code exists and tests exercise it. In the sandbox it runs against simulators; the last column says what the real thing needs |
+| **Built** | 49 | The code exists and tests exercise it. In the sandbox it runs against simulators; the last column says what the real thing needs |
 | **Partly** | 2 | Part of it works. The last column names the rest |
-| **To build** | 14 | Specified, no code yet, and nobody outside the project is needed |
+| **To build** | 13 | Specified, no code yet, and nobody outside the project is needed |
 | **Waiting** | 8 | It cannot be finished here: a contract, a licence, hardware, a certificate or real data has to come first |
 | **Later** | 7 | Planned for Phases 2 and 3 of the [roadmap](08-roadmap-risks.md#1-phases) |
 | **Total** | 79 | |
@@ -19,7 +19,7 @@ A row is a feature, not an amount of work: "Built" counts the ledger and a sound
 
 Two other measures:
 
-- **The API.** The contract has 92 operations. 89 are built and exercised by tests; 3 are marked planned (two for stored cards, one for sub-ledger accounts).
+- **The API.** The contract has 93 operations. 90 are built and exercised by tests; 3 are marked planned (two for stored cards, one for sub-ledger accounts).
 - **Connections to the outside world.** Of the 35 [integration points](../integration/integration-points.md#1-at-a-glance), 21 are fully built, 7 partly, 4 speak a contract that needs a translator to the chosen provider, 2 are files people move, and 1 (online card payments) is missing.
 
 **Nothing here has touched real money.** No sponsor, bank, card network or store has been connected yet. Before a first real sale come the contracts and credentials in the last column, the deployment, the certification tests and an independent penetration test ([08 §2](08-roadmap-risks.md#2-certification-and-licensing), [security assessment §4](../integration/security-assessment.md#4-residual-risks-and-next-steps)).
@@ -142,7 +142,7 @@ Two other measures:
 | Feature | Spec | State | What is left |
 |---------|------|-------|--------------|
 | Partner API: idempotency, versions, errors, rate limits, tokens bound to a certificate | [02 §1–3](02-api-reference.md#1-conventions) | Built | |
-| Payouts signed by the partner's own server, so that a leaked API key moves no money | [02 §1.2](02-api-reference.md#12-authentication) | To build | |
+| Payouts, transfers and pairing codes signed by the partner's own server, so that a leaked API key moves no money, and a record of who ordered each | [02 §1.7](02-api-reference.md#17-signed-requests) | Built | |
 | Signed webhooks with retries and replay | [02 §10](02-api-reference.md#10-webhooks) | Built | |
 | Web console, integration guide, Postman collection | [10](10-integration-guide.md) | Built | |
 | Card vault, reader keys in a payment HSM, receipt keys in a separate signer | [04 §4.2](04-serverless-backend.md#42-key-management) | Built | The key ceremonies |

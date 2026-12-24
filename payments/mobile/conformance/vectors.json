@@ -337,6 +337,21 @@
     }
   ],
   "generated_by": "payments/platform/cmd/conformance",
+  "http_signature": {
+    "base": "\"@method\": POST\n\"@authority\": api.goonerspay.example\n\"@path\": /v1/payouts\n\"content-digest\": sha-256=:BvKIrqXZccNH5p1kN4RT5947pPDTRUiZ4+KtlabsPL4=:\n\"idempotency-key\": 0b9f6f0e-3a51-4c7e-8d24-91f5b6a7c3d2\n\"@signature-params\": (\"@method\" \"@authority\" \"@path\" \"content-digest\" \"idempotency-key\");created=1793295968;keyid=\"sig_34571606cb7a0d71be377e671ddcccae\"",
+    "body": "{\"quote_id\":\"pq_01JBK7F6G7H8J9K0M1M2N3P4Q5\"}",
+    "created": 1793295968,
+    "headers": {
+      "Content-Digest": "sha-256=:BvKIrqXZccNH5p1kN4RT5947pPDTRUiZ4+KtlabsPL4=:",
+      "Signature": "sig1=:qzYIZRRF/+icGQ/b5FThctLzxA7N1JcddO4hmZOrHHhH0z4yp2IzteNgt+OW8KUMaf5oUM205SAb8zwRqvCPDg==:",
+      "Signature-Input": "sig1=(\"@method\" \"@authority\" \"@path\" \"content-digest\" \"idempotency-key\");created=1793295968;keyid=\"sig_34571606cb7a0d71be377e671ddcccae\""
+    },
+    "idempotency_key": "0b9f6f0e-3a51-4c7e-8d24-91f5b6a7c3d2",
+    "key_id": "sig_34571606cb7a0d71be377e671ddcccae",
+    "method": "POST",
+    "private_key": "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIJ+DYvh6SEqVTm50DFtMDoQikTmiCqirVv9mWG9qfSnF\n-----END PRIVATE KEY-----\n",
+    "url": "https://api.goonerspay.example/v1/payouts"
+  },
   "journal": {
     "device_role": "merchant-device-android",
     "entries": [
@@ -740,5 +755,5 @@
       "secret": "0aff124877e6b471af4a053f71074bfe23f09f8ab523072c035373a505efadc5"
     }
   ],
-  "warning": "PUBLIC TEST VECTORS. Every secret here is derived from a public label. Never use any of them for anything real."
+  "warning": "PUBLIC TEST VECTORS. Every secret here is derived from a public label or printed in a standard. Never use any of them for anything real."
 }

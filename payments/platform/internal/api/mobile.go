@@ -254,49 +254,13 @@ func (s *Server) stopDevice(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, d)
 }
 
-// presentRoutes are what a phone's session does only with somebody at the phone: sending money out
-// of the merchant, and stopping another of its phones. The request carries the device key's
-// signature over itself, which the phone makes only behind a finger, a face or the screen lock, so
-// a phone taken while it was unlocked does neither. Nor does one whose key may have been copied.
-var presentRoutes = map[string]bool{
-	"POST /v1/payouts":                                true,
-	"POST /v1/crypto/withdrawals":                     true,
-	"POST /v1/international/payouts":                  true,
-	"POST /v1/merchants/{id}/devices/{device}/revoke": true,
-}
-
-// present holds a phone's session to that signature. It runs before the idempotency check: a
-// refused proof is no answer to the request.
-func (s *Server) present(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		p := from(r.Context())
-		if p.sessionID == "" || r.PathValue("device") == p.deviceID { // a partner's server; a phone that leaves
-			next(w, r)
-			return
-		}
-		if p.forked {
-			problem(w, r, http.StatusForbidden, "device-in-doubt", "This phone cannot confirm anything", "it signed two different journals, so its key may have been copied; pair it again, or use another phone of the merchant's")
-			return
-		}
-		body, ok := readBody(w, r)
-		if !ok {
-			return
-		}
-		if err := mobileauth.VerifyStepUp(r.Header.Get(mobileauth.StepUpHeader), r.Method, s.requestURL(r), body, r.Header.Get("Idempotency-Key"), p.devicePub, time.Now()); err != nil {
-			problem(w, r, http.StatusForbidden, "step-up-required", "Somebody has to confirm this on the phone", err.Error())
-			return
-		}
-		next(w, r)
-	}
-}
-
 func (s *Server) createEnrollmentCode(w http.ResponseWriter, r *http.Request) {
 	p := from(r.Context())
 	if !owns(p, r.PathValue("id")) {
 		notYours(w, r)
 		return
 	}
-	c, err := s.svc.CreateEnrollmentCode(r.Context(), p.tenantID, r.PathValue("id"), p.actor())
+	c, err := s.svc.CreateEnrollmentCode(r.Context(), p.tenantID, r.PathValue("id"), p.order())
 	if err != nil {
 		s.fail(w, r, err)
 		return

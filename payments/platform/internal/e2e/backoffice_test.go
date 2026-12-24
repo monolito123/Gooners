@@ -3,6 +3,8 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -21,6 +23,7 @@ import (
 	"github.com/monolito123/Gooners/payments/platform/internal/kyb"
 	"github.com/monolito123/Gooners/payments/platform/internal/oidc/oidctest"
 	"github.com/monolito123/Gooners/payments/platform/internal/payments"
+	"github.com/monolito123/Gooners/payments/platform/pkg/httpsig"
 	"github.com/monolito123/Gooners/payments/platform/pkg/nostr"
 )
 
@@ -284,6 +287,21 @@ func TestBackOffice(t *testing.T) {
 	st.callAs(leaked, "GET", "/v1/payment-intents", nil, 200)
 	do(ops, "POST", base+"/api-keys/"+leakedID+"/revoke", map[string]any{"reason": "key in a public log"}, 200)
 	st.callAs(leaked, "GET", "/v1/payment-intents", nil, 401)
+	// A partner's signing key: its ID first, for the partner to confirm, and only then the key.
+	_, ed, _ := ed25519.GenerateKey(rand.Reader)
+	look := do(ops, "POST", base+"/signing-keys", map[string]any{"public_key": publicPEM(t, ed), "dry_run": true}, 200)
+	if id, _ := httpsig.KeyID(ed.Public()); look["id"] != id || look["algorithm"] != "ed25519" || len(do(ops, "GET", base+"/signing-keys", nil, 200)["data"].([]any)) != 0 {
+		t.Fatalf("a look at a key: %v", look)
+	}
+	signer := map[string]any{"name": "servidor de repasses", "public_key": publicPEM(t, ed)}
+	do(ops, "POST", base+"/signing-keys", signer, 422)
+	signer["verification"] = "called the number on file; Ana read the same ID"
+	do(ops, "POST", base+"/signing-keys", signer, 201)
+	do(ops, "POST", base+"/signing-keys", signer, 409)
+	do(ops, "POST", base+"/signing-keys/"+str(look["id"])+"/revoke", map[string]any{"reason": "server replaced"}, 200)
+	if l := do(ops, "GET", base+"/signing-keys", nil, 200)["data"].([]any); len(l) != 1 || l[0].(map[string]any)["revoked"] != true || l[0].(map[string]any)["name"] != "servidor de repasses" {
+		t.Fatalf("signing keys: %v", l)
+	}
 	_, term := st.call("POST", "/v1/terminals", map[string]any{"merchant_id": clean, "type": "mpoc_cots"}, 201)
 	if tm := do(ops, "POST", base+"/terminals/"+strings.ToLower(term["terminal_id"].(string))+"/revoke", map[string]any{"reason": "reported stolen, ticket 512"}, 200); tm["status"] != "revoked" {
 		t.Fatal(tm)

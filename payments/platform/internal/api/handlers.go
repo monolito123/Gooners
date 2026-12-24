@@ -710,7 +710,7 @@ func (s *Server) createTransfer(w http.ResponseWriter, r *http.Request) {
 	}
 	p := from(r.Context())
 	t, err := s.svc.CreateTransfer(r.Context(), p.tenantID, payments.TransferInput{FromAccount: in.FromAccount, ToAccount: in.ToAccount, Amount: in.Amount,
-		Description: in.Description}, r.Header.Get("Idempotency-Key"), p.actor())
+		Description: in.Description}, r.Header.Get("Idempotency-Key"), p.order())
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -772,7 +772,8 @@ func (s *Server) payout(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	if p := from(r.Context()); p.merchantID != "" {
+	p := from(r.Context())
+	if p.merchantID != "" {
 		m, err := s.svc.QuoteMerchant(r.Context(), p.tenantID, in.QuoteID)
 		if err != nil {
 			s.fail(w, r, err)
@@ -783,7 +784,7 @@ func (s *Server) payout(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	po, err := s.svc.ExecutePayout(r.Context(), from(r.Context()).tenantID, in.QuoteID)
+	po, err := s.svc.ExecutePayout(r.Context(), p.tenantID, in.QuoteID, p.order())
 	if err != nil {
 		s.fail(w, r, err)
 		return

@@ -579,6 +579,43 @@ if (webDirs.length) {
     "a dispute's statuses, reasons and recommendations each have their words in the consoles, and no others");
 }
 
+// ---------------------------------------------------------------- 6g. Signed requests
+// What takes money out of a merchant is signed by the partner's server (02 §1.7). One example, made in
+// Go with the key RFC 9421 prints for tests: the reference, the guide's code and the web console agree.
+if (existsSync(vecFile) && webDirs.length) {
+  section('6g. HTTP Message Signatures (RFC 9421)');
+  const s = JSON.parse(readFileSync(vecFile, 'utf8')).http_signature;
+  const { createPrivateKey, createPublicKey, generateKeyPairSync, verify } = await import('node:crypto');
+  const value = (headers) => Buffer.from(/^sig1=:([A-Za-z0-9+/=]+):$/.exec(headers.Signature)[1], 'base64');
+  const request = { method: s.method, url: s.url, body: s.body, idempotencyKey: s.idempotency_key };
+  check(verify(null, Buffer.from(s.base), createPublicKey(createPrivateKey(s.private_key)), value(s.headers)), 'the example verifies with the key of RFC 9421 B.1.4');
+  const reference = docs.find((d) => d.rel.endsWith('02-api-reference.md')).text;
+  const shown = codeBlocks(reference, 'http').find((b) => b.includes('Signature-Input:')) || '';
+  check(shown.startsWith(`${s.method} ${new URL(s.url).pathname} HTTP/1.1\nHost: ${new URL(s.url).host}\n`) && shown.trimEnd().endsWith(`\n\n${s.body}`) && shown.includes(`\nIdempotency-Key: ${s.idempotency_key}\n`)
+    && Object.entries(s.headers).every(([k, v]) => shown.includes(`\n${k}: ${v}\n`)) && codeBlocks(reference, 'text').includes(s.base + '\n'), '02 §1.7 shows it, header by header, and the text it signs');
+  const guide = codeBlocks(docs.find((d) => d.rel.endsWith('10-integration-guide.md')).text, 'js').find((b) => b.includes('export function signatureHeaders'));
+  if (guide) {
+    const { signatureHeaders } = await import('data:text/javascript,' + encodeURIComponent(guide));
+    check(JSON.stringify(signatureHeaders(s.private_key, request, s.created)) === JSON.stringify(Object.fromEntries(['Content-Digest', 'Signature-Input', 'Signature'].map((k) => [k, s.headers[k]]))), '10 §5: the JavaScript signer makes the same headers');
+    const p256 = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+    const h = signatureHeaders(p256.privateKey.export({ type: 'pkcs8', format: 'pem' }), request, s.created);
+    const signed = s.base.replaceAll(s.key_id, /keyid="(sig_[0-9a-f]{32})"/.exec(h['Signature-Input'])[1]);
+    check(verify('sha256', Buffer.from(signed), { key: p256.publicKey, dsaEncoding: 'ieee-p1363' }, value(h)), '10 §5: and an ECDSA P-256 key signs too');
+  } else bad('10 §5: no JavaScript signer found');
+  const web = await import(join(webDirs[0], 'signing.js'));
+  const { host, pathname } = new URL(s.url);
+  const sent = { method: s.method, authority: host, path: pathname, body: s.body, idempotencyKey: s.idempotency_key };
+  const covers = await web.signatureBase(sent, s.key_id, s.created);
+  check(covers.base === s.base && covers.digest === s.headers['Content-Digest'] && `sig1=${covers.params}` === s.headers['Signature-Input']
+    && await web.keyId(createPublicKey(s.private_key).export({ type: 'spki', format: 'der' })) === s.key_id, "the web console's signing.js covers the same text and names keys the same way");
+  const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
+  const spki = Buffer.from(await crypto.subtle.exportKey('spki', pair.publicKey));
+  const own = { id: await web.keyId(spki), privateKey: pair.privateKey };
+  const h = await web.sign(own, sent, s.created * 1000);
+  check(createPublicKey(web.pem(spki)).equals(createPublicKey({ key: spki, format: 'der', type: 'spki' }))
+    && verify('sha256', Buffer.from((await web.signatureBase(sent, own.id, s.created)).base), { key: createPublicKey(web.pem(spki)), dsaEncoding: 'ieee-p1363' }, value(h)), "a browser's key signs, and its public half exports as PEM");
+}
+
 // ---------------------------------------------------------------- 6d. Web console formats and charts
 // format.js holds the console's amount parsers and its sales chart model: the same rules and
 // cases as Money.parseReais and Today in the Kotlin and Swift cores (TodayTest, TodayTests).

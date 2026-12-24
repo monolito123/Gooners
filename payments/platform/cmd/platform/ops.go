@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,6 +45,9 @@ var opsCommands = map[string]func(context.Context, []string) error{
 	"oauth-client":        oauthClient,
 	"oauth-client-list":   oauthClientList,
 	"oauth-client-revoke": oauthClientRevoke,
+	"signing-key":         signingKey,
+	"signing-key-list":    signingKeyList,
+	"signing-key-revoke":  signingKeyRevoke,
 	"disputes-import":     disputesImport,
 	"disputes-list":       disputesList,
 	"dispute-show":        disputeShow,
@@ -531,6 +535,74 @@ func oauthClientRevoke(ctx context.Context, args []string) error {
 	}
 	return withService(ctx, func(svc *payments.Service) error {
 		return svc.RevokeOAuthClient(ctx, *o.tenant, id, *o.reason, *o.actor)
+	})
+}
+
+// signingKey registers the public key a partner signs with whatever sends money out (docs/02 §1.7).
+// Without -reason it only shows the key's ID, for the partner to confirm.
+func signingKey(ctx context.Context, args []string) error {
+	var name, file string
+	o, err := newOps("signing-key", args, func(fs *flag.FlagSet) {
+		fs.StringVar(&name, "name", "", "what the partner signs with it")
+		fs.StringVar(&file, "key", "", "file with the partner's public key (PEM: Ed25519 or ECDSA P-256), or - for standard input")
+	})
+	if err != nil {
+		return err
+	}
+	var b []byte
+	if file == "-" { // a container's user may not open /dev/stdin
+		b, err = io.ReadAll(os.Stdin)
+	} else {
+		b, err = os.ReadFile(file) // #nosec G304 -- operator command, file named on its command line
+	}
+	if err != nil {
+		return err
+	}
+	if *o.reason == "" {
+		k, err := payments.ReadSigningKey(string(b))
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(os.Stderr, "Nothing was registered. The key's ID is %s: have the partner read theirs to you, over a number you already had, and say in -reason how they did.\n", k.ID)
+		return nil
+	}
+	if err := o.requireActor(ctx); err != nil {
+		return err
+	}
+	return withService(ctx, func(svc *payments.Service) error {
+		k, err := svc.RegisterSigningKey(ctx, *o.tenant, name, string(b), *o.reason, *o.actor)
+		if err != nil {
+			return err
+		}
+		return printJSON(k)
+	})
+}
+
+func signingKeyList(ctx context.Context, args []string) error {
+	o, err := newOps("signing-key-list", args, nil)
+	if err != nil {
+		return err
+	}
+	return withService(ctx, func(svc *payments.Service) error {
+		ks, err := svc.ListSigningKeys(ctx, *o.tenant)
+		if err != nil {
+			return err
+		}
+		return printJSON(ks)
+	})
+}
+
+func signingKeyRevoke(ctx context.Context, args []string) error {
+	var id string
+	o, err := newOps("signing-key-revoke", args, func(fs *flag.FlagSet) { fs.StringVar(&id, "id", "", "key ID (sig_…, from signing-key-list)") })
+	if err != nil {
+		return err
+	}
+	if err := o.requireActor(ctx); err != nil {
+		return err
+	}
+	return withService(ctx, func(svc *payments.Service) error {
+		return svc.RevokeSigningKey(ctx, *o.tenant, id, *o.reason, *o.actor)
 	})
 }
 

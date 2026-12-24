@@ -61,7 +61,7 @@ func TestTransfers(t *testing.T) {
 	if _, err := st.pool.Exec(ctx, `DELETE FROM transfers WHERE id = $1`, tr["id"]); err != nil {
 		t.Fatal(err)
 	}
-	if t2, err := st.svc.CreateTransfer(ctx, tenant, payments.TransferInput{FromAccount: sellerAcc, ToAccount: marketAcc, Amount: 1500, Description: "comissão de outubro"}, key, "api:test"); err != nil ||
+	if t2, err := st.svc.CreateTransfer(ctx, tenant, payments.TransferInput{FromAccount: sellerAcc, ToAccount: marketAcc, Amount: 1500, Description: "comissão de outubro"}, key, payments.Order{Actor: "api:test"}); err != nil ||
 		t2.ID != tr["id"] || t2.JournalID != tr["journal_id"] || available(sellerAcc) != before-1500 {
 		t.Fatalf("recovering after a crash: %+v %v", t2, err)
 	}

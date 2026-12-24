@@ -76,6 +76,9 @@ func (s *Server) routes(mux *http.ServeMux) {
 	api("POST /ops/api/tenants/{tenant}/recon-exceptions/{id}/resolve", s.resolveReconException)
 	api("GET /ops/api/tenants/{tenant}/api-keys", s.apiKeys)
 	api("POST /ops/api/tenants/{tenant}/api-keys/{id}/revoke", s.revokeAPIKey)
+	api("GET /ops/api/tenants/{tenant}/signing-keys", s.signingKeys)
+	api("POST /ops/api/tenants/{tenant}/signing-keys", s.registerSigningKey)
+	api("POST /ops/api/tenants/{tenant}/signing-keys/{id}/revoke", s.revokeSigningKey)
 	api("POST /ops/api/tenants/{tenant}/terminals/{id}/revoke", s.revokeTerminal)
 	api("POST /ops/api/tenants/{tenant}/devices/{id}/revoke", s.revokeDevice)
 }
@@ -549,6 +552,64 @@ func (s *Server) revokeAPIKey(w http.ResponseWriter, r *http.Request, op *operat
 		return
 	}
 	if err := s.svc.RevokeAPIKey(r.Context(), r.PathValue("tenant"), r.PathValue("id"), why, op.Email); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"id": r.PathValue("id"), "revoked": true})
+}
+
+func (s *Server) signingKeys(w http.ResponseWriter, r *http.Request, _ *operator) {
+	l, err := s.svc.ListSigningKeys(r.Context(), r.PathValue("tenant"))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, page[payments.SigningKey]{l, false})
+}
+
+// registerSigningKey takes a partner's public key, once the partner confirmed the ID that a
+// dry run shows.
+func (s *Server) registerSigningKey(w http.ResponseWriter, r *http.Request, op *operator) {
+	var in struct {
+		Name         string
+		PublicKey    string `json:"public_key"`
+		Verification string
+		DryRun       bool `json:"dry_run"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if in.DryRun {
+		k, err := payments.ReadSigningKey(in.PublicKey)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, k)
+		return
+	}
+	how, ok := reason(w, r, "verification", in.Verification)
+	if !ok {
+		return
+	}
+	k, err := s.svc.RegisterSigningKey(r.Context(), r.PathValue("tenant"), in.Name, in.PublicKey, how, op.Email)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, k)
+}
+
+func (s *Server) revokeSigningKey(w http.ResponseWriter, r *http.Request, op *operator) {
+	var in struct{ Reason string }
+	if !decode(w, r, &in) {
+		return
+	}
+	why, ok := reason(w, r, "reason", in.Reason)
+	if !ok {
+		return
+	}
+	if err := s.svc.RevokeSigningKey(r.Context(), r.PathValue("tenant"), r.PathValue("id"), why, op.Email); err != nil {
 		s.fail(w, r, err)
 		return
 	}

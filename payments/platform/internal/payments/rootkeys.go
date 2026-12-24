@@ -339,7 +339,7 @@ func (s *Service) RootRebindCode(ctx context.Context, tenantID, id, actor string
 	if r.Status != rebindApproved {
 		return nil, fmt.Errorf("%w: a replacement gets its code once approved; this one is %s", ErrConflict, r.Status)
 	}
-	return s.newEnrollmentCode(ctx, tenantID, r.MerchantID, id, actor)
+	return s.newEnrollmentCode(ctx, tenantID, r.MerchantID, id, Order{Actor: actor})
 }
 
 // openRebind is a merchant's replacement in progress, nil when there is none.

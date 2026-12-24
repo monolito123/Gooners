@@ -115,9 +115,10 @@ func (s *Server) cryptoWithdrawal(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	cw, err := s.svc.WithdrawCrypto(r.Context(), from(r.Context()).tenantID, payments.CryptoWithdrawalRequest{MerchantID: m, Asset: in.Asset, Network: in.Network,
+	p := from(r.Context())
+	cw, err := s.svc.WithdrawCrypto(r.Context(), p.tenantID, payments.CryptoWithdrawalRequest{MerchantID: m, Asset: in.Asset, Network: in.Network,
 		Address: in.Address, Memo: in.Memo, Amount: in.Amount, DestinationType: in.DestinationType, Beneficiary: in.Beneficiary, BeneficiaryVASP: in.BeneficiaryVASP,
-		Key: r.Header.Get("Idempotency-Key")})
+		Key: r.Header.Get("Idempotency-Key"), By: p.order()})
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -183,13 +184,14 @@ func (s *Server) internationalPayout(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	p, err := s.svc.PayAbroad(r.Context(), from(r.Context()).tenantID, payments.PayoutAbroad{MerchantID: m, Currency: in.Currency, Amount: in.Amount, Reference: in.Reference,
-		Beneficiary: in.Beneficiary, Key: r.Header.Get("Idempotency-Key")})
+	p := from(r.Context())
+	paid, err := s.svc.PayAbroad(r.Context(), p.tenantID, payments.PayoutAbroad{MerchantID: m, Currency: in.Currency, Amount: in.Amount, Reference: in.Reference,
+		Beneficiary: in.Beneficiary, Key: r.Header.Get("Idempotency-Key"), By: p.order()})
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, p)
+	writeJSON(w, http.StatusCreated, paid)
 }
 
 func (s *Server) getInternationalPayout(w http.ResponseWriter, r *http.Request) {

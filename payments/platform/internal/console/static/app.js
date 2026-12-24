@@ -7,11 +7,12 @@ import * as verify from './verify.js';
 import { icon } from './icons.js';
 import { salesChart, methodMix } from './chart.js';
 import * as dispute from './evidence.js';
+import * as signing from './signing.js';
 import { chartFamily, dayView, methodName, parseQuantity, parseReais, parseShares, periodView, phoneState, salesCount, statusOf } from './format.js';
 
 // ---------------------------------------------------------------- state and API
 
-const S = { key: '', env: '', merchants: load('gp.merchants', []), merchant: load('gp.merchant', null), flash: null, timers: [] };
+const S = { key: '', env: '', merchants: load('gp.merchants', []), merchant: load('gp.merchant', null), flash: null, timers: [], signer: null, ahead: 0 };
 
 function load(k, d) {
   try {
@@ -40,6 +41,16 @@ class ApiError extends Error {
 // Idempotency-Key, so the platform answers it instead of paying a second time (docs/02 §1.4).
 const unanswered = new Map();
 
+// What sends money out goes signed by this browser's key, once the platform knows it (docs/02 §1.7).
+const SIGNED = /^\/v1\/(payouts|crypto\/withdrawals|international\/payouts|transfers|merchants\/[^/]+\/enrollment-codes)$/;
+async function signature(request) {
+  if (!S.signer && signing.possible()) {
+    const own = await signing.load().catch(() => null);
+    if (own && (await api('GET', '/v1/signing-keys')).data.some((k) => k.id === own.id && !k.revoked)) S.signer = own;
+  }
+  return S.signer ? signing.sign(S.signer, request, Date.now() + S.ahead) : {};
+}
+
 async function api(method, path, body) {
   const headers = { Authorization: 'Bearer ' + S.key };
   const file = body instanceof File;
@@ -49,11 +60,13 @@ async function api(method, path, body) {
   if (method === 'POST') {
     headers['Idempotency-Key'] = unanswered.get(request) ?? crypto.randomUUID();
     unanswered.set(request, headers['Idempotency-Key']);
+    if (SIGNED.test(path)) Object.assign(headers, await signature({ method, authority: location.host, path, body: sent, idempotencyKey: headers['Idempotency-Key'] }));
   }
   let r;
   let text;
   try {
     r = await fetch(path, { method, headers, body: sent });
+    S.ahead = Date.parse(r.headers.get('Date')) - Date.now() || 0; // a signature names the platform's time, not this computer's
     if (r.ok && r.headers.has('Content-Disposition')) return await r.blob(); // a document
     text = await r.text();
   } catch {
@@ -66,6 +79,7 @@ async function api(method, path, body) {
   } catch {
     data = { detail: text };
   }
+  if (data?.code === 'signature_required') S.signer = null; // its key may have been revoked: look again next time
   if (!r.ok) throw new ApiError(r.status, data);
   return data;
 }
@@ -83,6 +97,7 @@ function explain(e) {
     case 0: return ['A plataforma não respondeu.', 'O pedido pode ter sido feito. Confira a rede e tente de novo: o mesmo pedido não é feito duas vezes.'];
     case 401: return ['A chave de API foi recusada.', 'Nada mudou. Confira a chave e entre de novo.'];
     case 403:
+      if (e.body && e.body.code === 'signature_required') return ['Falta a assinatura de uma chave registrada.', 'Nada foi feito. A chave deste navegador se cria e se confere em Chaves de assinatura.'];
       if (e.body && e.body.code === 'address_refused') return ['Endereço recusado pela verificação de sanções.', 'Nada foi enviado. A tentativa fica registrada para a equipe de compliance.'];
       return ['Esta chave não tem permissão para isso.', `Peça uma chave com o escopo ${d}.`];
     case 404:
@@ -248,7 +263,7 @@ const views = {};
 const nav = [
   ['Dinheiro', [['overview', 'Visão geral'], ['charge', 'Cobrar'], ['payments', 'Pagamentos e estornos'], ['payouts', 'Sacar por Pix'], ['statements', 'Extratos verificados']]],
   ['Ativos', [['crypto', 'Cripto'], ['international', 'Contas internacionais'], ['investments', 'Investimentos B3']]],
-  ['Operação', [['merchants', 'Lojistas'], ['devices', 'Terminais e aparelhos'], ['disputes', 'Contestações'], ['risk', 'Análise de risco'], ['compliance', 'Compliance'], ['webhooks', 'Webhooks'], ['transparency', 'Raiz pública']]],
+  ['Operação', [['merchants', 'Lojistas'], ['devices', 'Terminais e aparelhos'], ['disputes', 'Contestações'], ['risk', 'Análise de risco'], ['compliance', 'Compliance'], ['signing', 'Chaves de assinatura'], ['webhooks', 'Webhooks'], ['transparency', 'Raiz pública']]],
 ];
 
 views.overview = async () => {
@@ -1182,6 +1197,42 @@ views.compliance = async () => {
   ];
 };
 
+views.signing = async () => {
+  const [{ data: keys, signature_required: required }, own] = await Promise.all([api('GET', '/v1/signing-keys'), signing.possible() ? signing.load().catch(() => null) : null]);
+  const known = own && keys.find((k) => k.id === own.id);
+  const state = (k) => (k.revoked ? badge('revogada', 'bad') : badge('registrada', 'ok'));
+  const make = async (ev) => {
+    ev.target.disabled = true;
+    try {
+      await signing.create();
+      await rerender('success', 'Chave criada.', 'Falta a goonersPAY registrá-la.');
+    } catch {
+      await rerender('error', 'Este navegador não guardou a chave.', 'Nada mudou. Abra o console em uma janela comum, não anônima.');
+    }
+  };
+  const forget = async () => {
+    if (!confirm('Apagar a chave deste navegador? Ele deixa de assinar saques e envios, e outra chave terá de ser registrada.')) return;
+    await signing.forget();
+    S.signer = null;
+    await rerender('success', 'Chave apagada deste navegador.', known && !known.revoked ? 'Peça à goonersPAY que a revogue também.' : '');
+  };
+  const text = own && signing.pem(own.spki);
+  return [
+    card('Chave deste navegador', h('p', { class: 'muted' }, 'Uma chave de API que vaza não tira dinheiro: saques, envios, transferências e códigos para parear um celular vão também assinados. A chave que assina nasce neste navegador e não sai dele.'),
+      !signing.possible() ? h('p', {}, 'Este navegador não consegue guardar uma chave. Abra o console por HTTPS.') : null,
+      own ? [kv([['Código', h('span', { class: 'mono' }, own.id)], ['Situação', known ? state(known) : badge('falta registrar', 'warn')]]),
+        known ? null : [h('p', {}, 'Mande a chave pública abaixo à goonersPAY. Quem atende confere o código com você antes de registrá-la.'), h('pre', { class: 'mono small' }, text)],
+        known?.revoked ? h('p', {}, 'Ela não vale mais. Apague-a e crie outra.') : null,
+        h('div', { class: 'actions' }, known ? null : copyButton(text, 'Copiar chave pública'), h('button', { class: 'danger', type: 'button', onclick: forget }, 'Apagar deste navegador'))]
+        : signing.possible() ? h('div', { class: 'actions' }, h('button', { class: 'primary', type: 'button', onclick: make }, 'Criar chave')) : null),
+    card('Chaves registradas', h('p', { class: 'muted' }, required ? 'O que tira dinheiro dos lojistas só passa assinado por uma destas. Se não reconhecer alguma, avise a goonersPAY na hora.'
+      : 'Neste ambiente de teste, saques e envios passam sem assinatura enquanto não houver uma chave registrada.'),
+      keys.length ? h('div', { class: 'table-wrap' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Chave'), h('th', {}, 'Desde'), h('th', {}, 'Situação'))),
+        h('tbody', {}, keys.map((k) => h('tr', {}, h('td', {}, k.name, h('div', { class: 'muted small mono' }, k.id)), h('td', {}, when(k.created_at)), h('td', {}, state(k)))))))
+        : h('p', {}, 'Nenhuma ainda.')),
+  ];
+};
+
 views.webhooks = async () => {
   const url = input({ placeholder: 'https://seu-sistema.example/webhooks/goonerspay' });
   const out = h('div');
@@ -1274,6 +1325,7 @@ async function render() {
     h('a', { href: '#/', onclick: (e) => {
       e.preventDefault();
       S.key = '';
+      S.signer = null;
       render();
     } }, icon('logout'), 'Sair'));
   const title = nav.flatMap(([, items]) => items).find(([id]) => id === route)?.[1] || 'Visão geral';

@@ -110,6 +110,7 @@ type principal struct {
 	sessionID, merchantID, deviceID, deviceTerminal string
 	devicePub                                       string // the session's device key, hex
 	forked                                          bool   // that key may have been copied
+	proof                                           any    // the signature over this very request, on routes that need one (proof.go)
 }
 
 // limitKey identifies the credential for rate limiting.
@@ -133,6 +134,9 @@ func (p principal) actor() string {
 	}
 	return "api:" + p.keyID
 }
+
+// order names the caller, with its proof, as whoever has money leave a merchant.
+func (p principal) order() payments.Order { return payments.Order{Actor: p.actor(), Proof: p.proof} }
 
 type ctxKey struct{}
 
@@ -162,8 +166,8 @@ func (s *Server) Handler() http.Handler {
 		if idem {
 			h = s.idempotent(h, secretRoutes[pattern])
 		}
-		if presentRoutes[pattern] {
-			h = s.present(h)
+		if presentRoutes[pattern] || signedRoutes[pattern] {
+			h = s.proven(pattern, h)
 		}
 		handle(pattern, s.authenticate(scope, sessionRoutes[pattern], stoppedRoutes[pattern], h))
 	}
@@ -209,6 +213,7 @@ func (s *Server) Handler() http.Handler {
 	route("POST /v1/payouts/quotes", "payouts:write", true, s.quote)
 	route("POST /v1/payouts", "payouts:write", true, s.payout)
 	route("GET /v1/payouts/{id}", "accounts:read", false, s.getPayout)
+	route("GET /v1/signing-keys", "", false, s.signingKeys) // whatever the key may do: public halves only
 	route("GET /v1/disputes", "disputes:write", false, s.listDisputes)
 	route("GET /v1/dispute-alerts", "disputes:write", false, s.listDisputeAlerts)
 	route("GET /v1/disputes/{id}", "disputes:write", false, s.getDispute)
@@ -673,7 +678,7 @@ func (s *Server) authenticate(scope string, sessionOK, stoppedOK bool, next http
 		}
 		// "*" grants every scope but compliance:write: releasing or blocking funds a sanctions
 		// screening held is the platform's compliance officers' decision, on keys granted it by name.
-		if !p.scopes[scope] && !(p.scopes["*"] && !explicitOnly[scope]) {
+		if scope != "" && !p.scopes[scope] && !(p.scopes["*"] && !explicitOnly[scope]) {
 			problem(w, r, http.StatusForbidden, "forbidden", "Missing scope", scope)
 			return
 		}
@@ -683,9 +688,12 @@ func (s *Server) authenticate(scope string, sessionOK, stoppedOK bool, next http
 
 // requestURL is the URL a NIP-98 event or DPoP proof must name: the public base URL and the
 // path, without query or fragment.
-func (s *Server) requestURL(r *http.Request) string {
+func (s *Server) requestURL(r *http.Request) string { return s.publicURL(r) + r.URL.Path }
+
+// publicURL is the address the platform is reached at, without a slash at its end.
+func (s *Server) publicURL(r *http.Request) string {
 	if s.cfg.PublicURL != "" {
-		return strings.TrimSuffix(s.cfg.PublicURL, "/") + r.URL.Path
+		return strings.TrimSuffix(s.cfg.PublicURL, "/")
 	}
 	scheme := "http"
 	if r.TLS != nil {
@@ -694,7 +702,7 @@ func (s *Server) requestURL(r *http.Request) string {
 	if s.cfg.TrustProxy && r.Header.Get("X-Forwarded-Proto") != "" {
 		scheme = r.Header.Get("X-Forwarded-Proto")
 	}
-	return scheme + "://" + r.Host + r.URL.Path
+	return scheme + "://" + r.Host
 }
 
 // sessionPrincipal authenticates "Authorization: DPoP <token>" with its "DPoP" proof: the

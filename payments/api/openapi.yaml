@@ -30,7 +30,7 @@ security:
   - dpopSession: []
 tags:
   - name: auth
-    description: Token and session issuance
+    description: Token and session issuance, signing keys
   - name: payments
     description: Payment intents, terminal authorizations, refunds
   - name: vault
@@ -98,6 +98,36 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/OAuthError"
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /v1/signing-keys:
+    get:
+      tags: [auth]
+      operationId: listSigningKeys
+      summary: The keys a partner's servers sign with
+      description: |
+        The keys whose signature lets a partner's server take money out of a merchant (docs/02
+        §1.7), newest first, and those that were revoked. Operations register and revoke them. Any
+        of the partner's API keys reads the list, whatever its scopes.
+      parameters:
+        - $ref: "#/components/parameters/ApiVersion"
+      responses:
+        "200":
+          description: The keys
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, signature_required]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/SigningKey"
+                  signature_required:
+                    type: boolean
+                    description: Whether those requests need a signature now. In production always; in a sandbox, once a key is active.
         default:
           $ref: "#/components/responses/Problem"
 
@@ -240,6 +270,9 @@ paths:
         - $ref: "#/components/parameters/ApiVersion"
         - $ref: "#/components/parameters/IdempotencyKey"
         - $ref: "#/components/parameters/PathId"
+        - $ref: "#/components/parameters/ContentDigest"
+        - $ref: "#/components/parameters/SignatureInput"
+        - $ref: "#/components/parameters/Signature"
       responses:
         "201":
           description: Code created; only its hash is stored
@@ -1223,6 +1256,9 @@ paths:
       parameters:
         - $ref: "#/components/parameters/ApiVersion"
         - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/ContentDigest"
+        - $ref: "#/components/parameters/SignatureInput"
+        - $ref: "#/components/parameters/Signature"
       requestBody:
         required: true
         content:
@@ -1320,22 +1356,14 @@ paths:
     post:
       tags: [payouts]
       operationId: createPayout
-      summary: Execute a quoted payout (requires an HTTP Message Signature)
+      summary: Execute a quoted payout
       parameters:
         - $ref: "#/components/parameters/ApiVersion"
         - $ref: "#/components/parameters/IdempotencyKey"
         - $ref: "#/components/parameters/StepUp"
-        - name: Signature
-          in: header
-          required: true
-          description: RFC 9421 signature over method, path, content-digest and idempotency-key.
-          schema:
-            type: string
-        - name: Signature-Input
-          in: header
-          required: true
-          schema:
-            type: string
+        - $ref: "#/components/parameters/ContentDigest"
+        - $ref: "#/components/parameters/SignatureInput"
+        - $ref: "#/components/parameters/Signature"
       requestBody:
         required: true
         content:
@@ -2318,6 +2346,9 @@ paths:
         - $ref: "#/components/parameters/ApiVersion"
         - $ref: "#/components/parameters/IdempotencyKey"
         - $ref: "#/components/parameters/StepUp"
+        - $ref: "#/components/parameters/ContentDigest"
+        - $ref: "#/components/parameters/SignatureInput"
+        - $ref: "#/components/parameters/Signature"
       requestBody:
         required: true
         content:
@@ -2787,6 +2818,9 @@ paths:
         - $ref: "#/components/parameters/ApiVersion"
         - $ref: "#/components/parameters/IdempotencyKey"
         - $ref: "#/components/parameters/StepUp"
+        - $ref: "#/components/parameters/ContentDigest"
+        - $ref: "#/components/parameters/SignatureInput"
+        - $ref: "#/components/parameters/Signature"
       requestBody:
         required: true
         content:
@@ -3245,6 +3279,36 @@ components:
       schema:
         type: string
         pattern: "^Nostr [A-Za-z0-9+/]+={0,2}$"
+    ContentDigest:
+      name: Content-Digest
+      in: header
+      required: false
+      description: The SHA-256 of the body's exact bytes (RFC 9530). The signature covers it.
+      schema:
+        type: string
+      example: "sha-256=:BvKIrqXZccNH5p1kN4RT5947pPDTRUiZ4+KtlabsPL4=:"
+    SignatureInput:
+      name: Signature-Input
+      in: header
+      required: false
+      description: What the signature covers, when it was made and with which key (RFC 9421 §4.1).
+      schema:
+        type: string
+      example: 'sig1=("@method" "@authority" "@path" "content-digest" "idempotency-key");created=1793295968;keyid="sig_34571606cb7a0d71be377e671ddcccae"'
+    Signature:
+      name: Signature
+      in: header
+      required: false
+      description: |
+        A partner's server signs this request with a key the platform knows (docs/02 §1.7): an HTTP
+        Message Signature (RFC 9421), Ed25519 or ECDSA P-256, over the method, the address,
+        Content-Digest and Idempotency-Key, made at most 5 minutes ago. Production always needs it,
+        and a sandbox once the partner has a signing key. Without a valid one the request does
+        nothing and answers 403 signature_required, with what to cover in Accept-Signature. A
+        merchant's phone never needs it.
+      schema:
+        type: string
+      example: "sig1=:qzYIZRRF/+icGQ/b5FThctLzxA7N1JcddO4hmZOrHHhH0z4yp2IzteNgt+OW8KUMaf5oUM205SAb8zwRqvCPDg==:"
     PathId:
       name: id
       in: path
@@ -3347,6 +3411,33 @@ components:
           description: With the refused login of a phone that was stopped, when.
         revoked_by:
           $ref: "#/components/schemas/StoppedBy"
+        signature_base:
+          type: string
+          description: |
+            With signature_required, when the signature is not the key's over this request: the text
+            it had to sign, byte for byte.
+
+    SigningKey:
+      type: object
+      required: [id, object, name, algorithm, created_at, revoked]
+      properties:
+        id:
+          type: string
+          pattern: "^sig_[0-9a-f]{32}$"
+          description: |
+            sig_ and the first 32 hex digits of the SHA-256 of the key's SubjectPublicKeyInfo (DER),
+            so its owner computes the same one. It is the keyid of its signatures.
+        object:
+          const: signing_key
+        name:
+          type: string
+        algorithm:
+          type: string
+          enum: [ed25519, ecdsa-p256-sha256]
+        created_at:
+          $ref: "#/components/schemas/Timestamp"
+        revoked:
+          type: boolean
 
     StoppedBy:
       type: string

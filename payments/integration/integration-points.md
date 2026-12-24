@@ -292,7 +292,7 @@ Bitcoin dates the same roots through OpenTimestamps, which needs no contract: se
 
 **21. Partner webhooks.** Partners register endpoints (`POST /v1/webhook-endpoints`). Outside the sandbox they must be `https` on a public address. Delivery is signed, retried for 72 hours, and follows no redirects. The platform needs outbound internet access for it.
 
-**22. Partner authentication.** API keys: scoped, expiring, issued with `platform apikey`. Or certificate-bound tokens: the operator registers the partner's certificate (`platform oauth-client`), and `POST /oauth2/token` issues five-minute tokens accepted only with that certificate (RFC 8705). On the public listener set `HTTP_TLS_CLIENT_CERTS=request`; behind a TLS-terminating proxy, `CLIENT_CERT_HEADER` with `TRUST_PROXY`. [The integration guide](../docs/10-integration-guide.md) is the partners' side of everything here.
+**22. Partner authentication.** API keys: scoped, expiring, issued with `platform apikey`. Or certificate-bound tokens: the operator registers the partner's certificate (`platform oauth-client`), and `POST /oauth2/token` issues five-minute tokens accepted only with that certificate (RFC 8705). What takes money out of a merchant also carries the partner's signature: the operator registers its public key, in the back-office or with `platform signing-key` ([runbook §4.5](operations-runbook.md#45-api-keys-signing-keys-and-webhook-secrets)). On the public listener set `HTTP_TLS_CLIENT_CERTS=request`; behind a TLS-terminating proxy, `CLIENT_CERT_HEADER` with `TRUST_PROXY`. [The integration guide](../docs/10-integration-guide.md) is the partners' side of everything here.
 
 ## 8. Operations
 
@@ -312,7 +312,7 @@ An operator runs `platform login` (the provider's device login), and `platform w
 
 The server runs the sign-in: the state, the nonce and the PKCE verifier are bound to a short-lived cookie. It verifies the ID token as the commands do, against the same domains and group. The browser gets only a session cookie (`__Host-`, `HttpOnly`, `SameSite=Strict`), and the database keeps only its SHA-256. A session ends after 8 hours, or after 30 minutes without use. Writes from other origins are refused.
 
-The screens show a queue per partner: KYB in review, open compliance cases, fraud reviews and reconciliation exceptions. Operators decide each one there, stop phones, revoke API keys and terminals, and search and verify the audit trail. Each action calls the same method as its command and records the verified e-mail; sign-ins are audited too. What remains:
+The screens show a queue per partner: KYB in review, open compliance cases, fraud reviews and reconciliation exceptions. Operators decide each one there, stop phones, register partners' signing keys, revoke keys and terminals, and search and verify the audit trail. Each action calls the same method as its command and records the verified e-mail; sign-ins are audited too. What remains:
 
 - the other commands (issuing keys, imports, manual postings) still need database credentials, so reach them through a bastion.
 

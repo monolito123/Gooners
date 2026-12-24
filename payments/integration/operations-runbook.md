@@ -10,7 +10,7 @@ Every command that changes access or money needs `-reason` and records who ran i
 
 Who ran it comes from the company's identity provider. Run `platform login` once per session (the provider's device login; the token lasts about an hour), and check it with `platform whoami`. The commands then record your verified e-mail. `-actor`, shown below, is optional, and if given must be that e-mail. Production refuses commands without the login. Outside production, without `OPERATOR_OIDC_ISSUER`, `-actor` is taken as typed.
 
-**The back-office.** The daily decisions also have a web screen at `OPS_PUBLIC_URL`, behind the same identity provider ([integration points #24](integration-points.md#8-operations)). It shows a queue per partner and decides KYB, compliance cases, fraud reviews and reconciliation exceptions. It also shows each chargeback's case, to print and file with the sponsor (§4.6). It also revokes API keys and terminals, and searches and verifies the audit trail. It runs the same code as the commands and records your verified e-mail the same way, so each procedure below applies whichever you use, and this work needs no database credentials. Issuing API keys, imports and manual postings (`recon-allocate`, `write-off`) stay in the commands. A session lasts at most eight hours and ends after 30 minutes without use; *Sair* ends it at once.
+**The back-office.** The daily decisions also have a web screen at `OPS_PUBLIC_URL`, behind the same identity provider ([integration points #24](integration-points.md#8-operations)). It shows a queue per partner and decides KYB, compliance cases, fraud reviews and reconciliation exceptions. It also shows each chargeback's case, to print and file with the sponsor (§4.6). It also registers partners' signing keys, revokes keys and terminals, and searches and verifies the audit trail. It runs the same code as the commands and records your verified e-mail the same way, so each procedure below applies whichever you use, and this work needs no database credentials. Issuing API keys, imports and manual postings (`recon-allocate`, `write-off`) stay in the commands. A session lasts at most eight hours and ends after 30 minutes without use; *Sair* ends it at once.
 
 ## 1. Daily schedule (Brasília time)
 
@@ -116,6 +116,7 @@ The platform serves Prometheus metrics on `METRICS_ADDR` (internal network only)
 | `goonerspay_dispute_ratio_bps` by `programme` | Above 30 (0.30%: 60% of the 0.50% Visa allows an acquirer), or `card_testing` above its weekly baseline | The schemes watch the acquirer's portfolio too: find the merchants that weigh most in `merchant_monitoring` |
 | `goonerspay_reserve_mismatch_centavos` | Not zero for 5 minutes | The reserve accounts and their lots disagree: look for `settle reserves` errors in the logs before anything else touches the merchant |
 | `goonerspay_api_keys_expiring_14d` | Above 0 | Issue the partner's replacement key and agree when the old one lapses (§4.5) |
+| `goonerspay_signatures_refused_total` | Any rise | §4.5: a partner's server asked for money to leave without a valid signature. The log has the partner, the API key and the reason. Ask the partner whether it was theirs: if not, somebody has their API key |
 | `goonerspay_decripto_unfiled` | Above 0 five business days before the deadline | File it (§4.10) |
 | `goonerspay_risk_assessments_total` by `action` | Declines or holds above their weekly baseline | A new attack, or a rule misfiring on honest sales: read `goonerspay_risk_signals_total` by `signal`, and move a misfiring rule to shadow (`RISK_MODE=shadow`) while it is fixed |
 
@@ -195,7 +196,7 @@ If it was the **owner's phone** and they have the root key on paper, they need n
 platform terminal-revoke -tenant T -terminal T7Q2M9KX -reason "reported stolen, ticket 512" -actor ana@goonerspay.example
 ```
 
-### 4.5 Leaked or expiring API key, leaked webhook secret
+### 4.5 API keys, signing keys and webhook secrets
 
 ```bash
 platform apikey-list -tenant T                                   # find the key's ak_ ID by name; expires_at shows when it lapses
@@ -203,7 +204,24 @@ platform apikey-revoke -tenant T -id ak_3f9a… -reason "key in a public log" -a
 platform apikey -tenant T -name integration -scopes payments:read,payments:write -live -expires 8760h
 ```
 
-The back-office (*Chaves e terminais*) lists the keys and revokes them; issuing stays in the command, which shows the key once. Revocation takes effect on the next request. Keys expire after a year unless issued with `-expires 0`; before one lapses (`goonerspay_api_keys_expiring_14d`), issue the replacement and agree with the partner when the old one stops. A leaked webhook secret is rotated by the partner, or by operations with the partner's key, with no overlap: `POST /v1/webhook-endpoints/{id}/rotate-secret {"overlap_hours": 0}`; a planned rotation keeps the default 24 hours, during which deliveries carry both signatures.
+The back-office (*Chaves e terminais*) lists the keys and revokes them; issuing stays in the command, which shows the key once. Revocation takes effect on the next request. Keys expire after a year unless issued with `-expires 0`; before one lapses (`goonerspay_api_keys_expiring_14d`), issue the replacement and agree with the partner when the old one stops. An API key alone neither takes money out of a merchant nor moves it to another (below), but it reads the merchants' data, refunds sales and trades balances: revoke a leaked one at once.
+
+**A partner's signing key** ([02 §1.7](../docs/02-api-reference.md#17-signed-requests)) is what lets its servers take money out: payouts, withdrawals, payments abroad, transfers and enrollment codes. Whoever gets a key of their own registered in a partner's name needs only an API key for the rest. So the partner says which key is theirs, on a call that you make:
+
+1. The partner sends the public key, by any way. It is no secret, but it can be swapped on its way.
+2. In *Chaves e terminais*, *Registrar uma chave*: say what it is for, paste it, *Ver o código*. Call the partner at a number that was on file before, and have them read the ID they computed. If theirs is another one, do not register the key, and tell them.
+3. Say how they confirmed it, then *Registrar*. The partner's webhook gets `signing_key.registered`.
+
+```bash
+platform signing-key -tenant T -name "payouts server" -key signing.pub.pem          # shows the ID and registers nothing
+platform signing-key -tenant T -name "payouts server" -key signing.pub.pem -reason "called the number on file, Ana read the ID" -actor ana@goonerspay.example
+platform signing-key-list -tenant T
+platform signing-key-revoke -tenant T -id sig_3457… -reason "server replaced" -actor ana@goonerspay.example
+```
+
+A partner that replaces its key has the new one registered first, and the old one revoked once its servers sign with the new one. A private key that leaked is revoked at once, although the partner then sends no money until the next one is registered. A revoked key never comes back: the partner makes another pair.
+
+A leaked webhook secret is rotated by the partner, or by operations with the partner's key, with no overlap: `POST /v1/webhook-endpoints/{id}/rotate-secret {"overlap_hours": 0}`; a planned rotation keeps the default 24 hours, during which deliveries carry both signatures.
 
 ### 4.6 Chargebacks
 
@@ -483,7 +501,7 @@ SELECT at, actor, action, target, detail FROM ops_audit WHERE tenant_id = '…' 
 SELECT * FROM ops_audit WHERE target = 'mer_…' ORDER BY at;
 ```
 
-Journals are never edited. A correction is a new journal, and every manual posting (`recon-allocate`, `write-off`, `settle`) has an audit row naming the operator. Compliance decisions (`compliance_case.release`, `.block`, `.close`) and webhook secret rotations are audited too.
+Journals are never edited. A correction is a new journal, and every manual posting (`recon-allocate`, `write-off`, `settle`) has an audit row naming the operator. So has whatever takes money out of a merchant, by whoever ordered it: `payout.order`, `crypto_withdrawal.order`, `international_payout.order`, `transfer.post` and `enrollment_code.create` name the API key or the phone, and keep the text it signed with the signature (`proof`). Compliance decisions (`compliance_case.release`, `.block`, `.close`) and webhook secret rotations are audited too.
 
 The trail is a hash chain and append-only: `UPDATE` and `DELETE` on `ops_audit` fail, and each row's hash covers the previous one ([03 §6.3a](../docs/03-nostr-layer.md#63a-the-operations-audit-trail)). Every hour the platform signs the chain's head and publishes it on its relays and on the mirrors (`TRANSPARENCY_MIRRORS`); each day's transparency root has it too. The nightly job compares the whole chain with every published head, those in the database and those the relays hold. So does
 

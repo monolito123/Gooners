@@ -94,8 +94,7 @@ private final class Story: @unchecked Sendable {
 /// Carries the requests to the story instead of the network.
 private final class Wire: URLProtocol {
     nonisolated(unsafe) static var story = Story()
-    private let lock = NSLock()
-    private var stopped = false
+    private let stopped = DispatchSemaphore(value: 0)
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -107,7 +106,8 @@ private final class Wire: URLProtocol {
             nonisolated(unsafe) let me = self
             return Thread.detachNewThread {
                 gate.wait()
-                if !me.lock.withLock({ me.stopped }) { me.client?.urlProtocol(me, didFailWithError: URLError(.networkConnectionLost)) }
+                // A request canceled in the meantime ends by itself, and Foundation on Linux crashes when an answer comes at that very moment.
+                if me.stopped.wait(timeout: .now() + .milliseconds(50)) == .timedOut { me.client?.urlProtocol(me, didFailWithError: URLError(.networkConnectionLost)) }
             }
         case let .ok(body): (status, json) = (200, body)
         case let .page(code): (status, json) = (code, "<html></html>")
@@ -117,7 +117,7 @@ private final class Wire: URLProtocol {
         client?.urlProtocol(self, didLoad: Data(json.utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
-    override func stopLoading() { lock.withLock { stopped = true } }
+    override func stopLoading() { stopped.signal() }
 }
 
 private struct Traces: StanSource {

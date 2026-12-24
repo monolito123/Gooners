@@ -462,7 +462,7 @@ const EnrollmentTTL = 15 * time.Minute
 
 // CreateEnrollmentCode issues a single-use code for a merchant's next phone. While the
 // merchant's root key is replaced, only the replacement's own code enrolls one.
-func (s *Service) CreateEnrollmentCode(ctx context.Context, tenantID, merchantID, actor string) (*EnrollmentCode, error) {
+func (s *Service) CreateEnrollmentCode(ctx context.Context, tenantID, merchantID string, by Order) (*EnrollmentCode, error) {
 	m, err := s.GetMerchant(ctx, tenantID, merchantID)
 	if err != nil {
 		return nil, err
@@ -475,12 +475,12 @@ func (s *Service) CreateEnrollmentCode(ctx context.Context, tenantID, merchantID
 	} else if err := r.blocksDevices(); err != nil {
 		return nil, err
 	}
-	return s.newEnrollmentCode(ctx, tenantID, m.ID, "", actor)
+	return s.newEnrollmentCode(ctx, tenantID, m.ID, "", by)
 }
 
 // newEnrollmentCode makes a single-use code (12 base-32 characters, 60 bits), of which only
 // the hash is stored. A replacement's code voids the one before it.
-func (s *Service) newEnrollmentCode(ctx context.Context, tenantID, merchantID, rebind, actor string) (*EnrollmentCode, error) {
+func (s *Service) newEnrollmentCode(ctx context.Context, tenantID, merchantID, rebind string, by Order) (*EnrollmentCode, error) {
 	raw := make([]byte, 8)
 	if _, err := rand.Read(raw); err != nil {
 		return nil, err
@@ -501,10 +501,10 @@ func (s *Service) newEnrollmentCode(ctx context.Context, tenantID, merchantID, r
 			}
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO enrollment_codes (code_hash, tenant_id, merchant_id, expires_at, created_by, rebind_id, attestation_challenge) VALUES ($1, $2, $3, $4, $5, NULLIF($6, ''), $7)`,
-			hashCode(code), tenantID, merchantID, exp, actor, rebind, challenge); err != nil {
+			hashCode(code), tenantID, merchantID, exp, by.Actor, rebind, challenge); err != nil {
 			return err
 		}
-		return audit(ctx, tx, tenantID, actor, "enrollment_code.create", merchantID, detail)
+		return audit(ctx, tx, tenantID, by.Actor, "enrollment_code.create", merchantID, by.detail(detail))
 	})
 	if err != nil {
 		return nil, err

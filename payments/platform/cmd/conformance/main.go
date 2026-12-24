@@ -6,6 +6,7 @@
 package main
 
 import (
+	"crypto"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ecdh"
@@ -15,9 +16,11 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"flag"
 	"fmt"
 	"math/big"
+	"net/http"
 	"os"
 	"sort"
 	"strings"
@@ -30,8 +33,15 @@ import (
 	"github.com/monolito123/Gooners/payments/platform/internal/mobileauth"
 	"github.com/monolito123/Gooners/payments/platform/internal/risk"
 	"github.com/monolito123/Gooners/payments/platform/pkg/brcode"
+	"github.com/monolito123/Gooners/payments/platform/pkg/httpsig"
 	"github.com/monolito123/Gooners/payments/platform/pkg/nostr"
 )
+
+// rfc9421Key is test-key-ed25519, which RFC 9421 publishes for tests (B.1.4).
+const rfc9421Key = `-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIJ+DYvh6SEqVTm50DFtMDoQikTmiCqirVv9mWG9qfSnF
+-----END PRIVATE KEY-----
+`
 
 func det(label string) []byte {
 	h := sha256.Sum256([]byte("goonerspay-spec/det/" + label))
@@ -56,7 +66,7 @@ func main() {
 	out := flag.String("out", "../mobile/conformance/vectors.json", "output file")
 	flag.Parse()
 	v := map[string]any{
-		"warning":      "PUBLIC TEST VECTORS. Every secret here is derived from a public label. Never use any of them for anything real.",
+		"warning":      "PUBLIC TEST VECTORS. Every secret here is derived from a public label or printed in a standard. Never use any of them for anything real.",
 		"generated_by": "payments/platform/cmd/conformance",
 	}
 
@@ -124,9 +134,29 @@ func main() {
 	must(stepUp.Sign(device, &sa))
 	sb, _ := json.Marshal(stepUp)
 	stepUpHeader := "Nostr " + base64.StdEncoding.EncodeToString(sb)
-	must(mobileauth.VerifyStepUp(stepUpHeader, "POST", "https://api.goonerspay.example/v1/payouts", []byte(payout), "5e1c9b0a-7f42-4d3e-9a86-2b7d1f0c4e58", device.PubHex, time.Unix(1793295968, 0)))
+	_, err := mobileauth.VerifyStepUp(stepUpHeader, "POST", "https://api.goonerspay.example/v1/payouts", []byte(payout), "5e1c9b0a-7f42-4d3e-9a86-2b7d1f0c4e58", device.PubHex, time.Unix(1793295968, 0))
+	must(err)
 	v["step_up"] = map[string]any{"url": "https://api.goonerspay.example/v1/payouts", "method": "POST", "body": payout, "idempotency_key": "5e1c9b0a-7f42-4d3e-9a86-2b7d1f0c4e58",
 		"aux": hex.EncodeToString(sa[:]), "event": stepUp, "header": stepUpHeader}
+
+	// A partner's server signs the same payout (RFC 9421). Ed25519 has one signature for each text and
+	// key, so every implementation makes these headers.
+	block, _ := pem.Decode([]byte(rfc9421Key))
+	parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	must(err)
+	signer := parsed.(crypto.Signer)
+	request, err := http.NewRequest("POST", "https://api.goonerspay.example/v1/payouts", strings.NewReader(payout))
+	must(err)
+	request.Header.Set("Idempotency-Key", "0b9f6f0e-3a51-4c7e-8d24-91f5b6a7c3d2")
+	made := time.Unix(1793295968, 0)
+	must(httpsig.Sign(request, []byte(payout), signer, made))
+	keyID, err := httpsig.KeyID(signer.Public())
+	must(err)
+	proof, err := httpsig.Verify(request, request.URL, []byte(payout), map[string]crypto.PublicKey{keyID: signer.Public()}, made)
+	must(err)
+	v["http_signature"] = map[string]any{"private_key": rfc9421Key, "key_id": keyID, "url": request.URL.String(), "method": "POST", "body": payout,
+		"idempotency_key": request.Header.Get("Idempotency-Key"), "created": made.Unix(), "base": proof.Base, "headers": map[string]string{
+			"Content-Digest": request.Header.Get("Content-Digest"), "Signature-Input": request.Header.Get("Signature-Input"), "Signature": request.Header.Get("Signature")}}
 
 	// JWK thumbprint (RFC 7638).
 	jwk := mobileauth.JWK{Kty: "EC", Crv: "P-256", X: "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU", Y: "x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"}

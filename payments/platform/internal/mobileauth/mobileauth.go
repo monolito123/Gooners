@@ -89,21 +89,21 @@ const StepUpHeader = "Step-Up"
 // very request, signed with the device key, which the phone unwraps only behind a finger, a face
 // or the screen lock. Its idempotency-key tag ties it to one operation, so the same proof sent
 // again does nothing new.
-func VerifyStepUp(header, method, url string, body []byte, idempotencyKey, devicePub string, now time.Time) error {
+func VerifyStepUp(header, method, url string, body []byte, idempotencyKey, devicePub string, now time.Time) (*nostr.Event, error) {
 	if header == "" {
-		return fail("this needs somebody at the phone: sign the request with the device key (%s)", StepUpHeader)
+		return nil, fail("this needs somebody at the phone: sign the request with the device key (%s)", StepUpHeader)
 	}
 	ev, err := VerifyNIP98(header, method, url, body, now)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if ev.PubKey != devicePub {
-		return fail("the proof is not signed by the session's device")
+		return nil, fail("the proof is not signed by the session's device")
 	}
 	if t := ev.Tag("idempotency-key"); len(t) < 2 || idempotencyKey == "" || t[1] != idempotencyKey {
-		return fail("the idempotency-key tag does not match the request's Idempotency-Key")
+		return nil, fail("the idempotency-key tag does not match the request's Idempotency-Key")
 	}
-	return nil
+	return ev, nil
 }
 
 // JWK is a P-256 public key in JSON Web Key form.

@@ -24,7 +24,7 @@ The PAN never transits `api.` hosts. Hosted fields and SDKs post card data strai
 | BaaS partner servers | An API key with scopes (`Authorization: Bearer sk_test_…` in the sandbox, `sk_live_…` in production), issued by the operator and expiring; or, without a long-lived secret, the `client_credentials` grant with mTLS client authentication, the access token (5 min) bound to the client's certificate ([§3.1](#31-post-oauth2token-partners)) | RFC 6750; RFC 6749 §4.4 with RFC 8705, aligned with the FAPI 2.0 security profile |
 | Merchant apps | A Nostr HTTP Auth event (NIP-98, kind 27235) signed by an authorized device key is exchanged for a 15-minute session token bound to a DPoP key. Sending money out, or stopping another phone, takes one more signature, made with somebody at the phone (`Step-Up`, [§3.2](#32-post-v1authnostr-merchant-apps)) | NIP-98, RFC 9449 ([03 §4](03-nostr-layer.md#4-merchant-identity-and-authentication)) |
 | Terminals | Device certificate issued after attestation + per-request attestation token | [05 §2.4](05-mobile.md#24-attestation-and-device-integrity) |
-| High-value calls (payouts, bank account changes, API key changes) | Additionally signed with HTTP Message Signatures over method, path, `content-digest` and `idempotency-key` | RFC 9421, RFC 9530 |
+| What takes money out of a merchant, from a partner's server | The same, and signed with a key only the partner has, over the method, the address, the body's digest and the `Idempotency-Key` ([§1.7](#17-signed-requests)) | RFC 9421, RFC 9530 |
 
 ### 1.3 Versioning
 
@@ -74,6 +74,70 @@ Errors use Problem Details (RFC 9457) with a stable `code`:
 - **Lists** use cursor pagination: `?limit=50&starting_after=pi_…`, returning `{ "data": [...], "has_more": true, "next_cursor": "…" }`.
 - **Rate limits** are sent on every authenticated response as `RateLimit-Policy: "per-key";q=<quota>;w=<seconds>` and `RateLimit: "per-key";r=<remaining>;t=<seconds until full>` (draft-ietf-httpapi-ratelimit-headers). `429` comes with `Retry-After`.
 - **Request IDs**: every response carries `Request-Id`, and every error repeats it as `request_id`. Quote it to support.
+
+### 1.7 Signed requests
+
+An API key is a secret that travels with every request, and such secrets leak: into a log, a repository, somebody's laptop. So what a partner's server does with a merchant's money also carries a signature, made with a key that never leaves the partner:
+
+| Request | Why |
+|---------|-----|
+| `POST /v1/payouts`, `POST /v1/crypto/withdrawals`, `POST /v1/international/payouts` | The money leaves the platform |
+| `POST /v1/transfers` | It goes to another merchant |
+| `POST /v1/merchants/{id}/enrollment-codes` | The code lets in a phone, which can send money too |
+
+It is an HTTP Message Signature (RFC 9421) over the method, the address, the body's digest (`Content-Digest`, RFC 9530) and the `Idempotency-Key`:
+
+```http
+POST /v1/payouts HTTP/1.1
+Host: api.goonerspay.example
+Authorization: Bearer sk_live_…
+Idempotency-Key: 0b9f6f0e-3a51-4c7e-8d24-91f5b6a7c3d2
+Content-Type: application/json
+Content-Digest: sha-256=:BvKIrqXZccNH5p1kN4RT5947pPDTRUiZ4+KtlabsPL4=:
+Signature-Input: sig1=("@method" "@authority" "@path" "content-digest" "idempotency-key");created=1793295968;keyid="sig_34571606cb7a0d71be377e671ddcccae"
+Signature: sig1=:qzYIZRRF/+icGQ/b5FThctLzxA7N1JcddO4hmZOrHHhH0z4yp2IzteNgt+OW8KUMaf5oUM205SAb8zwRqvCPDg==:
+
+{"quote_id":"pq_01JBK7F6G7H8J9K0M1M2N3P4Q5"}
+```
+
+What is signed is this text, its lines joined by a single line feed and none after the last:
+
+```text
+"@method": POST
+"@authority": api.goonerspay.example
+"@path": /v1/payouts
+"content-digest": sha-256=:BvKIrqXZccNH5p1kN4RT5947pPDTRUiZ4+KtlabsPL4=:
+"idempotency-key": 0b9f6f0e-3a51-4c7e-8d24-91f5b6a7c3d2
+"@signature-params": ("@method" "@authority" "@path" "content-digest" "idempotency-key");created=1793295968;keyid="sig_34571606cb7a0d71be377e671ddcccae"
+```
+
+The key here is the one RFC 9421 prints for tests (B.1.4). An Ed25519 key gives one signature for each text, so your code can be tested against this example. [10 §5](10-integration-guide.md#5-signing-what-sends-money-out) has a signer in JavaScript, and a server in Go can import `platform/pkg/httpsig`.
+
+**The key** is Ed25519 or ECDSA P-256. The partner makes the pair, keeps the private half in its secret manager or HSM, and sends operations the public one:
+
+```bash
+openssl genpkey -algorithm ed25519 -out signing.pem
+openssl pkey -in signing.pem -pubout -out signing.pub.pem
+echo "sig_$(openssl pkey -pubin -in signing.pub.pem -outform DER | sha256sum | cut -c1-32)"   # its ID
+```
+
+The ID is the key's fingerprint, so both sides compute it. Before operations register a key, they call the partner at a number they already had and have the ID read to them: a key can be swapped on its way. The webhook `signing_key.registered` then tells the partner, and `GET /v1/signing-keys` lists the keys with any of the partner's API keys. To replace a key, have the new one registered, sign with it, and ask operations to revoke the old one.
+
+**When it is needed.** In production, always. In the sandbox, from the moment the partner has a signing key, so an integration can start without one (`signature_required` in `GET /v1/signing-keys` says which). A signature that is sent is checked in both.
+
+**What the platform refuses**, with `403 signature_required` and the header `Accept-Signature`, which names what to cover:
+
+- a signature that leaves one of those five parts out, or the query string of an address that has one (`@query`);
+- one whose `created` is more than 5 minutes away from the platform's clock;
+- one by a key that is not registered, or was revoked;
+- a `Content-Digest` that is not the body's: take it over the exact bytes you send;
+- one that does not verify. The answer then has the text it should have signed in `signature_base`. Compare it with yours byte by byte.
+
+A refused request did nothing, and its answer is not kept under the `Idempotency-Key`. Sign a retry anew, with the same key and a new `created`: it gets the first answer again ([§1.4](#14-idempotency)). So does a copy of a signed request that somebody else sends, which moves nothing a second time.
+
+**What stays.** The audit trail keeps, with each payout, withdrawal, payment abroad, transfer and enrollment code, who ordered it, the text that was signed and the signature. The text has the body's digest and not the body, which can name people: keep your requests if you may have to show later what you ordered. For a phone it keeps the signed confirmation ([§3.2](#32-post-v1authnostr-merchant-apps)).
+
+The web console signs too, with a key it makes in the browser (*Chaves de assinatura*). Nobody can read its private half, not even the page. The browser forgets it when the site's data are erased; then make another and have it registered.
 
 ---
 
@@ -949,7 +1013,7 @@ The destination key is checked and stored as DICT holds it: CPF and CNPJ without
 
 ### 7.2 `POST /v1/payouts`
 
-Requires an HTTP Message Signature (§1.2).
+A partner's server signs it ([§1.7](#17-signed-requests)); a phone sends a `Step-Up` ([§3.2](#32-post-v1authnostr-merchant-apps)).
 
 ```json
 { "quote_id": "pq_01JBK7F6G7H8J9K0M1M2N3P4Q5" }
@@ -1470,6 +1534,7 @@ Receivers must reject timestamps more than 5 minutes old, compare signatures in 
 | `terminal.frozen` | The fraud shield froze a terminal pending a review (§5.1) |
 | `risk.review_opened` / `.review_resolved` | A sale was held or a terminal frozen; a review released it or confirmed fraud (§5.1) |
 | `payment_intent.med_returned` | A Pix was returned to the payer under the MED; the merchant was debited |
+| `signing_key.registered` / `.revoked` | A key whose signature takes money out of your merchants was registered or revoked: its `id`, `name` and, when registered, `algorithm` ([§1.7](#17-signed-requests)). If you did not ask for it, call operations at once |
 | `device.registered` | A phone was authorized to sell for a merchant, by its root key. If your merchant did not add one, call operations at once |
 | `device.revoked` | A phone no longer sells for a merchant: `revoked_by` says who stopped it ([§8.10](#810-stopping-a-phone)). When it was another phone, `revoked_by_device` says which, and `payouts_frozen` how long the merchant's money waits for its owner |
 | `merchant.root_key_rebind` | The merchant's root key is being replaced: `cause` (`lost`, `compromised`) and `status` (`requested`, `approved`, `rejected`, `completed`; then `root_npub` and `payouts_frozen`). If your merchant did not ask for it, call operations at once ([03 §4.4](03-nostr-layer.md#44-recovery-compromise-and-rebinding)) |
@@ -1901,6 +1966,7 @@ An invalid payload or an address that is not the platform's answers `{"status": 
 |--------|------|------|-------|-----------|-------|
 | POST | `/oauth2/token` | api | the client's certificate (mTLS) | — | Client credentials; a 5-minute token bound to the certificate |
 | POST | `/v1/auth/nostr` | api | — | — | NIP-98 + DPoP |
+| GET | `/v1/signing-keys` | api | any of the partner's keys | Yes | What its servers sign with, and whether they have to ([§1.7](#17-signed-requests)) |
 | POST | `/v1/payment-intents` | api | `payments:write` | Key | |
 | GET | `/v1/payment-intents` | api | `payments:read` or the merchant's session | Yes | Filters: merchant, status, method, txid, dates ([§8.7](#87-lists)) |
 | GET | `/v1/payment-intents/{id}` | api | `payments:read` | Yes | |
@@ -1920,10 +1986,10 @@ An invalid payload or an address that is not the platform's answers `{"status": 
 | POST | `/v1/risk/reviews/{id}/resolve` | api | `risk:write` | Key | Audited |
 | POST | `/v1/accounts` | api | `accounts:write` | Key | Planned |
 | GET | `/v1/accounts/{id}/balance` · `/entries` | api | `accounts:read` | Yes | |
-| POST | `/v1/transfers` | api | `accounts:write` | Key | |
+| POST | `/v1/transfers` | api | `accounts:write` | Key | Signed ([§1.7](#17-signed-requests)) |
 | GET | `/v1/transfers/{id}` | api | `accounts:read` | Yes | |
 | POST | `/v1/payouts/quotes` | api | `payouts:write` | Key | |
-| POST | `/v1/payouts` | api | `payouts:write` | Key | RFC 9421 signature |
+| POST | `/v1/payouts` | api | `payouts:write` | Key | Signed ([§1.7](#17-signed-requests)) |
 | GET | `/v1/payouts/{id}` | api | `accounts:read` | Yes | What became of it |
 | POST · GET | `/v1/merchants` | api | `merchants:write` | Key · Yes | Create; list, newest first |
 | GET | `/v1/merchants/{id}` | api | `merchants:write` or the merchant's session | Yes | |
@@ -1931,7 +1997,7 @@ An invalid payload or an address that is not the platform's answers `{"status": 
 | POST | `/v1/merchants/{id}/devices` | api | `merchants:write` or the owner's session | Key | Root-signed kind 17710 |
 | GET | `/v1/merchants/{id}/devices` | api | `merchants:write` or the merchant's session | Yes | Its phones, and who stopped the others |
 | POST | `/v1/merchants/{id}/devices/{device}/revoke` | api | `merchants:write`, or the merchant's session with a `Step-Up` | Key | Stops a lost phone at once ([§8.10](#810-stopping-a-phone)) |
-| POST | `/v1/merchants/{id}/enrollment-codes` | api | `merchants:write` or the owner's session | Key | Single use, 15 minutes |
+| POST | `/v1/merchants/{id}/enrollment-codes` | api | `merchants:write` or the owner's session | Key | Single use, 15 minutes. A partner's server signs it ([§1.7](#17-signed-requests)) |
 | GET · POST | `/v1/enrollment` | api | enrollment code | — | The phone enrolls itself |
 | GET | `/v1/merchants/{id}/summary` | api | `payments:read` or the merchant's session | Yes | The day at a glance |
 | GET | `/v1/merchants/{id}/summary/period` | api | `payments:read` or the merchant's session | Yes | By day, against the period before |
@@ -1950,7 +2016,7 @@ An invalid payload or an address that is not the platform's answers `{"status": 
 | GET | `/v1/holdings` | api | `assets:read` | Yes | Crypto and foreign balances, valued in reais |
 | POST | `/v1/conversions` | api | `assets:write` | Key | A 30-second quote |
 | GET · POST | `/v1/conversions/{id}` · `/{id}/execute` | api | `assets:read` · `assets:write` | Yes | Execute is idempotent |
-| POST | `/v1/crypto/withdrawals` | api | `payouts:write` | Key | Final once sent; screening and the travel rule first |
+| POST | `/v1/crypto/withdrawals` | api | `payouts:write` | Key | Signed ([§1.7](#17-signed-requests)). Final once sent; screening and the travel rule first |
 | GET | `/v1/crypto/withdrawals/{id}` | api | `assets:read` | Yes | What became of it |
 | GET | `/v1/compliance/cases` · `/{id}` | api | `compliance:read` | Yes | Held deposits and travel-rule reviews |
 | POST | `/v1/compliance/cases/{id}/decision` | api | `compliance:write` | Key | Release, block or close, with a note |
@@ -1959,7 +2025,7 @@ An invalid payload or an address that is not the platform's answers `{"status": 
 | GET | `/v1/travel-rule/messages/{id}` | api | `travel_rule:read` | Yes | With the IVMS101 payload (names and documents) |
 | POST | `/v1/travel-rule/inbound` | api | the adapter's signature | Reference | Messages from other providers |
 | GET | `/v1/international/accounts` | api | `assets:read` | Yes | Balances and details to receive from abroad |
-| POST | `/v1/international/payouts` | api | `payouts:write` | Key | Given back in full when it fails or is returned |
+| POST | `/v1/international/payouts` | api | `payouts:write` | Key | Signed ([§1.7](#17-signed-requests)). Given back in full when it fails or is returned |
 | GET | `/v1/international/payouts/{id}` | api | `assets:read` | Yes | What became of it |
 | GET | `/v1/investments/quotes/{ticker}` | api | `assets:read` | Yes | Shares, units and BDRs |
 | GET · PUT | `/v1/investments/profile` | api | `assets:read` · `assets:write` | Yes | Suitability (CVM Resolution 30) |

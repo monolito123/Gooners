@@ -66,8 +66,13 @@ function explain(e) {
     case 403: return ['Pedido recusado.', d];
     // Every 404 here is an identifier this partner does not have; the server's words add nothing.
     case 404: return ['Não encontrado.', 'Nada foi alterado. Confira o identificador e o parceiro escolhido.'];
-    case 409: return ['Não foi possível agora.', d];
-    case 422: return ['Algo no pedido não confere.', d];
+    case 409:
+      if (/ sig_\w+ was registered before/.test(d)) return ['Esta chave já foi registrada.', 'Nada foi alterado. Uma chave revogada não volta: o parceiro cria outro par e manda a pública nova.'];
+      return ['Não foi possível agora.', d];
+    case 422:
+      if (/ the public key: this is a private key/.test(d)) return ['Esta é a chave privada.', 'Nada foi registrado. Ela não pode sair do parceiro: peça que ele crie outro par e mande só a pública.'];
+      if (/ the public key: /.test(d)) return ['Isto não é uma chave pública que a plataforma aceite.', 'Nada foi registrado. Ela começa com -----BEGIN PUBLIC KEY----- e é Ed25519 ou ECDSA P-256.'];
+      return ['Algo no pedido não confere.', d];
     case 503: return ['Um serviço de que a plataforma precisa não respondeu.', 'Nada foi alterado. ' + d];
     default: return ['A plataforma não concluiu o pedido.', `Nada foi alterado. ${d} (HTTP ${e.status})`];
   }
@@ -128,6 +133,7 @@ function banner() {
 /** Runs an action with its button disabled; shows the outcome as a calm banner. */
 async function act(btn, fn, ok) {
   if (btn) btn.disabled = true;
+  document.getElementById('flash')?.replaceChildren(); // what was said about the request before
   try {
     const r = await fn();
     if (ok) flash('success', ok, '');
@@ -659,8 +665,39 @@ views.recon = async () => {
     rows.length ? rows : muted('Nenhuma exceção aberta.'))];
 };
 
+/** The keys a partner signs with whatever takes money out. A new one comes in once the partner confirmed its code. */
+function signingKeysCard(keys) {
+  const why = reasonField('Motivo para revogar');
+  const revoke = (k) => async (e) => {
+    if (!needReason(why)) return;
+    if (!confirm(`Revogar a chave ${k.name} (${k.id})? O que ela assinar deixa de valer na hora.`)) return;
+    if (await act(e.target, () => api('POST', tenantPath(`signing-keys/${encodeURIComponent(k.id)}/revoke`), { reason: why.value() }))) rerender('Chave revogada.', `O que ${k.name} assinar não vale mais.`);
+  };
+  const name = input({ placeholder: 'servidor de repasses', maxlength: '80', autocomplete: 'off' });
+  const pem = h('textarea', { id: 'f' + ++uid, class: 'mono', placeholder: '-----BEGIN PUBLIC KEY-----', spellcheck: 'false' });
+  const confirmed = h('div', { 'aria-live': 'polite' });
+  pem.addEventListener('input', () => confirmed.replaceChildren());
+  const look = async (e) => {
+    if (!name.value.trim()) return flash('error', 'Falta o nome.', 'Diga para que o parceiro usa a chave.');
+    const k = await act(e.target, () => api('POST', tenantPath('signing-keys'), { public_key: pem.value, dry_run: true }));
+    if (!k) return confirmed.replaceChildren();
+    const how = reasonField('Como o parceiro confirmou o código', 'liguei para o número do cadastro e Ana leu o código dela');
+    confirmed.replaceChildren(h('p', {}, 'O código desta chave é ', h('strong', { class: 'mono' }, k.id), '. Ligue para o parceiro, para um número que já estava no cadastro, e peça que leia o dele. Se for outro, a chave foi trocada no caminho: não registre.'),
+      how.field, h('div', { class: 'actions' }, h('button', { type: 'button', class: 'primary', onclick: async (e2) => {
+        if (!needReason(how)) return;
+        if (await act(e2.target, () => api('POST', tenantPath('signing-keys'), { name: name.value.trim(), public_key: pem.value, verification: how.value() }))) rerender('Chave registrada.', 'Vale desde já, e o parceiro foi avisado pelo webhook dele.');
+      } }, 'Registrar')));
+  };
+  return card('Chaves de assinatura', muted('O que tira dinheiro dos lojistas só passa assinado por uma destas, além da chave de API (runbook §4.5).'),
+    keys.length ? [keys.some((k) => !k.revoked) ? why.field : null, h('div', { class: 'table-wrap' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Nome'), h('th', {}, 'Código'), h('th', {}, 'Desde'), h('th', {}, ''))),
+      h('tbody', {}, keys.map((k) => h('tr', {}, h('td', {}, k.name), h('td', { class: 'mono small' }, k.id), h('td', {}, when(k.created_at)),
+        h('td', {}, k.revoked ? badge('Revogada', 'bad') : h('button', { type: 'button', class: 'danger small', onclick: revoke(k) }, 'Revogar')))))))] : muted('Nenhuma chave de assinatura.'),
+    h('h3', {}, 'Registrar uma chave'), h('div', { class: 'stack' }, field('Para que serve', name), field('Chave pública (PEM)', pem)),
+    h('div', { class: 'actions' }, h('button', { type: 'button', onclick: look }, 'Ver o código')), confirmed);
+}
+
 views.access = async () => {
-  const [l, rebinds] = await Promise.all([api('GET', tenantPath('api-keys')), api('GET', tenantPath('root-rebinds'))]);
+  const [l, signers, rebinds] = await Promise.all([api('GET', tenantPath('api-keys')), api('GET', tenantPath('signing-keys')), api('GET', tenantPath('root-rebinds'))]);
   const why = reasonField();
   const keys = l.data.length ? h('div', { class: 'table-wrap' }, h('table', {},
     h('thead', {}, h('tr', {}, h('th', {}, 'Nome'), h('th', {}, 'Chave'), h('th', {}, 'Escopos'), h('th', {}, 'Expira'), h('th', {}, ''))),
@@ -678,6 +715,7 @@ views.access = async () => {
       rebinds.data.map((r) => h('div', { class: 'list-item' }, h('div', { class: 'what' }, h('a', { href: `#/merchant/${encodeURIComponent(r.merchant_id)}` }, r.trade_name), h('div', { class: 'small' }, `${rebindCause[r.cause] || r.cause} · pedida por ${r.requested_by}`)),
         h('div', {}, badge(...(rebindStatus[r.status] || [r.status, '']))), h('div', { class: 'muted small' }, when(r.requested_at))))) : null,
     card('Chaves de API', muted('Uma chave vazada é revogada aqui; emitir a nova continua no comando apikey, que mostra a chave uma única vez (runbook §4.5).'), why.field, keys),
+    signingKeysCard(signers.data),
     card('Revogar um terminal', muted('Maquininha perdida, roubada ou desativada: o certificado deixa de autenticar e o terminal não autoriza mais. Se for o de um celular, o celular para junto; pelo nome, ele também para na página do lojista (runbook §4.4).'),
       h('div', { class: 'row' }, field('Terminal', term), twhy.field),
       h('div', { class: 'actions' }, h('button', { type: 'button', class: 'danger', onclick: async (e) => {
@@ -695,7 +733,9 @@ views.access = async () => {
 const detailLines = (d) => {
   if (d == null) return '';
   if (typeof d !== 'object' || Array.isArray(d)) return JSON.stringify(d);
-  return Object.entries(d).map(([k, v]) => h('div', {}, h('span', { class: 'muted' }, `${k}: `), typeof v === 'string' ? v : JSON.stringify(v)));
+  return Object.entries(d).map(([k, v]) => (k === 'proof' ? h('details', {}, h('summary', {}, 'assinatura de quem pediu'),
+    h('pre', { class: 'mono small' }, v.signed ? `${v.signed}\n\n${v.signature}` : JSON.stringify(v, null, 1))) // a server's, or a phone's signed event
+    : h('div', {}, h('span', { class: 'muted' }, `${k}: `), typeof v === 'string' ? v : JSON.stringify(v))));
 };
 
 views.versions = async () => {

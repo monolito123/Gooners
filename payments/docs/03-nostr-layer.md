@@ -246,7 +246,7 @@ Rules:
 
 - **App to API**: NIP-98 (kind 27235) over the exact URL, method and body hash, exchanged for a 15-minute DPoP-bound session ([02 §3.2](02-api-reference.md#32-post-v1authnostr-merchant-apps)). A real signed login event and its `Authorization` header are in [`nostr/examples/27235-nip98-login.json`](../nostr/examples/27235-nip98-login.json).
 - **Web dashboard**: the browser shows a `nostrconnect://` QR. The merchant scans it with the phone app, which acts as a NIP-46 remote signer and approves each signature with biometrics. The dashboard never holds a key, and phishing a password becomes impossible because there is none.
-- **Step-up**: a session proves which phone asks, not that anybody is there. So payouts, crypto withdrawals, payments abroad and stopping another phone also carry the device key's signature over that very request and its `Idempotency-Key`, made behind a finger, a face or the screen lock ([02 §3.2](02-api-reference.md#32-post-v1authnostr-merchant-apps); a signed one is in [`nostr/examples/27235-step-up.json`](../nostr/examples/27235-step-up.json)). Adding a phone needs the root key, which the phone unwraps the same way. API clients sign with RFC 9421 instead ([02 §1.2](02-api-reference.md#12-authentication)).
+- **Step-up**: a session proves which phone asks, not that anybody is there. So payouts, crypto withdrawals, payments abroad and stopping another phone also carry the device key's signature over that very request and its `Idempotency-Key`, made behind a finger, a face or the screen lock ([02 §3.2](02-api-reference.md#32-post-v1authnostr-merchant-apps); a signed one is in [`nostr/examples/27235-step-up.json`](../nostr/examples/27235-step-up.json)). Adding a phone needs the root key, which the phone unwraps the same way. Partners' servers sign with RFC 9421 instead ([02 §1.7](02-api-reference.md#17-signed-requests)).
 
 ### 4.4 Recovery, compromise and rebinding
 
@@ -352,7 +352,7 @@ A relay event holds 64 KiB at most, and a gift wrap encrypts its content twice, 
 
 ### 6.3a The operations audit trail
 
-Every operator action and every partner call that changes access is a row of the platform's audit trail (`ops_audit`), and the rows form a hash chain: each row's hash is SHA-256 over the previous row's hash and the row's own fields, so editing, removing or inserting a row breaks every hash after it. The table is append-only for the application's role.
+Every operator action, every partner call that changes access and every order that takes money out of a merchant is a row of the platform's audit trail (`ops_audit`), an order with the signature it came with. The rows form a hash chain: each row's hash is SHA-256 over the previous row's hash and the row's own fields, so editing, removing or inserting a row breaks every hash after it. The table is append-only for the application's role.
 
 Every hour the platform signs the hash of the last row written before the hour and publishes it (kind 7716):
 

@@ -430,7 +430,7 @@ func TestWithdrawalOutcomes(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			both[i], errs[i] = v.svc.WithdrawCrypto(context.Background(), tenant, payments.CryptoWithdrawalRequest{MerchantID: v.merchant, Asset: "BTC", Network: "bitcoin",
-				Address: str(order["address"]), Amount: "0.0005", Key: "envio-0002"})
+				Address: str(order["address"]), Amount: "0.0005", Key: "envio-0002", By: payments.Order{Actor: "api:test"}})
 		}()
 	}
 	wg.Wait()

@@ -42,7 +42,7 @@ type TransferInput struct {
 }
 
 // CreateTransfer posts a transfer. idempotencyKey is the request's Idempotency-Key.
-func (s *Service) CreateTransfer(ctx context.Context, tenantID string, in TransferInput, idempotencyKey, actor string) (*Transfer, error) {
+func (s *Service) CreateTransfer(ctx context.Context, tenantID string, in TransferInput, idempotencyKey string, by Order) (*Transfer, error) {
 	if idempotencyKey == "" {
 		return nil, invalid("an Idempotency-Key is required")
 	}
@@ -92,11 +92,11 @@ func (s *Service) CreateTransfer(ctx context.Context, tenantID string, in Transf
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `INSERT INTO transfers (id, tenant_id, from_account, to_account, from_merchant, to_merchant, amount, currency, description, journal_id, actor)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULLIF($9, ''), $10, $11) ON CONFLICT (id) DO NOTHING`,
-			id, tenantID, in.FromAccount, in.ToAccount, from.ID, to.ID, in.Amount, s.cfg.Currency, in.Description, res.JournalID, actor)
+			id, tenantID, in.FromAccount, in.ToAccount, from.ID, to.ID, in.Amount, s.cfg.Currency, in.Description, res.JournalID, by.Actor)
 		if err != nil || tag.RowsAffected() == 0 {
 			return err
 		}
-		if err := audit(ctx, tx, tenantID, actor, "transfer.post", id, map[string]any{"from": in.FromAccount, "to": in.ToAccount, "amount": in.Amount}); err != nil {
+		if err := audit(ctx, tx, tenantID, by.Actor, "transfer.post", id, by.detail(map[string]any{"from": in.FromAccount, "to": in.ToAccount, "amount": in.Amount})); err != nil {
 			return err
 		}
 		return webhooks.Enqueue(ctx, tx, tenantID, "transfer.posted", map[string]any{"id": id, "object": "transfer", "amount": in.Amount,

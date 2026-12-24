@@ -18,6 +18,7 @@ enum AppIcon {
     static let disputes = "flag"
     static let risk = "exclamationmark.shield"
     static let compliance = "scalemass"
+    static let signing = "key"
     static let webhooks = "link"
     static let transparency = "point.3.connected.trianglepath.dotted"
     static let theme = "circle.lefthalf.filled"
