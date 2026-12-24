@@ -297,15 +297,16 @@ func (s *Service) ExecuteConversion(ctx context.Context, tenantID, id string) (*
 	if err := requireActive(m); err != nil {
 		return nil, err
 	}
-	paying, need := ledger.MerchantWallet(c.MerchantID), c.Total
+	var has int64
 	if c.Side == exchange.Sell {
-		paying, need = ledger.MerchantHolding(c.MerchantID, c.Asset), c.AssetUnits
-	}
-	if b, err := s.ledger.Balance(ctx, tenantID, paying); err != nil || b < need {
-		if c.Side == exchange.Sell {
-			return nil, fmt.Errorf("%w: the %s balance is less than %s", ErrFunds, c.Asset, c.Amount)
+		if has, err = s.holds(ctx, tenantID, ledger.MerchantHolding(c.MerchantID, c.Asset)); err == nil && has < c.AssetUnits {
+			err = fmt.Errorf("%w: the %s balance is less than %s", ErrFunds, c.Asset, c.Amount)
 		}
-		return nil, fmt.Errorf("%w: the wallet holds less than %s", ErrFunds, brlText(c.Total))
+	} else if has, _, err = s.spendable(ctx, tenantID, c.MerchantID); err == nil && has < c.Total {
+		err = fmt.Errorf("%w: the wallet holds less than %s", ErrFunds, brlText(c.Total))
+	}
+	if err != nil {
+		return nil, err
 	}
 	if c.Kind == "crypto" {
 		err = s.prepareCrypto(ctx, tenantID, c)
@@ -401,9 +402,23 @@ func (s *Service) prepareFX(ctx context.Context, tenantID string, c *Conversion)
 	return nil
 }
 
+// holds is the balance of an account in an asset, which is opened with the first of it: before that
+// it holds nothing. Any other error is one, and never "insufficient funds".
+func (s *Service) holds(ctx context.Context, tenantID, account string) (int64, error) {
+	n, err := s.ledger.Balance(ctx, tenantID, account)
+	if errors.Is(err, ledger.ErrUnknownAccount) {
+		return 0, nil
+	}
+	return n, err
+}
+
 // covered checks that a venue's custody has the units about to leave it.
 func (s *Service) covered(ctx context.Context, tenantID, venue string, a assets.Asset, units int64) error {
-	if have, err := s.ledger.Balance(ctx, tenantID, ledger.Custody(venue, a.Code)); err != nil || have < units {
+	have, err := s.holds(ctx, tenantID, ledger.Custody(venue, a.Code))
+	if err != nil {
+		return err
+	}
+	if have < units {
 		return fmt.Errorf("%w: %s does not hold %s %s; treasury must rebalance", ErrUnavailable, venue, a.Format(units), a.Code)
 	}
 	return nil

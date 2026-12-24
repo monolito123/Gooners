@@ -437,7 +437,11 @@ func (s *Service) takeForOrder(ctx context.Context, o *InvestmentOrder) error {
 		ledger.Account{ID: ledger.BrokerSettlement(o.broker), Code: "liability.broker_settlement", Currency: assets.Base, NormalSide: ledger.Credit}); err != nil {
 		return err
 	}
-	if have, err := s.ledger.Balance(ctx, o.tenant, ledger.MerchantWallet(o.MerchantID)); err != nil || have < o.taken {
+	have, _, err := s.spendable(ctx, o.tenant, o.MerchantID)
+	if err != nil {
+		return err
+	}
+	if have < o.taken {
 		return fmt.Errorf("%w: about %s needed, %s available", ErrFunds, brlText(o.taken), brlText(have))
 	}
 	posted, err := s.postAlso(ctx, o.tenant, "invest_take:"+o.ID, "investment_buy", o.ID, []ledger.Posting{{Account: ledger.MerchantWallet(o.MerchantID), Direction: ledger.Debit, Amount: o.taken},

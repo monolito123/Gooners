@@ -109,9 +109,9 @@ func (s *Service) InternationalAccounts(ctx context.Context, tenantID, merchantI
 		if err != nil {
 			continue // the provider does not serve this currency
 		}
-		var n int64
-		if bal, err := s.ledger.Balance(ctx, tenantID, ledger.MerchantHolding(merchantID, code)); err == nil {
-			n = bal
+		n, err := s.holds(ctx, tenantID, ledger.MerchantHolding(merchantID, code))
+		if err != nil {
+			return nil, err
 		}
 		out = append(out, InternationalAccount{Currency: code, Units: n, Amount: a.Format(n), Receive: d})
 	}

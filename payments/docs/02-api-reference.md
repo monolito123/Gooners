@@ -824,7 +824,7 @@ curl https://api.sandbox.goonerspay.example/v1/disputes/dp_01JBP7D8E9F0G1H2J3K4M
 
 `POST /v1/disputes/{id}/accept` gives the amount up: the customer keeps it ([04 §3.4](04-serverless-backend.md#34-posting-catalogue)).
 
-**Money.** The amount is taken from the merchant when the chargeback arrives, because the scheme debits the acquirer at once. If the available balance is short, the difference is booked as owed by the merchant (`ledger.owed_by_merchant`) and recovered from its next credits. While a dispute is open, refunds on the payment are refused with `409`: the cardholder already has the money back. `recovered_amount` is what a win brought back, which can be less than the amount.
+**Money.** The amount is taken from the merchant when the chargeback arrives, because the scheme debits the acquirer at once. If the available balance is short, the difference is booked as owed by the merchant (`ledger.owed_by_merchant`) and recovered from its next credits, before anything else can take them ([§6.2](#62-get-v1accountsidbalance)). While a dispute is open, refunds on the payment are refused with `409`: the cardholder already has the money back. `recovered_amount` is what a win brought back, which can be less than the amount.
 
 **What the platform does by itself.** It sends `dispute.evidence_due_soon` when half and when four fifths of the time to answer have passed. At `evidence_due_at` it sends the draft, or accepts the dispute when there is none. It contests what the customer had got back before the dispute, whatever the merchant answers: at once when that is everything (`dispute.opened` then carries `status: represented`), or, when it is a part, once the merchant has given up the rest (`dispute.represented`, with that part as `represented_amount`).
 
@@ -905,24 +905,26 @@ Not built. Every merchant has its account from creation (`account_id`, [§8.1](#
   "account_id": "acc_01JB9SE77ER000000000000001",
   "currency": "BRL",
   "available": 184220,
+  "owed": 0,
   "pending": 512340,
   "reserved": 25000,
   "reserved_by_date": [
     { "date": "2027-01-14", "amount": 25000 }
   ],
-  "in_transit": 0,
   "instant_eligible": 498100,
+  "held": 0,
   "pending_by_date": [
-    { "date": "2026-10-30", "amount": 61200, "source": "debit" },
-    { "date": "2026-11-28", "amount": 431140, "source": "credit" },
-    { "date": "2026-12-28", "amount": 20000, "source": "credit_installment" }
+    { "date": "2026-10-30", "amount": 61200 },
+    { "date": "2026-11-28", "amount": 431140 },
+    { "date": "2026-12-28", "amount": 20000 }
   ],
-  "as_of": "2026-10-29T17:45:00Z",
-  "ledger_version": 99812231
+  "as_of": "2026-10-29T17:45:00Z"
 }
 ```
 
-`available` can be paid out now. `pending` is receivable from the schemes by date. `instant_eligible` is the part of `pending` the liquidity engine will advance now, at the price a quote returns ([§7](#7-payouts-and-instant-settlement)): what fits in the merchant's advance limit. `reserved` is the rolling reserve held from earlier advances, and `reserved_by_date` is when it returns to `available` ([07 §1.4](07-enhancements.md#14-eligibility-limits-and-reserves)).
+`available` can be paid out now. `pending` is receivable from the schemes by date. `instant_eligible` is the part of `pending` the liquidity engine will advance now, at the price a quote returns ([§7](#7-payouts-and-instant-settlement)): what fits in the merchant's advance limit. `reserved` is the rolling reserve held from earlier advances, and `reserved_by_date` is when it returns to `available` ([07 §1.4](07-enhancements.md#14-eligibility-limits-and-reserves)). `held` waits for a review of a sale ([07 §3.6](07-enhancements.md#36-decision-policy)).
+
+`owed` is what the merchant owes the platform, after a chargeback or a returned Pix larger than its balance was. The next credits pay it before anything else: until then `available` is 0, and payouts, transfers, conversions into other currencies and purchases of shares find nothing to take. Nothing is advanced meanwhile either.
 
 ### 6.3 `GET /v1/accounts/{id}/entries`
 
@@ -1008,7 +1010,7 @@ The transfer is identified by the tenant and the `Idempotency-Key`. A retry, eve
 
 The fee is priced per receivable from time value and risk: `amount × ((1 + r)^(business_days/252) − 1)`, where `r` is the funding cost plus the merchant's risk-tier spread (here tier B, 18% a year, about 1.39% a month) ([07 §1.3](07-enhancements.md#13-pricing-an-advance)). `npm run check` recomputes these fees. Advanced receivables are recorded against the registered receivable units, so the same receivable can never be advanced or pledged twice.
 
-A quote advances at most what is left of the merchant's limit. In a tier with a rolling reserve, `reserve` is the part of each receivable that is held instead of paid, so more is advanced than `amount` needs. If other sales or payouts use the limit before the payout is created, it answers `409`: request a new quote.
+A quote advances at most what is left of the merchant's limit. In a tier with a rolling reserve, `reserve` is the part of each receivable that is held instead of paid, so more is advanced than `amount` needs. If other sales or payouts use the limit, or the balance, before the payout is created, it answers `409`: request a new quote. A merchant that owes ([§6.2](#62-get-v1accountsidbalance)) is advanced nothing: `422`.
 
 The destination key is checked and stored as DICT holds it: CPF and CNPJ without punctuation, with valid check digits and a CNPJ's letters in capitals, e-mail in lowercase, phone in E.164, EVP as a UUID. A key that cannot exist gets `422` here, before anything reaches the PSP.
 

@@ -105,11 +105,22 @@ func (s *Service) ExecutePayout(ctx context.Context, tenantID, quoteID string, b
 	if err := requireMoneyOut(m); err != nil {
 		return nil, err // restricted or frozen after the quote was issued
 	}
+	avail, owes, err := s.spendable(ctx, tenantID, merchantID)
+	if err != nil {
+		return nil, err
+	}
 	var lines []advanceLine
 	_ = json.Unmarshal(detail, &lines)
 	as := make([]advance, len(lines))
 	for i, l := range lines {
 		as[i] = advance{id: l.ReceivableID, amount: l.Amount, fee: l.Fee, reserve: l.Reserve}
+		avail += l.Amount - l.Reserve
+	}
+	switch {
+	case owes > 0:
+		return nil, owing(owes)
+	case avail < amount:
+		return nil, fmt.Errorf("%w: the balance changed, and what the quote counted on is no longer there; request a new quote", ErrConflict)
 	}
 	var volume int64
 	if len(as) > 0 {

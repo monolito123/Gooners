@@ -98,6 +98,9 @@ const ENDED = {
 /** Why a standing payout ended, when nobody asked for it; '' when somebody did. */
 export const standingEnd = (p) => (ENDED[p?.ended_reason] ? `O saque programado parou: ${ENDED[p.ended_reason]}` : '');
 
+/** What a merchant owes, and what pays it (Balance.owed, docs/02 §6.2): the same sentence in both apps. */
+export const owes = (n) => `A loja deve ${brl(n)}: uma contestação ou um Pix devolvido foi maior que o saldo. As próximas vendas pagam isso primeiro.`;
+
 /** Whole-percent shares adding up to exactly 100 (largest remainder), in the order given. */
 export function shares(parts) {
   const total = parts.reduce((a, b) => a + b, 0);

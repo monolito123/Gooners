@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/monolito123/Gooners/payments/platform/internal/ids"
-	"github.com/monolito123/Gooners/payments/platform/internal/ledger"
 	"github.com/monolito123/Gooners/payments/platform/internal/taxid"
 	"github.com/monolito123/Gooners/payments/platform/internal/webhooks"
 )
@@ -370,7 +369,7 @@ func (s *Service) runSchedule(ctx context.Context, tenantID, id string, now time
 	if err != nil {
 		return false, err
 	}
-	avail, err := s.ledger.Balance(ctx, tenantID, ledger.MerchantWallet(m.ID))
+	avail, _, err := s.spendable(ctx, tenantID, m.ID)
 	if err != nil {
 		return false, err
 	}

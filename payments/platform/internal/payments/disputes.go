@@ -599,44 +599,51 @@ func (s *Service) sendDraft(ctx context.Context, d *Dispute) error {
 func (s *Service) RecoverShortfalls(ctx context.Context) (int, error) {
 	rows, err := s.pool.Query(ctx, `WITH b AS (SELECT tenant_id, account_id, SUM(balance) AS balance FROM balances
 			WHERE account_id LIKE 'asset.merchant\_recoverable.%' OR account_id LIKE 'liability.merchant\_wallet.%' GROUP BY tenant_id, account_id)
-		SELECT r.tenant_id::text, substr(r.account_id, 28), r.balance, w.balance FROM b r
+		SELECT r.tenant_id::text, substr(r.account_id, 28) FROM b r
 		JOIN b w ON w.tenant_id = r.tenant_id AND w.account_id = 'liability.merchant_wallet.' || substr(r.account_id, 28)
 		WHERE r.account_id LIKE 'asset.merchant\_recoverable.%' AND r.balance > 0 AND w.balance > 0`)
 	if err != nil {
 		return 0, err
 	}
-	type owed struct {
-		tenant, merchant string
-		owed, wallet     int64
-	}
-	var debts []owed
-	for rows.Next() {
-		var x owed
-		if err := rows.Scan(&x.tenant, &x.merchant, &x.owed, &x.wallet); err != nil {
-			rows.Close()
-			return 0, err
-		}
-		debts = append(debts, x)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+	debts, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct{ Tenant, Merchant string }])
+	if err != nil {
 		return 0, err
 	}
-	n := 0
+	n, failed := 0, []error(nil)
 	for _, x := range debts {
-		amt := min(x.owed, x.wallet)
-		ps := append([]ledger.Posting{{Account: ledger.MerchantWallet(x.merchant), Direction: ledger.Debit, Amount: amt}, {Account: ledger.MerchantRecoverable(x.merchant), Direction: ledger.Credit, Amount: amt}},
-			ledger.SafeguardRelease(amt)...)
-		// A fresh key per attempt: the no-negative rule on both accounts makes a repeat harmless.
-		if err := s.post(ctx, x.tenant, ids.New("recover"), "shortfall_recovery", x.merchant, ps); err != nil {
-			if errors.Is(err, ErrFunds) {
-				continue // the balance moved; the next sweep retries
-			}
-			return n, err
+		if _, _, err := s.spendable(ctx, x.Tenant, x.Merchant); err != nil {
+			failed = append(failed, fmt.Errorf("merchant %s: %w", x.Merchant, err)) // the others' are still collected
+			continue
 		}
 		n++
 	}
-	return n, nil
+	return n, errors.Join(failed...)
+}
+
+// spendable is what a merchant may take out of its wallet: what is left once the wallet has paid
+// what the merchant owes. It is also what the merchant still owes, which is nothing unless the
+// wallet is empty. Whatever a merchant orders its reais to leave for asks here first, for between
+// two runs of RecoverShortfalls the money would go to whoever is quicker.
+func (s *Service) spendable(ctx context.Context, tenantID, merchantID string) (has, owes int64, err error) {
+	for attempt := 1; ; attempt++ {
+		if owes, err = s.ledger.Balance(ctx, tenantID, ledger.MerchantRecoverable(merchantID)); err != nil {
+			return 0, 0, err
+		}
+		if has, err = s.ledger.Balance(ctx, tenantID, ledger.MerchantWallet(merchantID)); err != nil {
+			return 0, 0, err
+		}
+		n := min(owes, has)
+		if n <= 0 {
+			return has, owes, nil
+		}
+		ps := append([]ledger.Posting{{Account: ledger.MerchantWallet(merchantID), Direction: ledger.Debit, Amount: n}, {Account: ledger.MerchantRecoverable(merchantID), Direction: ledger.Credit, Amount: n}},
+			ledger.SafeguardRelease(n)...)
+		// A fresh key per attempt: the no-negative rule on both accounts makes a repeat harmless, and
+		// when it refuses, somebody else has just collected or spent.
+		if err := s.post(ctx, tenantID, ids.New("recover"), "shortfall_recovery", merchantID, ps); err != nil && (attempt == 5 || !errors.Is(err, ErrFunds)) {
+			return 0, 0, err
+		}
+	}
 }
 
 // WriteOffShortfall books what a merchant still owes as a loss (closed merchant, recovery

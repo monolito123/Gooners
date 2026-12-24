@@ -73,6 +73,9 @@ func (s *Service) CreateTransfer(ctx context.Context, tenantID string, in Transf
 	if to.Status == MerchantClosed {
 		return nil, fmt.Errorf("%w: merchant %s is closed", ErrMerchantInactive, to.ID)
 	}
+	if _, _, err := s.spendable(ctx, tenantID, from.ID); err != nil {
+		return nil, err
+	}
 	journalID := ids.FromSeed("jr", []byte("transfer\n"+id))
 	j := ledger.NewJournal(tenantID, journalID, "transfer:"+id, "transfer", id, []ledger.Posting{
 		{Account: ledger.MerchantWallet(from.ID), Direction: ledger.Debit, Amount: in.Amount},

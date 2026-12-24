@@ -678,6 +678,12 @@ if (existsSync(consoleFormat)) {
     'the console and both apps have the same words for why a standing payout sent nothing, and for each way it ends unasked');
   }
   {
+    // What a merchant owes: one sentence, with the amount in the middle.
+    const parts = f.owes(37000).split('R$\u00a0370,00');
+    const sources = ['mobile/android/core/src/main/kotlin/br/com/gooners/pay/core/wording/Wording.kt', 'mobile/ios/Sources/GoonersPayKit/Wording.swift'].map((file) => readFileSync(join(root, ...file.split('/')), 'utf8'));
+    check(parts.length === 2 && sources.every((src) => parts.every((part) => src.includes(part))), 'the console and both apps say what a merchant owes in the same words');
+  }
+  {
     // The three suitability questions: each line is a name, the question and its three answers.
     const questions = (file, block) => (readFileSync(join(root, ...file.split('/')), 'utf8').match(block)?.[1] ?? '').trim().split('\n')
       .map((line) => [line.match(/\w+/)?.[0], [...line.matchAll(/(["'])(.*?)\1/g)].map((m) => m[2]).filter((w) => !/^[a-z]+$/.test(w))]);

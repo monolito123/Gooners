@@ -4809,7 +4809,7 @@ components:
 
     Balance:
       type: object
-      required: [account_id, currency, available, pending, as_of]
+      required: [account_id, currency, available, owed, pending, as_of]
       properties:
         account_id:
           $ref: "#/components/schemas/Id"
@@ -4817,6 +4817,13 @@ components:
           $ref: "#/components/schemas/Currency"
         available:
           type: integer
+          description: What can leave now. It is 0 while anything is owed.
+        owed:
+          type: integer
+          minimum: 0
+          description: |
+            What the merchant owes the platform, after a chargeback or a returned Pix larger than its
+            balance was. Its next credits pay it before anything else, and nothing is advanced until then.
         pending:
           type: integer
         reserved:
@@ -4834,8 +4841,6 @@ components:
                 format: date
               amount:
                 type: integer
-        in_transit:
-          type: integer
         instant_eligible:
           type: integer
           description: The part of pending that fits in the merchant's advance limit now.
@@ -4852,13 +4857,8 @@ components:
                 format: date
               amount:
                 type: integer
-              source:
-                type: string
-                enum: [debit, credit, credit_installment, pix]
         as_of:
           $ref: "#/components/schemas/Timestamp"
-        ledger_version:
-          type: integer
 
     Entry:
       type: object

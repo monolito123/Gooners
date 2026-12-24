@@ -454,7 +454,11 @@ func (s *Service) WithdrawCrypto(ctx context.Context, tenantID string, r CryptoW
 		return nil, err
 	}
 	need := t.units + t.fee
-	if b, err := s.ledger.Balance(ctx, tenantID, ledger.MerchantHolding(m.ID, a.Code)); err != nil || b < need {
+	have, err := s.holds(ctx, tenantID, ledger.MerchantHolding(m.ID, a.Code))
+	if err != nil {
+		return nil, err
+	}
+	if have < need {
 		return nil, fmt.Errorf("%w: the %s balance does not cover %s plus the network fee %s", ErrFunds, a.Code, a.Format(t.units), a.Format(t.fee))
 	}
 	for _, v := range s.exchanges.Venues {
@@ -556,7 +560,11 @@ func (s *Service) PayAbroad(ctx context.Context, tenantID string, r PayoutAbroad
 	if err := requireMoneyOut(m); err != nil {
 		return nil, err
 	}
-	if have, err := s.ledger.Balance(ctx, tenantID, ledger.MerchantHolding(m.ID, a.Code)); err != nil || have < t.units+t.fee {
+	have, err := s.holds(ctx, tenantID, ledger.MerchantHolding(m.ID, a.Code))
+	if err != nil {
+		return nil, err
+	}
+	if have < t.units+t.fee {
 		return nil, fmt.Errorf("%w: the %s account does not cover %s plus the fee %s", ErrFunds, a.Code, a.Format(t.units), a.Format(t.fee))
 	}
 	if t, err = s.send(ctx, t); err != nil {

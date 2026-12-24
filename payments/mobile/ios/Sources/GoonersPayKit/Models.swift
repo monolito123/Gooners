@@ -318,6 +318,8 @@ public struct PendingDay: Codable, Sendable, Equatable, Hashable {
 public struct Balance: Codable, Sendable, Equatable {
     public var accountId: String
     public var available: Int64
+    /// What the next credits pay before anything is `available`: a chargeback larger than the balance was (docs/02 §6.2).
+    public var owed: Int64?
     public var pending: Int64
     public var reserved: Int64?
     public var instantEligible: Int64?

@@ -51,6 +51,9 @@ class MoneyTest {
         assertTrue(w.saleNote(1200, true)!!.contains("sem tarifa de antecipação"))
         assertTrue(w.calm(422, "insufficient funds: available 0 plus the 5000 that can be advanced within the merchant's limit is less than 9000").contains("antecipado agora"))
         assertTrue(w.calm(422, "insufficient funds: the wallet holds less than 10").startsWith("Saldo insuficiente."))
+        assertEquals("A loja deve R$ 1.370,00: uma contestação ou um Pix devolvido foi maior que o saldo. As próximas vendas pagam isso primeiro.", w.owes(137_000).replace('\u00a0', ' '))
+        assertEquals("Nada saiu. " + w.owes(137_000), w.calm(422, "insufficient funds: the merchant owes 137000, which its next credits pay first"))
+        assertTrue(w.calm(409, "conflict: the balance changed, and what the quote counted on is no longer there; request a new quote").endsWith("peça outra."))
         assertEquals("Quantia pequena demais. Nada foi cobrado. O mínimo na corretora é 0,00001 BTC e R$ 10,00.",
             w.calm(422, "invalid request: the amount is too small to convert: the exchange trades at least 0.00001 BTC and R$ 10.00"))
         // Without the platform.

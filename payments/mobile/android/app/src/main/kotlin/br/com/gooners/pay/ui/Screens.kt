@@ -851,6 +851,7 @@ private fun MoneyTab(vm: MainViewModel) {
             SectionCard {
                 Kpi("Disponível agora", b?.let { Money(it.available).format() } ?: "—", lead = true, color = semantic.successText,
                     spoken = b?.let { Money(it.available).spoken() })
+                if (b != null && b.owed > 0) Text(Wording.owes(b.owed), color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodyMedium)
                 if (!payout && m.quote == null) PrimaryButton("Sacar por Pix", enabled = (b?.available ?: 0) > 0) { payout = true }
             }
         }

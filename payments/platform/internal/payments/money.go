@@ -25,6 +25,7 @@ type Balance struct {
 	AccountID       string           `json:"account_id"`
 	Currency        string           `json:"currency"`
 	Available       int64            `json:"available"`
+	Owed            int64            `json:"owed"` // what the next credits pay before anything is available
 	Pending         int64            `json:"pending"`
 	Reserved        int64            `json:"reserved"`
 	ReservedByDate  []map[string]any `json:"reserved_by_date"` // when the rolling reserve returns to available
@@ -44,11 +45,15 @@ func (s *Service) GetBalance(ctx context.Context, tenantID, accountID string) (*
 	if err != nil {
 		return nil, err
 	}
+	owed, err := s.ledger.Balance(ctx, tenantID, ledger.MerchantRecoverable(m.ID))
+	if err != nil {
+		return nil, err
+	}
 	reserved, err := s.ledger.Balance(ctx, tenantID, ledger.MerchantReserve(m.ID))
 	if err != nil {
 		return nil, err
 	}
-	b := &Balance{AccountID: accountID, Currency: s.cfg.Currency, Available: avail, Reserved: reserved, PendingByDate: []map[string]any{}, AsOf: s.cfg.Now().UTC().Format(time.RFC3339)}
+	b := &Balance{AccountID: accountID, Currency: s.cfg.Currency, Available: max(avail-owed, 0), Owed: max(owed-avail, 0), Reserved: reserved, PendingByDate: []map[string]any{}, AsOf: s.cfg.Now().UTC().Format(time.RFC3339)}
 	if err := s.pool.QueryRow(ctx, `SELECT COALESCE(SUM(amount), 0) FROM receivables WHERE tenant_id = $1 AND merchant_id = $2 AND status = 'pending' AND held`,
 		tenantID, m.ID).Scan(&b.Held); err != nil {
 		return nil, err
@@ -74,7 +79,7 @@ func (s *Service) GetBalance(ctx context.Context, tenantID, accountID string) (*
 	if b.ReservedByDate, err = s.reservedByDate(ctx, tenantID, m.ID); err != nil {
 		return nil, err
 	}
-	if _, ok := s.cfg.Costs.AnnualRate(m.RiskTier); ok && b.Pending > 0 {
+	if _, ok := s.cfg.Costs.AnnualRate(m.RiskTier); ok && b.Pending > 0 && b.Owed == 0 {
 		volume, err := s.volume(ctx, tenantID, m.ID)
 		if err != nil {
 			return nil, err
@@ -193,7 +198,7 @@ func (s *Service) QuotePayout(ctx context.Context, tenantID, accountID string, a
 	if err := requireMoneyOut(m); err != nil {
 		return nil, err // restricted merchants' funds stay held
 	}
-	avail, err := s.ledger.Balance(ctx, tenantID, ledger.MerchantWallet(m.ID))
+	avail, owes, err := s.spendable(ctx, tenantID, m.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -203,6 +208,9 @@ func (s *Service) QuotePayout(ctx context.Context, tenantID, accountID string, a
 	var advanced, fees, reserved int64
 	annual, eligible := s.cfg.Costs.AnnualRate(m.RiskTier)
 	if need > 0 {
+		if owes > 0 {
+			return nil, owing(owes)
+		}
 		if !eligible {
 			return nil, fmt.Errorf("%w: available balance is %d and the merchant is not eligible for advances", ErrFunds, avail)
 		}
@@ -304,6 +312,11 @@ func (s *Service) QuotePayout(ctx context.Context, tenantID, accountID string, a
 		return nil, err
 	}
 	return q, nil
+}
+
+// owing refuses to advance anything to a merchant that owes: its next credits are what pays that.
+func owing(n int64) error {
+	return fmt.Errorf("%w: the merchant owes %d, which its next credits pay first", ErrFunds, n)
 }
 
 func pricingMonthlyBps(annual float64) float64 {

@@ -19,6 +19,9 @@ struct MoneyView: View {
                 VStack(alignment: .leading, spacing: Space.sm) {
                     Kpi(label: "Disponível agora", value: model.balance.map { Money($0.available).format() } ?? "—", lead: true, color: Theme.positive,
                         spoken: model.balance.map { Money($0.available).spoken() } ?? "carregando")
+                    if let owed = model.balance?.owed, owed > 0 {
+                        Text(Wording.owes(owed)).font(.footnote).foregroundStyle(Theme.warning)
+                    }
                     if !payingOut && model.quote == nil {
                         Button("Sacar por Pix") { payingOut = true }.buttonStyle(.primary).disabled((model.balance?.available ?? 0) <= 0)
                     }

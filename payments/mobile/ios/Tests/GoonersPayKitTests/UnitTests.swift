@@ -117,6 +117,10 @@ final class UnitTests: XCTestCase {
         XCTAssertTrue(Wording.calm(status: 422, detail: "insufficient funds: available 0 plus the 5000 that can be advanced within the merchant's limit is less than 9000")
             .contains("antecipado agora"))
         XCTAssertTrue(Wording.calm(status: 422, detail: "insufficient funds: the wallet holds less than 10").hasPrefix("Saldo insuficiente."))
+        XCTAssertEqual(Wording.owes(137_000).replacingOccurrences(of: "\u{a0}", with: " "),
+                       "A loja deve R$ 1.370,00: uma contestação ou um Pix devolvido foi maior que o saldo. As próximas vendas pagam isso primeiro.")
+        XCTAssertEqual(Wording.calm(status: 422, detail: "insufficient funds: the merchant owes 137000, which its next credits pay first"), "Nada saiu. " + Wording.owes(137_000))
+        XCTAssertTrue(Wording.calm(status: 409, detail: "conflict: the balance changed, and what the quote counted on is no longer there; request a new quote").hasSuffix("peça outra."))
         XCTAssertEqual(Wording.calm(status: 422, detail: "invalid request: the amount is too small to convert: the exchange trades at least 0.00001 BTC and R$ 10.00"),
                        "Quantia pequena demais. Nada foi cobrado. O mínimo na corretora é 0,00001 BTC e R$ 10,00.")
         // What became of a conversion, of an order at B3 and of a payout.

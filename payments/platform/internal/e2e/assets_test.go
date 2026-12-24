@@ -82,6 +82,18 @@ func TestDigitalAssetsInternationalAndB3(t *testing.T) {
 	}
 	_, big := st.call("POST", "/v1/conversions", map[string]any{"merchant_id": merchant, "side": "sell", "asset": "BTC", "amount": "5"}, 201)
 	st.call("POST", "/v1/conversions/"+big["id"].(string)+"/execute", nil, 422) // more than held
+	// What it never held it cannot sell or send either: there is not even an account for it yet.
+	_, none := st.call("POST", "/v1/conversions", map[string]any{"merchant_id": merchant, "side": "sell", "asset": "USDT", "amount": "20"}, 201)
+	for path, body := range map[string]map[string]any{
+		"/v1/conversions/" + none["id"].(string) + "/execute": nil,
+		"/v1/crypto/withdrawals":                              {"merchant_id": merchant, "asset": "USDT", "network": "ethereum", "address": "0x52908400098527886E0F7030069857D2E4169EE7", "amount": "20"},
+		"/v1/international/payouts": {"merchant_id": merchant, "currency": "EUR", "amount": "5.00", "beneficiary": map[string]any{"name": "Acme GmbH", "type": "business", "country": "DE",
+			"iban": "DE89370400440532013000"}},
+	} {
+		if _, no := st.call("POST", path, body, 422); no["code"] != "insufficient_funds" {
+			t.Errorf("%s of what was never held: %v", path, no)
+		}
+	}
 
 	// ---- send bitcoin out ----
 	st.call("POST", "/v1/crypto/withdrawals", map[string]any{"merchant_id": merchant, "asset": "BTC", "network": "bitcoin", "address": "not-an-address", "amount": "0.0001"}, 422)

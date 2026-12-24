@@ -68,6 +68,11 @@ public enum Wording {
         return reserve > 0 ? "Mais \(Money(reserve).format()) na reserva de garantia. Em Dinheiro você vê quando ela volta." : nil
     }
 
+    /// What the merchant owes, and what pays it (docs/02 §6.2): the web console's sentence too.
+    public static func owes(_ amount: Int64) -> String {
+        "A loja deve \(Money(amount).format()): uma contestação ou um Pix devolvido foi maior que o saldo. As próximas vendas pagam isso primeiro."
+    }
+
     /// What the rolling reserve is for, beside its amount.
     public static let reserve = "Parte de cada antecipação fica guardada para cobrir contestações e volta para o saldo nestas datas:"
 
@@ -496,6 +501,8 @@ public enum Wording {
             return "O valor passa do que pode ser antecipado agora. Nada foi cobrado. Use um valor menor ou espere a data das vendas."
         }
         if d.contains(" held, ") { return "Você não tem tantas na carteira. Nada foi vendido." }
+        if status == 409, d.contains("request a new quote") { return "Esta cotação não vale mais. Nada saiu. O saldo mudou desde então: peça outra." }
+        if let at = d.range(of: " owes ") { return "Nada saiu. " + owes(Int64(d[at.upperBound...].prefix { $0.isNumber }) ?? 0) }
         if d.contains("insufficient funds") || d.contains("holds less than") { return "Saldo insuficiente. Nada foi cobrado. Use um valor menor." }
         if let r = d.range(of: " trades at least ") {
             let least = d[r.upperBound...].replacingOccurrences(of: " and ", with: " e ").replacingOccurrences(of: #"(\d)\.(\d)"#, with: "$1,$2", options: .regularExpression)

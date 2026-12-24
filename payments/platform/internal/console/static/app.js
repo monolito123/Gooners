@@ -8,7 +8,7 @@ import { icon } from './icons.js';
 import { salesChart, methodMix } from './chart.js';
 import * as dispute from './evidence.js';
 import * as signing from './signing.js';
-import { chartFamily, dayView, methodName, parseQuantity, parseReais, parseShares, periodView, phoneState, salesCount, standingEnd, standingRun, standingWords, statusOf, taxId, typedKey } from './format.js';
+import { chartFamily, dayView, methodName, owes, parseQuantity, parseReais, parseShares, periodView, phoneState, salesCount, standingEnd, standingRun, standingWords, statusOf, taxId, typedKey } from './format.js';
 
 // ---------------------------------------------------------------- state and API
 
@@ -109,6 +109,7 @@ function explain(e) {
       if (e.body && e.body.code === 'payouts_frozen') return ['As saídas de dinheiro deste lojista estão paradas.', 'Nada saiu. ' + frozenWhy({ reason: / was stopped$/.test(d) ? 'device_stopped' : '', until: (/until (\S+Z)/.exec(d) || [])[1] })];
       if (e.body && e.body.code === 'cancel_window_closed') return ['Esta venda não pode mais ser cancelada.', 'O cancelamento só vale no dia da venda. Faça um estorno: o cliente recebe o dinheiro de volta do mesmo jeito.'];
       if (e.body && e.body.code === 'already_paid') return ['O cliente já tinha pago.', 'A venda está concluída. Se for o caso, faça um estorno.'];
+      if (/request a new quote/.test(d)) return ['Esta cotação não vale mais.', 'Nada saiu. O saldo ou os recebíveis mudaram desde então: peça outra.'];
       if (/payout has already ended/.test(d)) return ['Este saque programado já tinha parado.', 'Nada mudou. Atualize a página para ver o que vale agora.'];
       if (/a dispute takes \d+ files/.test(d)) return ['Já são cinco documentos.', 'Apague um para juntar outro.'];
       if (e.body && e.body.code === 'idempotency_in_progress') return ['O pedido anterior ainda está sendo feito.', 'Espere um instante e tente de novo: ele não é feito duas vezes.'];
@@ -119,6 +120,7 @@ function explain(e) {
       if (e.body && e.body.code === 'travel_rule_rejected') return ['A instituição de destino recusou a transferência.', 'Nada foi enviado. Confira com o destinatário o nome e a conta informados. ' + d];
       if (e.body && e.body.code === 'refund_failed') return ['O estorno foi recusado.', 'O cliente não recebeu nada, e o valor voltou para o saldo do lojista. Combine com o cliente outra forma de devolver.'];
       if (/ held, \d+ to sell/.test(d)) return ['O lojista não tem tantas na carteira.', 'Nada foi vendido. Confira as posições abaixo.'];
+      if (/ owes \d+/.test(d)) return ['Nada saiu.', owes(Number(/ owes (\d+)/.exec(d)[1]))];
       if ((e.body && e.body.code === 'insufficient_funds') || /insufficient funds|holds less than/.test(d)) return ['Saldo insuficiente.', 'Nada foi cobrado. Use um valor menor ou receba antes.'];
       if (/destination\.key /.test(d)) return ['A chave Pix não confere com o tipo escolhido.', 'Nada saiu. Confira o tipo e a chave.'];
       if (/a file is a PDF/.test(d)) return ['Este tipo de documento não serve.', 'Nada foi guardado. Mande um PDF, um JPEG ou um PNG.'];
@@ -280,6 +282,7 @@ views.overview = async () => {
   return [
     h('div', { class: 'grid' },
       card('Disponível agora', h('div', { class: 'hero money pos' }, brl(bal.available)),
+        bal.owed ? h('p', {}, badge('Em aberto', 'warn'), ' ', owes(bal.owed)) : null,
         h('p', { class: 'muted' }, `Atualizado ${new Date(bal.as_of).toLocaleTimeString('pt-BR')}`),
         h('div', { class: 'actions' }, h('a', { class: 'button primary', href: '#/payouts' }, icon('payouts', 18), 'Sacar por Pix'))),
       card('A receber', h('div', { class: 'big money' }, brl(bal.pending)),

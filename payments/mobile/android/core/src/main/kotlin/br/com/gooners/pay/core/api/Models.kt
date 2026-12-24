@@ -287,6 +287,8 @@ data class PendingDay(val date: String, val amount: Long)
 data class Balance(
     @SerialName("account_id") val accountId: String,
     val available: Long,
+    /** What the next credits pay before anything is [available]: a chargeback larger than the balance was (docs/02 §6.2). */
+    val owed: Long = 0,
     val pending: Long,
     val reserved: Long = 0,
     @SerialName("instant_eligible") val instantEligible: Long = 0,

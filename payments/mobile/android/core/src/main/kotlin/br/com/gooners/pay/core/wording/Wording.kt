@@ -72,6 +72,9 @@ object Wording {
         else -> null
     }
 
+    /** What the merchant owes, and what pays it (docs/02 §6.2): the web console's sentence too. */
+    fun owes(amount: Long) = "A loja deve ${Money(amount).format()}: uma contestação ou um Pix devolvido foi maior que o saldo. As próximas vendas pagam isso primeiro."
+
     /** What the rolling reserve is for, beside its amount. */
     const val RESERVE = "Parte de cada antecipação fica guardada para cobrir contestações e volta para o saldo nestas datas:"
 
@@ -419,6 +422,8 @@ object Wording {
             status == 401 -> "A sessão deste aparelho terminou. Nada mudou. Abra o app de novo."
             status == 403 -> "Este aparelho não pode fazer isso. Peça ao dono da loja."
             status == 410 -> "A cotação expirou. O preço anterior não vale mais: peça outra."
+            status == 409 && "request a new quote" in d -> "Esta cotação não vale mais. Nada saiu. O saldo mudou desde então: peça outra."
+            " owes " in d -> "Nada saiu. " + owes(d.substringAfter(" owes ").takeWhile { it.isDigit() }.toLongOrNull() ?: 0)
             "within the merchant's limit" in d -> "O valor passa do que pode ser antecipado agora. Nada foi cobrado. Use um valor menor ou espere a data das vendas."
             " held, " in d -> "Você não tem tantas na carteira. Nada foi vendido."
             "insufficient funds" in d || "holds less than" in d -> "Saldo insuficiente. Nada foi cobrado. Use um valor menor."
