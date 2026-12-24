@@ -1,7 +1,9 @@
 package authswitch
 
 import (
+	"context"
 	"sort"
+	"time"
 
 	"github.com/monolito123/Gooners/payments/platform/internal/scheme"
 	"github.com/monolito123/Gooners/payments/platform/pkg/iso8583"
@@ -27,6 +29,14 @@ type Route struct {
 	STAN          *scheme.STANSource
 }
 
+// exchange sends msg over the route: through any of its sites, or through the one named.
+func (rt *Route) exchange(ctx context.Context, site string, msg *iso8583.Message, timeout time.Duration) (*iso8583.Message, error) {
+	if site != "" {
+		return rt.Pool.ExchangeAt(ctx, site, msg, timeout)
+	}
+	return rt.Pool.Exchange(ctx, msg, timeout)
+}
+
 // Ranked is a route with its expected margin, in centavos (fractional).
 type Ranked struct {
 	Route          *Route
@@ -37,10 +47,17 @@ type Ranked struct {
 //
 //	E = p · (MDR − IC − fees − token fee) − (1 − p) · per-attempt fee
 //
-// Routes that cannot carry the brand, or whose pool is unhealthy, are excluded.
+// Routes that cannot carry the brand, or whose pool is unhealthy, are excluded. A test sale goes to
+// the route it tests, healthy or not.
 func Rank(routes []*Route, r Request) []Ranked {
 	var out []Ranked
 	for _, rt := range routes {
+		if r.route != "" {
+			if rt.Name == r.route {
+				return []Ranked{{Route: rt}}
+			}
+			continue
+		}
 		if rt.Schemes != nil && !rt.Schemes[r.Card.Brand] {
 			continue
 		}

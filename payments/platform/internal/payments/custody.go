@@ -13,11 +13,12 @@ import (
 	"github.com/monolito123/Gooners/payments/platform/internal/fx"
 	"github.com/monolito123/Gooners/payments/platform/internal/ids"
 	"github.com/monolito123/Gooners/payments/platform/internal/ledger"
+	"github.com/monolito123/Gooners/payments/platform/internal/vault"
 )
 
 // PlatformTenant owns the reconciliation runs that cover every tenant at once: a venue
 // account holds the custody of all of them (docs/09 §8).
-const PlatformTenant = "00000000-0000-0000-0000-000000000000"
+const PlatformTenant = vault.Platform
 
 // CustodyReconHour is the hour (Brasília time) after which each night's custody
 // reconciliation runs.

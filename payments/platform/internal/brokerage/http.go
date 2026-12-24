@@ -13,6 +13,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/monolito123/Gooners/payments/platform/internal/trace"
 )
 
 // Brapi reads B3 quotes from brapi.dev (https://brapi.dev/docs): GET /api/quote/{ticker}.
@@ -213,7 +215,7 @@ func getJSON(ctx context.Context, hc *http.Client, u string, headers map[string]
 
 func send(hc *http.Client, req *http.Request, out any) error {
 	if hc == nil {
-		hc = &http.Client{Timeout: 15 * time.Second}
+		hc = trace.HTTP(15 * time.Second)
 	}
 	resp, err := hc.Do(req)
 	if err != nil {

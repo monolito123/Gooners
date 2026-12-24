@@ -20,8 +20,9 @@ import (
 // of its disputes. The key exists in the KMS and nowhere else, so destroying it there, once the
 // partner has left, makes every copy unreadable, backups too.
 
-// Platform owns what belongs to no partner, or to none yet. It is sealed under the platform's own key.
-const Platform = "platform"
+// Platform is the tenant that owns what belongs to no partner, or to none yet. It is sealed under the
+// platform's own key.
+const Platform = "00000000-0000-0000-0000-000000000000"
 
 // KMS holds the platform's own key and one for each partner.
 type KMS interface {

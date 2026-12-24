@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/monolito123/Gooners/payments/platform/internal/scheme"
+	"github.com/monolito123/Gooners/payments/platform/internal/trace"
 	"github.com/monolito123/Gooners/payments/platform/pkg/emv"
 	"github.com/monolito123/Gooners/payments/platform/pkg/iso8583"
 )
@@ -80,7 +81,13 @@ func validate(r Request) error {
 // Authorize sends one authorization and returns its outcome. A timeout or a lost
 // connection after sending returns StatusTimedOut and queues a reversal; the caller
 // must treat the payment as declined.
-func (s *Switch) Authorize(ctx context.Context, r Request) (Result, error) {
+func (s *Switch) Authorize(ctx context.Context, r Request) (result Result, err error) {
+	ctx, sp := trace.Start(ctx, "authorize", trace.Internal)
+	defer func() {
+		sp.Set("goonerspay.authorization", r.AuthID)
+		sp.Set("goonerspay.outcome", string(result.Status))
+		sp.End()
+	}()
 	if err := validate(r); err != nil {
 		return Result{}, fmt.Errorf("authswitch: %w", err)
 	}
@@ -128,6 +135,7 @@ func (s *Switch) Authorize(ctx context.Context, r Request) (Result, error) {
 		return s.errorResult(r.AuthID, "no healthy route"), nil
 	}
 
+	waited := time.Duration(0)
 	for _, rk := range ranked {
 		rt := rk.Route
 		stan := rt.STAN.Next()
@@ -144,19 +152,23 @@ func (s *Switch) Authorize(ctx context.Context, r Request) (Result, error) {
 		if err := s.store.MarkSent(ctx, r.AuthID, rt.Name, stan, rrn, msg.Get(7)); err != nil {
 			return Result{}, err
 		}
-		sentAt := s.cfg.Now()
-		resp, err := rt.Pool.Exchange(ctx, msg, timeout)
+		sentAt, t0 := s.cfg.Now(), time.Now()
+		resp, err := rt.exchange(ctx, r.site, msg, timeout)
+		waited += time.Since(t0)
+		var res Result
 		switch {
 		case errors.Is(err, scheme.ErrNotSent):
 			// Nothing reached the network: cascading is safe even for card-present (01 §6.5).
 			s.cfg.Logger.Warn("route not available, cascading", "route", rt.Name, "err", err)
 			continue
 		case errors.Is(err, scheme.ErrTimeout), errors.Is(err, scheme.ErrUnknownOutcome):
-			return s.timedOut(ctx, r.AuthID, rt, stan, rrn, sentAt)
+			res, err = s.timedOut(ctx, r.AuthID, rt, stan, rrn, sentAt)
 		case err != nil:
-			return Result{}, err
+		default:
+			res, err = s.completeFromResponse(ctx, r.AuthID, rt.Name, resp, sentAt)
 		}
-		return s.completeFromResponse(ctx, r.AuthID, rt.Name, resp, sentAt)
+		res.Waited = waited
+		return res, err
 	}
 	_ = s.store.Complete(ctx, r.AuthID, StatusError, "", "", "")
 	return s.errorResult(r.AuthID, "no route could send the request"), nil
@@ -293,6 +305,22 @@ var ErrAlreadyReversed = errors.New("authswitch: the authorization is already re
 // a smaller amount is a partial reversal that leaves amount−reversed authorized.
 // If the host does not answer, the reversal is queued and the status is reversal_pending.
 func (s *Switch) Reverse(ctx context.Context, authID string, amount int64, reason string) (Result, error) {
+	return s.reverse(ctx, authID, amount, reason, "")
+}
+
+// Try makes a test sale: r goes through one site of one route, whatever their health, and nowhere
+// else. An approval is undone at once, through the same site; undone is how that ended, and empty
+// when there was nothing to undo.
+func (s *Switch) Try(ctx context.Context, route, site string, r Request) (sale, undone Result, err error) {
+	r.route, r.site = route, site
+	if sale, err = s.Authorize(ctx, r); err != nil || !sale.Approved || sale.Replayed || r.Amount == 0 {
+		return sale, Result{}, err
+	}
+	undone, err = s.reverse(ctx, r.AuthID, 0, "test sale", site)
+	return sale, undone, err
+}
+
+func (s *Switch) reverse(ctx context.Context, authID string, amount int64, reason, site string) (Result, error) {
 	rec, err := s.store.Get(ctx, authID)
 	if err != nil {
 		return Result{}, err
@@ -313,7 +341,7 @@ func (s *Switch) Reverse(ctx context.Context, authID string, amount int64, reaso
 	}
 	now := s.cfg.Now()
 	rv := Reversal{AuthID: authID, Route: rt.Name, Amount: amount, Reason: reason, NetworkSTAN: rt.STAN.Next(), DE7: now.UTC().Format("0102150405"), CreatedAt: now}
-	done, err := s.sendReversal(ctx, rec, rv, "0400")
+	done, err := s.sendReversal(ctx, rec, rv, "0400", site)
 	if err != nil || !done {
 		rv.NextAt = now.Add(time.Second)
 		rv.Attempts = 1
@@ -337,7 +365,7 @@ func (s *Switch) reversed(ctx context.Context, rec *Record, amount int64) (Resul
 }
 
 // sendReversal returns done=true when the host acknowledged.
-func (s *Switch) sendReversal(ctx context.Context, rec *Record, rv Reversal, mti string) (bool, error) {
+func (s *Switch) sendReversal(ctx context.Context, rec *Record, rv Reversal, mti, site string) (bool, error) {
 	rt, ok := s.byName[rv.Route]
 	if !ok {
 		return false, fmt.Errorf("authswitch: route %s not configured", rv.Route)
@@ -355,7 +383,7 @@ func (s *Switch) sendReversal(ctx context.Context, rec *Record, rv Reversal, mti
 		remaining = rec.Amount - rec.ReversedAmount - rv.Amount
 	}
 	msg := BuildReversal(rt.Codec.Spec(), rec, pan, mti, rv.NetworkSTAN, rv.DE7, remaining)
-	resp, err := rt.Pool.Exchange(ctx, msg, s.cfg.ReversalTimeout)
+	resp, err := rt.exchange(ctx, site, msg, s.cfg.ReversalTimeout)
 	if err != nil {
 		return false, err
 	}
@@ -394,33 +422,43 @@ func (s *Switch) ProcessReversals(ctx context.Context) {
 		return
 	}
 	for _, rv := range due {
-		rec, err := s.store.Get(ctx, rv.AuthID)
-		if err != nil {
-			s.cfg.Logger.Error("reversal for unknown authorization", "auth_id", rv.AuthID)
-			_ = s.store.UpdateReversal(ctx, rv.ID, true, rv.Attempts, rv.NextAt, "unknown authorization")
-			continue
-		}
-		mti := "0400"
-		if s.cfg.Now().Sub(rv.CreatedAt) > s.cfg.MaxReversalAge {
-			mti = "0420"
-		}
-		done, err := s.sendReversal(ctx, rec, rv, mti)
-		attempts := rv.Attempts + 1
-		if done {
-			_ = s.store.UpdateReversal(ctx, rv.ID, true, attempts, rv.NextAt, "")
-			if rec.Status == StatusTimedOut {
-				_ = s.store.AddReversed(ctx, rec.AuthID, 0, StatusTimedOut) // nothing was authorized; record stays timed_out
-			} else if _, err := s.reversed(ctx, rec, rv.Amount); err != nil {
-				s.cfg.Logger.Error("mark reversed", "err", err)
-			}
-			s.cfg.Logger.Info("reversal delivered", "auth_id", rv.AuthID, "mti", mti, "attempts", attempts)
-			continue
-		}
-		wait := backoff[min(attempts-1, len(backoff)-1)]
-		msg := ""
-		if err != nil {
-			msg = err.Error()
-		}
-		_ = s.store.UpdateReversal(ctx, rv.ID, false, attempts, s.cfg.Now().Add(wait), msg)
+		s.processReversal(ctx, rv)
 	}
+}
+
+func (s *Switch) processReversal(ctx context.Context, rv Reversal) {
+	attempts := rv.Attempts + 1
+	ctx, sp := trace.Begin(ctx, "queued reversal", trace.Internal, "")
+	defer sp.End()
+	sp.Set("goonerspay.authorization", rv.AuthID)
+	sp.Set("goonerspay.attempt", attempts)
+	rec, err := s.store.Get(ctx, rv.AuthID)
+	if err != nil {
+		sp.Fail("unknown authorization")
+		s.cfg.Logger.Error("reversal for unknown authorization", "auth_id", rv.AuthID)
+		_ = s.store.UpdateReversal(ctx, rv.ID, true, rv.Attempts, rv.NextAt, "unknown authorization")
+		return
+	}
+	mti := "0400"
+	if s.cfg.Now().Sub(rv.CreatedAt) > s.cfg.MaxReversalAge {
+		mti = "0420"
+	}
+	done, err := s.sendReversal(ctx, rec, rv, mti, "")
+	if done {
+		_ = s.store.UpdateReversal(ctx, rv.ID, true, attempts, rv.NextAt, "")
+		if rec.Status == StatusTimedOut {
+			_ = s.store.AddReversed(ctx, rec.AuthID, 0, StatusTimedOut) // nothing was authorized; record stays timed_out
+		} else if _, err := s.reversed(ctx, rec, rv.Amount); err != nil {
+			s.cfg.Logger.Error("mark reversed", "err", err)
+		}
+		s.cfg.Logger.Info("reversal delivered", "auth_id", rv.AuthID, "mti", mti, "attempts", attempts)
+		return
+	}
+	sp.Fail("not delivered")
+	wait := backoff[min(attempts-1, len(backoff)-1)]
+	msg := ""
+	if err != nil {
+		msg = err.Error()
+	}
+	_ = s.store.UpdateReversal(ctx, rv.ID, false, attempts, s.cfg.Now().Add(wait), msg)
 }

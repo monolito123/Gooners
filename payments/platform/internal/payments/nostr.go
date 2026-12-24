@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/monolito123/Gooners/payments/platform/internal/receipts"
+	"github.com/monolito123/Gooners/payments/platform/internal/trace"
 	"github.com/monolito123/Gooners/payments/platform/pkg/nostr"
 )
 
@@ -82,8 +83,9 @@ func (s *Service) keepEvent(ctx context.Context, tx pgx.Tx, ev *nostr.Event, ten
 		if a.key == "" && a.role != forEverybody || s.publisher == nil && a.role != forNotice {
 			continue
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO nostr_deliveries (event_id, tenant_id, role, recipient, relays, expires_at)
-			VALUES ($1, NULLIF($2, '')::uuid, $3, $4, $5, $6) ON CONFLICT DO NOTHING`, ev.ID, tenantID, a.role, a.key, append([]string{}, a.relays...), a.expires); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO nostr_deliveries (event_id, tenant_id, role, recipient, relays, expires_at, traceparent)
+			VALUES ($1, NULLIF($2, '')::uuid, $3, $4, $5, $6, NULLIF($7, '')) ON CONFLICT DO NOTHING`,
+			ev.ID, tenantID, a.role, a.key, append([]string{}, a.relays...), a.expires, trace.Traceparent(ctx)); err != nil {
 			return err
 		}
 	}
@@ -243,6 +245,9 @@ type delivery struct {
 	ev, wrap  *nostr.Event
 	made      bool // the wrap is new
 	err       error
+	queued    time.Time
+	start     time.Time // of this attempt
+	trace     string    // of the request that queued it
 }
 
 // errUndeliverable is a copy no relay will ever take.
@@ -258,13 +263,13 @@ func (s *Service) sendDue(ctx context.Context, platforms bool) (int, error) {
 	rows, err := s.pool.Query(ctx, `WITH due AS MATERIALIZED (SELECT id FROM nostr_deliveries
 			WHERE delivered_at IS NULL AND abandoned_at IS NULL AND next_at <= now() AND (relays = '{}') = $1 ORDER BY next_at, id LIMIT $2 FOR UPDATE SKIP LOCKED)
 		UPDATE nostr_deliveries d SET attempts = d.attempts + 1, next_at = now() + interval '1 minute' FROM due, nostr_events e
-		WHERE d.id = due.id AND e.id = d.event_id RETURNING d.id, d.role, d.recipient, d.relays, d.expires_at, d.attempts, e.event, d.wrap`, platforms, nostrBatch)
+		WHERE d.id = due.id AND e.id = d.event_id RETURNING d.id, d.role, d.recipient, d.relays, d.expires_at, d.attempts, e.event, d.wrap, d.queued_at, COALESCE(d.traceparent, '')`, platforms, nostrBatch)
 	if err != nil {
 		return 0, err
 	}
 	todo, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (*delivery, error) {
-		d := &delivery{}
-		return d, r.Scan(&d.id, &d.role, &d.recipient, &d.relays, &d.expires, &d.attempts, &d.ev, &d.wrap)
+		d := &delivery{start: time.Now()}
+		return d, r.Scan(&d.id, &d.role, &d.recipient, &d.relays, &d.expires, &d.attempts, &d.ev, &d.wrap, &d.queued, &d.trace)
 	})
 	if err != nil || len(todo) == 0 {
 		return 0, err
@@ -385,7 +390,18 @@ func (s *Service) settleDeliveries(ctx context.Context, todo []*delivery) error 
 	var hopeless []bool
 	var last error
 	for _, d := range todo {
+		failed := ""
+		if d.err != nil {
+			failed = "too few relays took it"
+			if errors.Is(d.err, errUndeliverable) {
+				failed = "no relay will ever take it"
+			}
+		}
+		trace.Queued(d.trace, "relays "+strconv.Itoa(d.ev.Kind), trace.Client, d.queued, d.start, failed, "goonerspay.event", d.ev.ID, "goonerspay.copy", d.role, "goonerspay.attempt", d.attempts)
 		if d.err == nil {
+			if d.ev.Kind == receipts.KindReceipt && len(d.relays) == 0 {
+				mReceipt.Observe(time.Since(d.queued).Seconds())
+			}
 			arrived = append(arrived, d.id)
 			continue
 		}

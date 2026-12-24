@@ -25,6 +25,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/monolito123/Gooners/payments/platform/internal/trace"
 )
 
 // Result is what screening found about one address or name.
@@ -367,7 +369,7 @@ func (l *List) open(ctx context.Context, src string) (io.ReadCloser, error) {
 	}
 	c := l.Client
 	if c == nil {
-		c = &http.Client{Timeout: 2 * time.Minute}
+		c = trace.HTTP(2 * time.Minute)
 	}
 	resp, err := c.Do(req)
 	if err != nil {
@@ -534,7 +536,7 @@ func (s *Service) Screen(ctx context.Context, network, address string) (bool, st
 	}
 	c := s.Client
 	if c == nil {
-		c = &http.Client{Timeout: 10 * time.Second}
+		c = trace.HTTP(10 * time.Second)
 	}
 	resp, err := c.Do(req)
 	if err != nil {

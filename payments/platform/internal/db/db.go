@@ -28,6 +28,7 @@ func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
 	}
 	cfg.MaxConnLifetime = 30 * time.Minute
 	cfg.PrepareConn = forTenant
+	cfg.ConnConfig.Tracer = statements{}
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("db: %w", err)

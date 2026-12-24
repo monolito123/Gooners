@@ -22,6 +22,7 @@ import (
 	"unicode"
 
 	"github.com/monolito123/Gooners/payments/platform/internal/taxid"
+	"github.com/monolito123/Gooners/payments/platform/internal/trace"
 )
 
 // Company is a company's registration at the Receita Federal.
@@ -79,7 +80,7 @@ func (b *BrasilAPI) Company(ctx context.Context, cnpj string) (*Company, error) 
 	}
 	hc := b.HTTP
 	if hc == nil {
-		hc = &http.Client{Timeout: 15 * time.Second}
+		hc = trace.HTTP(15 * time.Second)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(base, "/")+"/"+url.PathEscape(cnpj), nil)
 	if err != nil {

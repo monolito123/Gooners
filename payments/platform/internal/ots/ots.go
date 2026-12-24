@@ -21,6 +21,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/monolito123/Gooners/payments/platform/internal/trace"
 )
 
 const (
@@ -380,7 +382,7 @@ func (c *Client) fetch(ctx context.Context, method, url string, body []byte) ([]
 	req.Header.Set("Accept", "application/vnd.opentimestamps.v1, text/plain")
 	hc := c.HTTP
 	if hc == nil {
-		hc = &http.Client{Timeout: 10 * time.Second}
+		hc = trace.HTTP(10 * time.Second)
 	}
 	resp, err := hc.Do(req)
 	if err != nil {

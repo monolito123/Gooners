@@ -39,6 +39,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/monolito123/Gooners/payments/platform/internal/tracetest"
 	"github.com/monolito123/Gooners/payments/platform/internal/transparency"
 	"github.com/monolito123/Gooners/payments/platform/pkg/nostr"
 )
@@ -51,10 +52,21 @@ var stopAll = func() {}
 func fail(format string, a ...any) {
 	fmt.Fprintf(os.Stderr, "SMOKE FAIL: "+format+"\n", a...)
 	stopAll()
+	logs, _ := filepath.Glob(filepath.Join(bin, "*.log"))
+	for _, name := range logs {
+		b, _ := os.ReadFile(name)
+		fmt.Fprintf(os.Stderr, "--- the end of %s\n%s\n", filepath.Base(name), b[max(0, len(b)-2000):])
+	}
 	os.Exit(1)
 }
 
 func ok(format string, a ...any) { fmt.Printf("  ok   "+format+"\n", a...) }
+
+// checks lets the traces' collector fail the smoke test.
+type checks struct{}
+
+func (checks) Errorf(format string, a ...any) { fail(format, a...) }
+func (checks) Cleanup(func())                 {}
 
 func run(name string, args ...string) {
 	cmd := exec.Command(name, args...)
@@ -209,13 +221,18 @@ func main() {
 	// over mutual TLS and holds none (internal/signer).
 	kekHex, signerAddr := hexKey(), freePort()
 	keysFile := filepath.Join(dir, "signer-keys.json")
+	// Every trace of both programs goes to a collector here (docs/04 §6).
+	collector, traces := tracetest.New(checks{}), []string{}
+	if *serve == "" {
+		traces = []string{"OTEL_EXPORTER_OTLP_ENDPOINT=" + collector.URL, "TRACES_SHARE=1"}
+	}
 	seal := exec.Command(filepath.Join(bin, "signer"), "seal", "-out", keysFile, "-generate", "receipts,transparency,inbox")
 	seal.Env = append(os.Environ(), "VAULT_KEK_HEX="+kekHex)
 	if out, err := seal.CombinedOutput(); err != nil {
 		fail("signer seal: %v\n%s", err, out)
 	}
-	procs = append(procs, start([]string{"VAULT_KEK_HEX=" + kekHex, "SIGNER_KEYS_FILE=" + keysFile, "SIGNER_ADDR=" + signerAddr,
-		"SIGNER_TLS_CERT=" + p("signer-server.pem"), "SIGNER_TLS_KEY=" + p("signer-server.key"), "SIGNER_CLIENT_CA=" + p("ca.pem")}, "signer", "serve"))
+	procs = append(procs, start(append(traces, "VAULT_KEK_HEX="+kekHex, "SIGNER_KEYS_FILE="+keysFile, "SIGNER_ADDR="+signerAddr,
+		"SIGNER_TLS_CERT="+p("signer-server.pem"), "SIGNER_TLS_KEY="+p("signer-server.key"), "SIGNER_CLIENT_CA="+p("ca.pem")), "signer", "serve"))
 	waitTCP(signerAddr)
 	// The sandbox relay: receipts are published to it, and the claim page reads them from it.
 	relayAddr := freePort()
@@ -223,7 +240,8 @@ func main() {
 	waitTCP(relayAddr)
 
 	routes := filepath.Join(dir, "routes.json")
-	_ = os.WriteFile(routes, []byte(fmt.Sprintf(`[{"name":"sponsor","dialect":"generic-1987-ascii","addrs":[%q],"acquirer_id":"12345678","approval_prior":0.9}]`, schemeAddr)), 0o644)
+	_ = os.WriteFile(routes, []byte(fmt.Sprintf(`[{"name":"sponsor","dialect":"generic-1987-ascii","addrs":[%q],"acquirer_id":"12345678","approval_prior":0.9,
+		"test_sale":{"pan":"5555555555554444","expiry":"3012","brand":"mastercard","merchant_id":"000000004127731","terminal_id":"TEST0001","mcc":"5999","merchant_name":"Teste","merchant_city":"Sao Paulo"}}]`, schemeAddr)), 0o644)
 	tenant := "00000000-0000-4000-8000-000000000001"
 	devKey, bdk := hexKey(), hexKey()[:32]
 	env := []string{
@@ -243,7 +261,7 @@ func main() {
 		"TERMINAL_TLS_CA=" + p("terminal-ca.pem"), "TERMINAL_CA_CERT=" + p("terminal-ca.pem"), "TERMINAL_CA_KEY=" + p("terminal-ca.key"),
 		"PUBLIC_TERMINAL_URL=https://" + terminalAddr,
 	}
-	procs = append(procs, start(env, "platform", "serve"))
+	procs = append(procs, start(append(env, traces...), "platform", "serve"))
 	waitTCP(apiAddr)
 	waitTCP(hookAddr)
 	ok("schemesim, pixsim, the signer and platform are listening (API, Pix webhook and signer over mTLS)")
@@ -326,6 +344,30 @@ func main() {
 		fail("tap approve: %v", approved)
 	}
 	ok("tap R$ 129,90 approved, code %s, settlement %v", approved["authorization_code"], approved["settlement"].(map[string]any)["mode"])
+	// The sale can be followed: its request, the card host's answer, and the receipt the signer signed.
+	followed := map[string]map[string]bool{}
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		whole := false
+		for _, s := range collector.Spans() {
+			steps := followed[s.Trace]
+			if steps == nil {
+				steps = map[string]bool{}
+				followed[s.Trace] = steps
+			}
+			steps[s.Service+": "+s.Name] = true
+			whole = whole || steps["goonerspay-platform: POST /v1/terminal/authorizations"] && steps["goonerspay-platform: card host 0100"] && steps["goonerspay-signer: POST /v1/keys/{name}/sign"]
+		}
+		if whole {
+			break
+		}
+		if time.Now().After(end) {
+			fail("no trace holds the whole sale: %v", followed)
+		}
+	}
+	if strings.Contains(collector.Raw(), "4111111111111111") {
+		fail("a card number is in the traces")
+	}
+	ok("the sale's trace goes from the API through the card host to the signer, without the card number")
 	if r := tap("4551"); r["status"] != "declined" || r["decline_code"] != "insufficient_funds" {
 		fail("tap decline: %v", r)
 	}
@@ -693,12 +735,13 @@ func main() {
 	scrape, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	for _, want := range []string{`goonerspay_card_authorizations_total{outcome="approved"} 4`, `goonerspay_card_authorizations_total{outcome="pin_required"} 1`,
-		`goonerspay_disputes_open{status="represented"} 1`, "goonerspay_disputes_unfiled 0", "goonerspay_safeguarding_headroom_centavos"} {
+		`goonerspay_disputes_open{status="represented"} 1`, "goonerspay_disputes_unfiled 0", "goonerspay_safeguarding_headroom_centavos",
+		`goonerspay_test_sale_age_seconds{route="sponsor",site="sponsor-0"}`, `goonerspay_card_sale_own_seconds_count`} {
 		if !strings.Contains(string(scrape), want) {
 			fail("metrics lack %s:\n%s", want, scrape)
 		}
 	}
-	ok("/metrics exposes authorizations, open disputes and safeguarding headroom")
+	ok("/metrics exposes authorizations, open disputes, safeguarding headroom and the test sales' age")
 
 	cli("verify-ledger")
 	ok("ledger invariants L1–L6 hold")

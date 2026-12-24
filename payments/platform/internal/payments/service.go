@@ -93,6 +93,8 @@ type Config struct {
 	// RiskMode is how the fraud shield acts on card-present sales: enforce (default),
 	// shadow (assess and record only) or off.
 	RiskMode string
+	// TestSales show every minute that the card routes work (testsales.go).
+	TestSales []TestSale
 	// Crypto and FX pricing in basis points (docs/09); zero takes the defaults.
 	CryptoFeeBps, CryptoSpreadBps int
 	FXFeeBps, FXSpreadBps         int
@@ -163,6 +165,7 @@ type Service struct {
 	nostrDue     chan struct{} // something was queued for the relays (nostr.go)
 	opened       sync.Map      // tenant/account → true: ledger accounts opened (crypto.go)
 	blocks       blockCache    // app versions stopped (versions.go)
+	tests        testSales
 }
 
 // Deps are the service's collaborators. Pix, Payout, Receipts and Publisher are optional.
@@ -269,6 +272,12 @@ func New(cfg Config, d Deps) *Service {
 		pix: d.Pix, payout: d.Payout, receipts: d.Receipts, publisher: d.Publisher, inbox: d.Inbox, attest: d.Attestor, transparency: d.Transparency, registrar: d.Registrar, log: d.Logger,
 		exchanges: d.Exchanges, fx: d.FX, broker: d.Broker, screener: d.Screener, senders: d.Senders, travelRule: d.TravelRule, terminalCA: d.TerminalCA, kyb: d.KYB, stamps: d.Timestamps, ots: d.OpenTimestamps, worm: d.Audit, play: d.PlayIntegrity, nostrDue: make(chan struct{}, 1)}
 	s.outside = s.WebhookPolicy().Client(10 * time.Second)
+	s.tests.worked, s.tests.broken = map[string]time.Time{}, map[string]bool{}
+	for _, t := range cfg.TestSales {
+		for _, site := range t.Sites {
+			s.tests.worked[site] = time.Now()
+		}
+	}
 	return s
 }
 

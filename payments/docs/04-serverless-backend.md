@@ -518,19 +518,24 @@ A write commits when three of five replicas acknowledge. Two are always availabl
 
 - Quarterly game days that fail a whole provider in staging and production during low-traffic windows, with the outcome reported to management (Res. BCB 85/2021 expects tested continuity plans).
 - Chaos experiments in staging on every release: kill leaseholders, partition providers, slow the HSM.
-- Synthetic transactions with scheme test cards every minute, per route and per site, alerting on failure.
+- **A test sale every minute** through every site of every route, with a test card of the scheme or the sponsor, undone at once through the same site. It is an authorization of the platform's own: no merchant, payment or ledger account has part in it. An alert goes out when a site has had none that worked for three minutes ([runbook §4.24](../integration/operations-runbook.md#424-a-test-sale-that-fails)). Each replica makes its own, for each has sessions of its own with the card host. What becomes of a test sale does not count in the route's health ([01 §6.2](01-acquiring-engine.md#62-objective)): a test card that expired must not close the route to customers.
 
 ---
 
 ## 6. Observability and SLOs
 
-| SLO | Objective | Error budget (30 days) | Alert |
-|-----|-----------|------------------------|-------|
-| Authorization availability (excluding issuer declines) | 99.99% | 4.3 min | Burn rate 14× over 1 h or 6× over 6 h |
-| Internal authorization latency p99 | ≤ 120 ms | 1% of minutes over | p99 > 120 ms for 5 min |
-| Ledger posting success | 99.999% | 26 s | Any invariant violation pages immediately |
-| Webhook delivery p99 | ≤ 5 s | 1% | Backlog > 30 s |
-| Receipt publish p95 | ≤ 3 s | 5% | Sweeper finds an event missing after 60 s |
-| Instant payout p95 | ≤ 10 s | 5% | SPI latency or rejection spikes |
+| SLO | Objective | Error budget (30 days) | Alert | Measured by |
+|-----|-----------|------------------------|-------|-------------|
+| Authorization availability (excluding issuer declines) | 99.99% | 4.3 min | Burn rate 14× over 1 h or 6× over 6 h | `goonerspay_card_authorizations_total`: its outcomes `timeout`, `not_sent` and `given_up` against all of them. With no customers about, the test sales (§5.3) |
+| Internal authorization latency p99 | ≤ 120 ms | 1% of minutes over | p99 > 120 ms for 5 min | `goonerspay_card_sale_own_seconds`: the whole request less the wait for the card host, which `goonerspay_card_host_seconds` has by site |
+| Ledger posting success | 99.999% | 26 s | Any invariant violation pages immediately | `platform verify-ledger` (§3.3) |
+| Webhook delivery p99 | ≤ 5 s | 1% | Backlog > 30 s | `goonerspay_webhook_delivery_seconds` of the first attempts. The later ones waited for the partner's server |
+| Receipt publish p95 | ≤ 3 s | 5% | Sweeper finds an event missing after 60 s | `goonerspay_receipt_publish_seconds`, from the signature to enough relays having it |
+| Instant payout p95 | ≤ 10 s | 5% | SPI latency or rejection spikes | `goonerspay_payout_seconds`, from the request to the bank having paid |
 
-OpenTelemetry traces span edge → Lambda → switch → adapter, carrying `traceparent` into Kafka envelopes. Error traces are sampled at 100% and successes at 5%. Card data never enters spans: attribute processors drop any value matching a PAN pattern before export.
+**Traces.** A trace is one request with everything it went through: how long each step took, and where it failed. The platform makes one of each API request, each round of the periodic jobs, each queued reversal and each test sale. Its steps are the calls to the card host, the PSP and every other provider, the time in the database (a slow statement has a step of its own), and the signer's part. It goes on in what the request queued: a webhook and a receipt's copy for the relays keep the `traceparent` ([W3C Trace Context](https://www.w3.org/TR/trace-context/)) of what caused them, as the edge and Kafka will once they exist. The platform and the signer send their parts to an [OpenTelemetry](https://opentelemetry.io/docs/specs/otlp/) collector.
+
+- **What is kept:** every trace with a failure in it, every test sale, and 5% of the others (`TRACES_SHARE`). A log line about a failure carries the `trace_id`, so one leads to the other. Each program decides about its own part: if a sale's webhook fails an hour later, the webhook's part is kept, and the sale's only if it was among the 5%.
+- **What is in them:** outcomes, numbers, the platform's own IDs and the names of the hosts called. Never a path or a query, which may hold a Pix key, nor what a person typed, nor the text of an error, which may quote either. Whatever passes for a card number (13 to 19 digits that begin like one and end in the right check digit) becomes `[card number]` before anything leaves, in the traces and in both programs' logs.
+- **Who decides:** only the platform's own programs go on with each other's traces. A `traceparent` in a partner's request is not listened to, or partners would choose what is kept here.
+- **What it can break:** nothing. Traces wait in memory, a bounded number of them, and are dropped when the collector stays away (`goonerspay_trace_spans_total{result="dropped"}`). Without a collector there are none.

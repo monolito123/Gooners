@@ -15,6 +15,7 @@
 //	SIGNER_TLS_CERT, SIGNER_TLS_KEY        the service's certificate
 //	SIGNER_CLIENT_CA                       the CA of the platform's client certificate (required)
 //	SIGNER_ALLOWED_CLIENTS                 optional: SHA-256 fingerprints of the allowed client certificates
+//	OTEL_EXPORTER_OTLP_ENDPOINT            optional: the collector its part of the traces goes to (docs/04 §6)
 //	SIGNER_KINDS                           what each key signs (default receipts=7711,7712,13,7713;transparency=7715,7716;inbox=0,13,22242)
 package main
 
@@ -37,12 +38,14 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/monolito123/Gooners/payments/platform/internal/pan"
 	"github.com/monolito123/Gooners/payments/platform/internal/signer"
+	"github.com/monolito123/Gooners/payments/platform/internal/trace"
 	"github.com/monolito123/Gooners/payments/platform/internal/vault"
 	"github.com/monolito123/Gooners/payments/platform/pkg/nostr"
 )
 
-var log = slog.New(slog.NewJSONHandler(os.Stderr, nil))
+var log = slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{ReplaceAttr: pan.Hide}))
 
 func main() {
 	if len(os.Args) < 2 {
@@ -186,6 +189,11 @@ func serve(ctx context.Context) error {
 			s.AllowedClients = append(s.AllowedClients, fp)
 		}
 	}
+	tracing, err := trace.ReadSettings()
+	if err != nil {
+		return err
+	}
+	defer trace.Run(tracing, "goonerspay-signer", os.Getenv("PLATFORM_ENV"), log)()
 	addr := os.Getenv("SIGNER_ADDR")
 	if addr == "" {
 		addr = ":8446"

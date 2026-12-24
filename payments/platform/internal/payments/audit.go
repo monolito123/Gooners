@@ -17,6 +17,7 @@ import (
 
 	"github.com/monolito123/Gooners/payments/platform/internal/metrics"
 	"github.com/monolito123/Gooners/payments/platform/internal/receipts"
+	"github.com/monolito123/Gooners/payments/platform/internal/signer"
 	"github.com/monolito123/Gooners/payments/platform/internal/transparency"
 	"github.com/monolito123/Gooners/payments/platform/pkg/nostr"
 )
@@ -147,7 +148,7 @@ func (s *Service) PublishAuditHead(ctx context.Context, now time.Time) (*nostr.E
 	if err != nil {
 		return nil, err
 	}
-	if err := s.transparency.SignEvent(ev, nil); err != nil {
+	if err := signer.For(ctx, s.transparency).SignEvent(ev, nil); err != nil {
 		return nil, fmt.Errorf("sign the audit head: %w", err)
 	}
 	if err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {

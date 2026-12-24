@@ -643,6 +643,9 @@ func (s *Server) terminalAuthorization(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	if start, ok := r.Context().Value(startKey{}).(time.Time); ok {
+		mOwnTime.Observe((time.Since(start) - res.Waited).Seconds())
+	}
 	writeJSON(w, http.StatusOK, res)
 }
 

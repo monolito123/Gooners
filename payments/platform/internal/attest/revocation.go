@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/monolito123/Gooners/payments/platform/internal/trace"
 )
 
 // GoogleStatusURL serves Google's attestation certificate status list
@@ -113,7 +115,7 @@ func (s *RevocationSource) Refresh(ctx context.Context) error {
 func (s *RevocationSource) fetch(ctx context.Context) ([]byte, error) {
 	c := s.Client
 	if c == nil {
-		c = &http.Client{Timeout: 30 * time.Second}
+		c = trace.HTTP(30 * time.Second)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.Location, nil)
 	if err != nil {

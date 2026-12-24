@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/monolito123/Gooners/payments/platform/internal/awsauth"
+	"github.com/monolito123/Gooners/payments/platform/internal/trace"
 )
 
 // Store keeps objects locked until a date.
@@ -124,7 +125,7 @@ func (s *S3) do(ctx context.Context, req *http.Request, body []byte) (*http.Resp
 	awsauth.Sign(req, body, creds, s.Region, "s3", now())
 	hc := s.HTTP
 	if hc == nil {
-		hc = &http.Client{Timeout: 60 * time.Second}
+		hc = trace.HTTP(60 * time.Second)
 	}
 	resp, err := hc.Do(req)
 	if err != nil {

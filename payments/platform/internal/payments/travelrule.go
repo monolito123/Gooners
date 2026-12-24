@@ -94,11 +94,7 @@ func (s *Service) sealPII(ctx context.Context, tenantID string, data []byte, aad
 		}
 		return "", nil
 	}
-	owner := tenantID
-	if owner == PlatformTenant {
-		owner = vault.Platform
-	}
-	return s.vault.SealSecret(ctx, owner, string(data), aad)
+	return s.vault.SealSecret(ctx, tenantID, string(data), aad)
 }
 
 func (s *Service) openPII(ctx context.Context, plain []byte, sealed, aad string) ([]byte, error) {

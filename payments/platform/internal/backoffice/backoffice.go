@@ -36,6 +36,7 @@ import (
 	"github.com/monolito123/Gooners/payments/platform/internal/console"
 	"github.com/monolito123/Gooners/payments/platform/internal/oidc"
 	"github.com/monolito123/Gooners/payments/platform/internal/payments"
+	"github.com/monolito123/Gooners/payments/platform/internal/trace"
 )
 
 //go:embed static
@@ -379,7 +380,7 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, payments.ErrUnavailable), errors.Is(err, payments.ErrDisabled):
 		problem(w, r, http.StatusServiceUnavailable, "upstream-unavailable", "A required upstream is unavailable or not configured", err.Error())
 	default:
-		s.log.Error("back-office request failed", "path", r.URL.Path, "err", err)
+		s.log.Error("back-office request failed", "path", r.URL.Path, "err", err, trace.Attr(r.Context()))
 		problem(w, r, http.StatusInternalServerError, "internal", "Internal error", "")
 	}
 }

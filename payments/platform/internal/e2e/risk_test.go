@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"testing"
@@ -288,5 +289,41 @@ func TestFraudShieldMerchantBaseline(t *testing.T) {
 	}
 	if !slices.Equal(signals, []string{"amount_above_baseline"}) {
 		t.Errorf("signals %v", signals)
+	}
+}
+
+// While no card host can be reached, a sale fails at the platform: no bank declined it. The count of
+// authorizations says so, and the terminal is not taken for a card tester's once the host is back.
+func TestAnOutageIsNoDecline(t *testing.T) {
+	st := newStack(t)
+	merchant, _, terminal := st.tiered(cnpj("112223330001"), "B")
+	outcomes := func(outcome string) float64 {
+		return counted(t, `goonerspay_card_authorizations_total{outcome="`+outcome+`"}`)
+	}
+	notSent, declined := outcomes("not_sent"), outcomes("declined")
+	tap := func() map[string]any {
+		_, pi := st.call("POST", "/v1/payment-intents", map[string]any{"merchant_id": merchant, "amount": 2_500, "channel": "card_present"}, 201)
+		return st.tap(pi["id"].(string), terminal, "4111111111111111", visaAID, "credit")
+	}
+	st.sim.Close()
+	for deadline := time.Now().Add(5 * time.Second); outcomes("not_sent") == notSent; {
+		if tap(); time.Now().After(deadline) {
+			t.Fatal("the platform still finds a card host")
+		}
+	}
+	st.exec(`DELETE FROM risk_assessments`) // the taps that were on their way when the host went
+	notSent = outcomes("not_sent")
+	for range 4 {
+		if r := tap(); r["status"] != "declined" || r["decline_code"] != "processing_error" {
+			t.Fatalf("without a card host: %v", r)
+		}
+	}
+	if n, d := outcomes("not_sent")-notSent, outcomes("declined")-declined; n != 4 || d != 0 {
+		t.Errorf("%v sales counted as not sent, and %v as declined", n, d)
+	}
+	var n, suspected int
+	if err := st.pool.QueryRow(context.Background(), `SELECT count(*) FILTER (WHERE outcome = 'risk_not_sent'), count(*) FILTER (WHERE 'terminal_decline_streak' = ANY(server_signals)) FROM risk_assessments`).
+		Scan(&n, &suspected); err != nil || n != 4 || suspected != 0 {
+		t.Errorf("%d assessments end as not sent, %d suspect the terminal: %v", n, suspected, err)
 	}
 }

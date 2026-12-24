@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/monolito123/Gooners/payments/platform/internal/trace"
 )
 
 // Transfer is what the platform sends before a withdrawal to another provider: the
@@ -81,7 +83,7 @@ func (s *Service) Send(ctx context.Context, t Transfer) (Answer, error) {
 	}
 	c := s.Client
 	if c == nil {
-		c = &http.Client{}
+		c = trace.HTTP(0)
 	}
 	resp, err := c.Do(req)
 	if err != nil {

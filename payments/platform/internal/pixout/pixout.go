@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/monolito123/Gooners/payments/platform/internal/trace"
 	"github.com/monolito123/Gooners/payments/platform/pkg/apipix"
 )
 
@@ -80,7 +81,7 @@ func NewHTTPSender(cfg HTTPConfig) *HTTPSender {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.TLSClientConfig = cfg.TLS
 	cfg.BaseURL = strings.TrimRight(cfg.BaseURL, "/")
-	return &HTTPSender{cfg: cfg, http: &http.Client{Transport: tr, Timeout: cfg.Timeout}}
+	return &HTTPSender{cfg: cfg, http: &http.Client{Transport: trace.Transport(tr), Timeout: cfg.Timeout}}
 }
 
 type wire struct {

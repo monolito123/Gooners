@@ -17,6 +17,7 @@ Who ran it comes from the company's identity provider. Run `platform login` once
 | When | What | How |
 |------|------|-----|
 | Every minute | Payments, cancellations and refunds a stopped server left halfway (§4.17), Pix whose notification never came (§4.8), Pix charges nobody paid in time and Pix no sale was waiting for (§4.18), crypto deposits and the sale of crypto payments, payouts, trades and transfers whose outcome nobody told (§4.19), scheduled receivable releases, standing payouts whose time has come, receipts the signer owes, dispute deadlines and their two reminders (§4.6), recovery of what merchants owe (from their wallets, then their reserves), reserves past their 90 days | `platform serve`. One replica runs them at a time (lease in `job_leases`) |
+| Every minute, on every replica | A test sale through every site of every card route that has one (§4.24) | `platform serve`, for the routes with a `test_sale` |
 | Every hour | The audit trail: its new rows to write-once storage, and its head signed and published (§6) | Automatic. `platform audit-verify` compares the trail with what was published; so does the job, every night |
 | 06:00 | Pix reconciliation of the previous day against `GET /pix`, and a look at every Pix of the last 100 days with a return, for returns nobody told the platform about | Automatic. Re-run the first with `platform recon-pix -tenant … -date YYYY-MM-DD` |
 | When the sponsor's settlement report arrives | Card settlement reconciliation | `platform recon-card -tenant … -report <report id> -date … -file report.csv` |
@@ -78,7 +79,10 @@ The platform serves Prometheus metrics on `METRICS_ADDR` (internal network only)
 |--------|------------|----------------|
 | `goonerspay_safeguarding_headroom_centavos` | Below 3% of client liabilities; **page** at zero | Treasury tops up the reserve (`safeguard_topup`). At zero L5 is violated: an e-money incident for the BCB |
 | `goonerspay_reversal_queue_depth` | Above 0 for 10 minutes | Card host unreachable or refusing reversals. Check route health in the logs and call the sponsor's NOC. Reversals keep retrying by themselves |
-| `goonerspay_card_authorizations_total{outcome="timeout"}` | More than 1% of authorizations over 5 minutes | Same as above. The router moves traffic to a healthy route if there is one |
+| `goonerspay_test_sale_age_seconds` by `route`, `site` | Above 180: **page** | §4.24: nothing that worked has gone through this site for three minutes. With the other site well, sales go on there |
+| `goonerspay_card_authorizations_total` with `outcome` `timeout`, `not_sent` or `given_up` | More than 1% of authorizations over 5 minutes | `timeout`, `not_sent` (no route could take the sale): as for the reversal queue. The router moves traffic to a healthy route if there is one. `given_up`: the platform could not write the sale, see 5xx below |
+| `goonerspay_card_sale_own_seconds` | p99 above 0.12 for 5 minutes | §4.24, *Following one sale*: which step takes the time. Usually the database or the key service |
+| `goonerspay_card_host_seconds` by `site`, `message` | p99 above 1.5 s for 5 minutes | The card host is slow: tell the sponsor's NOC, with the site and since when |
 | `goonerspay_http_requests_total` with `code` 5xx | More than 1% of requests over 5 minutes | Incident. Check the database (`/readyz`) and the logs by `request_id` |
 | `goonerspay_refunds_unanswered` by `method` | Above 0 for 10 minutes | §4.17: refunds without an answer for over half an hour. The merchants' money is set aside meanwhile |
 | `goonerspay_pix_list_age_seconds` | Above 600 | §4.8: the PSP's list of received Pix cannot be read. A Pix whose notification is lost stays unseen meanwhile |
@@ -95,6 +99,10 @@ The platform serves Prometheus metrics on `METRICS_ADDR` (internal network only)
 | `goonerspay_audit_chain_failures_total` | Any rise | §6: the audit trail was altered. A security incident |
 | `goonerspay_audit_unpublished_seconds` | Above 7200 | §6: the hourly head is not being signed. The transparency signer is down, or does not sign kind 7716 (`SIGNER_KINDS`) |
 | `goonerspay_audit_exports_total` with `result="error"` | Rising for an hour | §6: the audit trail's new rows do not reach the write-once storage |
+| `goonerspay_webhook_delivery_seconds{attempt="first"}` | p99 above 5 s for 15 minutes | The sender is behind: look at the backlog, and at which endpoint is slow (the steps `webhook …` in the traces) |
+| `goonerspay_receipt_publish_seconds` | p95 above 3 s for 15 minutes | §4.20: the platform's relays are slow or one of them is down |
+| `goonerspay_payout_seconds` | p95 above 10 s for 15 minutes | The bank is slow to confirm. Nothing is lost: §4.19 has those without an answer |
+| `goonerspay_trace_spans_total{result="dropped"}` | Rising for an hour | The traces' collector is down or refuses them (the log says which). Nothing else is affected |
 | `goonerspay_webhook_backlog`, `goonerspay_webhook_abandoned` | Backlog growing for 15 minutes; any new abandoned delivery | A partner's endpoint is failing. Tell the partner; deliveries retry for 72 hours |
 | `goonerspay_recon_exceptions_open` | Any, at 09:00 | Work the queue (§5) |
 | `goonerspay_recon_suspense_centavos` | Not zero at the end of the day | Allocate it (§5) |
@@ -566,6 +574,44 @@ platform partner-key-restore -tenant T -reason "the wrong partner, incident 5311
 In Google Cloud, restore and enable each version of the key (`gcloud kms keys versions restore`, then `enable`), and set its yearly rotation again (`gcloud kms keys update --rotation-period 365d --next-rotation-time …`). The partner's webhook endpoints stay stopped: it creates new ones.
 
 A partner that comes back later is a new partner, with a tenant ID of its own.
+
+### 4.24 A test sale that fails
+
+Every minute each replica sends a test card through every site of every card route, and undoes the sale through the same site ([04 §5.3](../docs/04-serverless-backend.md#53-proving-it)). The log says `test sale failed` with the `route`, the `site`, the `result` and a `trace_id`; `goonerspay_test_sales_total` counts them by result:
+
+| Result | What it means | What to do |
+|--------|---------------|------------|
+| `not_sent` | The site is not signed on | The line, the VPN or the host is down. The log says why: `session down`, with the site as its `session`. Call the sponsor's NOC with the site |
+| `timed_out` | Signed on, but no answer in time | As above: the host takes messages and answers none. The reversal is queued |
+| `not_undone` | Approved, and its reversal had no answer | The host answers authorizations but not reversals: customers' reversals wait too (`goonerspay_reversal_queue_depth`) |
+| `refused` | Another response code than the ones expected; the log has it | If customers' sales go through, it is the test card: expired, blocked, or over a limit at the sponsor. Ask for another, and put it in the routes file. If they do not, the sponsor changed something |
+| `error` | The platform's own failure; the log has it | The database or the key service: see the alerts on 5xx |
+
+- **One site fails:** sales go through the other by themselves. It can wait for the sponsor, not for the morning: with the second one down, there are no card sales.
+- **All sites of the only route fail:** card sales are down. Tell the partners; Pix, cash and payment links work.
+- When a site works again the log says `test sales work again`.
+
+**The test card.** It is in the routes file, under `test_sale` of its route:
+
+```json
+{
+  "name": "sponsor",
+  "test_sale": {
+    "pan": "5555555555554444", "expiry": "3012", "brand": "mastercard",
+    "merchant_id": "000000004127731", "terminal_id": "TEST0001", "mcc": "5999",
+    "merchant_name": "Teste", "merchant_city": "Sao Paulo",
+    "amount": 0, "expect": ["00", "85"]
+  }
+}
+```
+
+- Use only a card the scheme or the sponsor issued for tests, with the merchant and terminal numbers they give for it. Never anybody's own, and never a colleague's: it would be used 1,440 times a day through each site.
+- The sponsor has to agree beforehand: how many (one a minute through each site from each replica), what they cost, and what their fraud systems will make of them.
+- `amount` 0 only asks whether the card is good, and there is nothing to undo; some issuers answer it with `85`. An amount (up to 10000 centavos) tries the reversal too. `track2`, `emv` (DE 55), `entry_mode` and `funding` are for sponsors that want more.
+- A routes file with a card number in it belongs in the secret store, like the keys.
+- Test sales are kept for 30 days in `authorizations`, under the platform tenant (`00000000-0000-0000-0000-000000000000`) and without a payment. A settlement report that charges for them has their RRNs.
+
+**Following one sale.** With a collector ([platform README](../platform/README.md#configuration), `OTEL_EXPORTER_OTLP_ENDPOINT`), every request that failed and one in twenty of the others can be opened as a trace: the time in the database, at the key service, at the card host by site and message, at the signer, and later the webhook and the receipt's copies. Search by the `trace_id` of a log line, by `goonerspay.request_id` (what partners quote from the `Request-Id` header) or by `goonerspay.authorization`. To see everything for a while, set `TRACES_SHARE=1`.
 
 ## 5. Reconciliation exceptions
 

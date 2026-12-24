@@ -27,6 +27,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/monolito123/Gooners/payments/platform/internal/trace"
 )
 
 // Skew is the clock difference tolerated on a token's times.
@@ -60,7 +62,7 @@ func (p *Provider) client() *http.Client {
 	if p.HTTP != nil {
 		return p.HTTP
 	}
-	return &http.Client{Timeout: 15 * time.Second}
+	return trace.HTTP(15 * time.Second)
 }
 
 func (p *Provider) getJSON(ctx context.Context, u string, out any) error {

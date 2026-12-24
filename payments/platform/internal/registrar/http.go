@@ -9,6 +9,8 @@ import (
 	"io"
 	"net/http"
 	"time"
+
+	"github.com/monolito123/Gooners/payments/platform/internal/trace"
 )
 
 // This is a generic JSON contract for a registrar: what the sandbox serves and what an
@@ -98,7 +100,7 @@ func (c *Client) post(ctx context.Context, path string, in, out any) error {
 	req.Header.Set("Content-Type", "application/json")
 	hc := c.HTTP
 	if hc == nil {
-		hc = &http.Client{Timeout: 10 * time.Second}
+		hc = trace.HTTP(10 * time.Second)
 	}
 	resp, err := hc.Do(req)
 	if err != nil {

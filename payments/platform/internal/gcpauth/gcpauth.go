@@ -22,6 +22,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/monolito123/Gooners/payments/platform/internal/trace"
 )
 
 // TokenSource returns a bearer token for the scopes it was made for.
@@ -131,7 +133,7 @@ func (m *Metadata) fetch(ctx context.Context) (token, error) {
 
 func exchange(hc *http.Client, req *http.Request, now time.Time) (token, error) {
 	if hc == nil {
-		hc = &http.Client{Timeout: 10 * time.Second}
+		hc = trace.HTTP(10 * time.Second)
 	}
 	resp, err := hc.Do(req)
 	if err != nil {

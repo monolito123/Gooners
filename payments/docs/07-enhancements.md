@@ -372,7 +372,7 @@ The first version replaces the trained models with transparent, weighted rules, 
 | `terminal_card_testing` | 500 | Five or more distinct cards on one terminal in ten minutes |
 | `card_velocity` | 400 | Five or more earlier attempts with the card in ten minutes |
 | `amount_above_baseline` | 350 | Above ten times the merchant's 30-day median card sale (with at least 20 sales) |
-| `terminal_decline_streak` | 300 | The terminal's last three issuer answers were declines (the platform's own risk declines neither count nor break the streak) |
+| `terminal_decline_streak` | 300 | The terminal's last three issuer answers were declines (neither the platform's own risk declines nor sales that reached no issuer count or break the streak) |
 | `new_merchant_large_amount` | 300 | R$ 1.000,00 or more at a merchant younger than seven days |
 | `terminal_bin_spread` | 200 | Four or more distinct BINs on one terminal in ten minutes |
 

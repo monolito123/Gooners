@@ -113,6 +113,7 @@ The software path translates TDES blocks with the BDK and the PIN key in memory.
   - the inbox key: 0 (its profile), 13 and 22242 (logging in to a relay that asks).
   With a list of your own in `SIGNER_KINDS`, add the kinds a new version signs: they are named here and in the default.
 - **Times.** It refuses times more than 72 hours old or 10 minutes ahead, and logs every signature.
+- **Traces.** With `OTEL_EXPORTER_OTLP_ENDPOINT` set, each signature is a step in the trace of the sale it belongs to ([04 §6](../docs/04-serverless-backend.md#6-observability-and-slos)): which key, which kind of event and how long it took, never what was signed.
 - **Client checks.** `signer.Remote` checks that what comes back is the event it sent, signed by that key.
 
 Deploy the signer where only it can use its KMS key: a Nitro Enclave or a confidential VM whose role alone has `kms:Decrypt` on that key. In AWS that takes a key policy that names this role and does not leave the decision to IAM; in Google Cloud, a key ring of its own. Otherwise the platform's servers, which may use every key of the vault, could use this one too. With a Nitro Enclave, condition the key policy on the enclave's measurements (`kms:RecipientAttestation:ImageSha256`). A compromised platform host can then ask for signatures of the allowed kinds, which the signer logs, but can never take the keys.

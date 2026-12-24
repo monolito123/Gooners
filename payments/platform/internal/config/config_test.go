@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -270,6 +272,61 @@ func TestPaymentLinkBase(t *testing.T) {
 		if i.Name == "Payment links" && (i.State != Live || i.Detail != c.LinkBase) {
 			t.Fatalf("%+v", i)
 		}
+	}
+}
+
+// A route's test sale is checked when the program starts, not when the first one fails.
+func TestTestSaleSettings(t *testing.T) {
+	load := func(testSale string) (*Config, error) {
+		file := filepath.Join(t.TempDir(), "routes.json")
+		if err := os.WriteFile(file, []byte(`[{"name": "sponsor", "addrs": ["127.0.0.1:8583"], "dialect": "generic-1987-ascii", "schemes": ["visa"]`+testSale+`}]`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("DATABASE_URL", "postgres://x")
+		t.Setenv("PLATFORM_ENV", "sandbox")
+		t.Setenv("VAULT_KEK_HEX", strings.Repeat("ab", 32))
+		t.Setenv("VAULT_FINGERPRINT_KEY_HEX", strings.Repeat("ab", 32))
+		t.Setenv("CARDDATA_DEV_KEY_HEX", strings.Repeat("ab", 32))
+		t.Setenv("ROUTES_FILE", file)
+		return Load()
+	}
+	detail := func(c *Config) string {
+		for _, i := range c.Integrations() {
+			if i.Name == "Scheme host (ISO 8583)" {
+				return i.Detail
+			}
+		}
+		return ""
+	}
+	const good = `, "test_sale": {"pan": "4111111111111111", "expiry": "2912", "brand": "visa", "amount": 100, "merchant_id": "000000004127731", "mcc": "5999", "terminal_id": "TEST0001", "merchant_name": "Teste", "merchant_city": "Sao Paulo"}`
+	c, err := load("")
+	if err != nil || c.Routes[0].TestSale != nil || !strings.HasSuffix(detail(c), "; no test sale (test_sale) on sponsor") {
+		t.Errorf("without one: %v; %q", err, detail(c))
+	}
+	if c, err = load(good); err != nil {
+		t.Fatal(err)
+	}
+	if x := c.Routes[0].TestSale; x.Funding != "credit" || x.EntryMode != "071" || len(x.Expect) != 1 || x.Expect[0] != "00" || x.Amount != 100 || strings.Contains(detail(c), "test") {
+		t.Errorf("%+v; %q", x, detail(c))
+	}
+	for change, want := range map[string]string{
+		`"4111111111111111"|"4111111111111112"`: "pan", `"2912"|"2913"`: "expiry", `"2912"|"2900"`: "expiry", `"2912"|"12/29"`: "expiry", `"brand": "visa"|"brand": "elo"`: "brand", `"brand": "visa", |`: "brand",
+		`"amount": 100|"amount": 10001`: "amount", `"amount": 100|"amount": -1`: "amount", `"amount": 100|"amount": 100, "funding": "voucher"`: "funding",
+		`"amount": 100|"amount": 100, "entry_mode": "71"`: "entry_mode", `"amount": 100|"amount": 100, "emv": "9F2"`: "emv", `"amount": 100|"amount": 100, "expect": ["0"]`: "expect",
+		`"000000004127731"|"0000000041277310"`: "merchant_id", `"000000004127731"|""`: "merchant_id", `"TEST0001"|"TEST00012"`: "terminal_id", `"5999"|"599"`: "mcc", `"Teste"|""`: "merchant_name", `"Sao Paulo"|""`: "merchant_city",
+	} {
+		from, to, _ := strings.Cut(change, "|")
+		if !strings.Contains(good, from) {
+			t.Fatal(from)
+		}
+		if _, err := load(strings.Replace(good, from, to, 1)); err == nil || !strings.Contains(err.Error(), "config: route sponsor: test_sale: ") || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", change, err)
+		} else if strings.Contains(err.Error(), "4111") {
+			t.Errorf("the message shows the card: %v", err)
+		}
+	}
+	if _, err := load(strings.Replace(good, `"amount": 100`, `"amount": 0, "funding": "debit", "entry_mode": "051", "emv": "9F02", "expect": ["85", "00"]`, 1)); err != nil {
+		t.Error(err)
 	}
 }
 

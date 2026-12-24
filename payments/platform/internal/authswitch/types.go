@@ -77,6 +77,8 @@ type Request struct {
 	// Routing inputs (03 §6): merchant discount and estimated interchange for this transaction.
 	MDRCents         int64
 	InterchangeCents int64
+
+	route, site string // a test sale's (Try): where it goes, and nowhere else
 }
 
 // Result of an authorization or a reversal.
@@ -95,6 +97,7 @@ type Result struct {
 	Replayed     bool // idempotent replay of an earlier request
 	SentAt       time.Time
 	CompletedAt  time.Time
+	Waited       time.Duration // for the card host: the rest of the time was the platform's own
 }
 
 // Record is the persisted authorization (no clear card data).

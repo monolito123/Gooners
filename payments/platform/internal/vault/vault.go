@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/monolito123/Gooners/payments/platform/internal/ids"
+	numbers "github.com/monolito123/Gooners/payments/platform/internal/pan"
 )
 
 // KEK wraps data keys. In production it is a key in a KMS (kms.go); LocalKEK exists for
@@ -119,30 +120,6 @@ var (
 	ErrNumber = errors.New("vault: PAN fails the Luhn check")
 )
 
-// Luhn validates a PAN check digit.
-func Luhn(pan string) bool {
-	if len(pan) < 12 || len(pan) > 19 {
-		return false
-	}
-	sum, alt := 0, false
-	for i := len(pan) - 1; i >= 0; i-- {
-		c := pan[i]
-		if c < '0' || c > '9' {
-			return false
-		}
-		d := int(c - '0')
-		if alt {
-			d *= 2
-			if d > 9 {
-				d -= 9
-			}
-		}
-		sum += d
-		alt = !alt
-	}
-	return sum%10 == 0
-}
-
 // Fingerprint is HMAC-SHA-256(PAN) under the fingerprint key.
 func (v *Vault) Fingerprint(pan string) string {
 	m := hmac.New(sha256.New, v.fingerprintKey)
@@ -152,7 +129,7 @@ func (v *Vault) Fingerprint(pan string) string {
 
 // Store encrypts a PAN and returns its token.
 func (v *Vault) Store(ctx context.Context, tenantID, pan string) (Card, error) {
-	if !Luhn(pan) {
+	if !numbers.Valid(pan) {
 		return Card{}, ErrNumber
 	}
 	// One record per card and tenant: a returning card reuses its token, so the vault

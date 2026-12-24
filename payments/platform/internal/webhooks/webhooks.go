@@ -21,10 +21,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/monolito123/Gooners/payments/platform/internal/netguard"
-	"github.com/monolito123/Gooners/payments/platform/internal/vault"
-
 	"github.com/monolito123/Gooners/payments/platform/internal/ids"
+	"github.com/monolito123/Gooners/payments/platform/internal/metrics"
+	"github.com/monolito123/Gooners/payments/platform/internal/netguard"
+	"github.com/monolito123/Gooners/payments/platform/internal/trace"
+	"github.com/monolito123/Gooners/payments/platform/internal/vault"
 )
 
 // NewSecret returns a "whsec_" secret with 24 random bytes.
@@ -83,9 +84,9 @@ func Enqueue(ctx context.Context, tx pgx.Tx, tenantID, eventType string, data an
 		return err
 	}
 	msgID := ids.New("msg")
-	_, err = tx.Exec(ctx, `INSERT INTO webhook_deliveries (endpoint_id, message_id, type, body)
-		SELECT id, $3, $2, $4 FROM webhook_endpoints WHERE tenant_id = $1 AND disabled_at IS NULL AND ($2 = ANY(events) OR '*' = ANY(events))`,
-		tenantID, eventType, msgID, string(body))
+	_, err = tx.Exec(ctx, `INSERT INTO webhook_deliveries (endpoint_id, message_id, type, body, traceparent)
+		SELECT id, $3, $2, $4, NULLIF($5, '') FROM webhook_endpoints WHERE tenant_id = $1 AND disabled_at IS NULL AND ($2 = ANY(events) OR '*' = ANY(events))`,
+		tenantID, eventType, msgID, string(body), trace.Traceparent(ctx))
 	return err
 }
 
@@ -106,6 +107,9 @@ type Dispatcher struct {
 type SecretOpener interface {
 	OpenSecret(ctx context.Context, sealed, aad string) (string, error)
 }
+
+var mSeconds = metrics.Default.Histogram("goonerspay_webhook_delivery_seconds", "Time from an event to the partner's server having it, by whether it took it at the first attempt or later.",
+	[]float64{0.5, 1, 2, 5, 10, 30, 60, 300, 1800, 10800}, "attempt")
 
 var schedule = []time.Duration{5 * time.Second, 30 * time.Second, 2 * time.Minute, 10 * time.Minute, time.Hour, 3 * time.Hour}
 
@@ -142,7 +146,8 @@ func (d *Dispatcher) Once(ctx context.Context) (int, error) {
 		previous                        string // a rotated secret still in its overlap
 		body                            string
 		attempts                        int
-		created                         time.Time
+		queued                          time.Time
+		trace                           string // of the request that queued it
 	}
 	var jobs []job
 	err := pgx.BeginFunc(ctx, d.Pool, func(tx pgx.Tx) error {
@@ -152,7 +157,7 @@ func (d *Dispatcher) Once(ctx context.Context) (int, error) {
 			return err
 		}
 		rows, err := tx.Query(ctx, `SELECT w.id, e.id, e.url, e.secret, CASE WHEN e.previous_until > now() THEN COALESCE(e.previous_secret, '') ELSE '' END,
-			w.message_id, w.type, w.body, w.attempts, w.created_at
+			w.message_id, w.type, w.body, w.attempts, COALESCE(w.replayed_at, w.created_at), COALESCE(w.traceparent, '')
 			FROM webhook_deliveries w JOIN webhook_endpoints e ON e.id = w.endpoint_id
 			WHERE w.delivered_at IS NULL AND w.abandoned_at IS NULL AND w.next_at <= now() ORDER BY w.id LIMIT 50 FOR UPDATE OF w SKIP LOCKED`)
 		if err != nil {
@@ -160,7 +165,7 @@ func (d *Dispatcher) Once(ctx context.Context) (int, error) {
 		}
 		for rows.Next() {
 			var j job
-			if err := rows.Scan(&j.id, &j.endpoint, &j.url, &j.secret, &j.previous, &j.msg, &j.typ, &j.body, &j.attempts, &j.created); err != nil {
+			if err := rows.Scan(&j.id, &j.endpoint, &j.url, &j.secret, &j.previous, &j.msg, &j.typ, &j.body, &j.attempts, &j.queued, &j.trace); err != nil {
 				rows.Close()
 				return err
 			}
@@ -225,9 +230,25 @@ func (d *Dispatcher) Once(ctx context.Context) (int, error) {
 	}
 	ok := 0
 	for _, j := range jobs {
+		start := time.Now()
 		status, err := send(j) // one that cannot be signed fails like any other, and holds up nobody else's
-		if status >= 200 && status < 300 {
+		failed, about := "", []any{"goonerspay.webhook", j.msg, "goonerspay.attempt", j.attempts + 1}
+		if err != nil {
+			failed = trace.Why(err)
+		} else {
+			about = append(about, "http.response.status_code", status)
+			if status < 200 || status > 299 {
+				failed = "the partner's server did not take it"
+			}
+		}
+		trace.Queued(j.trace, "webhook "+j.typ, trace.Client, j.queued, start, failed, about...)
+		if failed == "" {
 			ok++
+			attempt := "first"
+			if j.attempts > 0 {
+				attempt = "later"
+			}
+			mSeconds.Observe(time.Since(j.queued).Seconds(), attempt)
 			_, _ = d.Pool.Exec(ctx, `UPDATE webhook_deliveries SET delivered_at = now(), attempts = attempts + 1, last_status = $2 WHERE id = $1`, j.id, status)
 			continue
 		}

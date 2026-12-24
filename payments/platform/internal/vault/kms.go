@@ -14,6 +14,7 @@ import (
 
 	"github.com/monolito123/Gooners/payments/platform/internal/awsauth"
 	"github.com/monolito123/Gooners/payments/platform/internal/gcpauth"
+	"github.com/monolito123/Gooners/payments/platform/internal/trace"
 )
 
 // The production KEKs: each key lives in a KMS's HSMs (FIPS 140-3 level 3) and never leaves
@@ -298,7 +299,7 @@ func (k *GCPKMS) call(ctx context.Context, method, path string, in, out any) err
 	req.Header.Set("Content-Type", "application/json")
 	hc := k.HTTP
 	if hc == nil {
-		hc = &http.Client{Timeout: 10 * time.Second}
+		hc = trace.HTTP(10 * time.Second)
 	}
 	what := method + " " + path
 	resp, err := hc.Do(req)

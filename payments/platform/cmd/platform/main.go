@@ -104,6 +104,7 @@ import (
 	"github.com/monolito123/Gooners/payments/platform/internal/ledger"
 	"github.com/monolito123/Gooners/payments/platform/internal/metrics"
 	"github.com/monolito123/Gooners/payments/platform/internal/ots"
+	"github.com/monolito123/Gooners/payments/platform/internal/pan"
 	"github.com/monolito123/Gooners/payments/platform/internal/payments"
 	"github.com/monolito123/Gooners/payments/platform/internal/pixout"
 	"github.com/monolito123/Gooners/payments/platform/internal/receipts"
@@ -112,6 +113,7 @@ import (
 	"github.com/monolito123/Gooners/payments/platform/internal/screening"
 	"github.com/monolito123/Gooners/payments/platform/internal/signer"
 	"github.com/monolito123/Gooners/payments/platform/internal/terminalpki"
+	"github.com/monolito123/Gooners/payments/platform/internal/trace"
 	"github.com/monolito123/Gooners/payments/platform/internal/travelrule"
 	"github.com/monolito123/Gooners/payments/platform/internal/tsa"
 	"github.com/monolito123/Gooners/payments/platform/internal/vault"
@@ -122,7 +124,7 @@ import (
 	"github.com/monolito123/Gooners/payments/platform/pkg/nostr"
 )
 
-var log = slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+var log = slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo, ReplaceAttr: pan.Hide}))
 
 func main() {
 	if len(os.Args) < 2 {
@@ -296,6 +298,19 @@ func buildRoutes(c *config.Config) ([]*authswitch.Route, []*scheme.Pool, error) 
 	return routes, pools, nil
 }
 
+// testSales are the routes' test sales, through every site.
+func testSales(c *config.Config, pools []*scheme.Pool) []payments.TestSale {
+	var out []payments.TestSale
+	for i, r := range c.Routes {
+		if t := r.TestSale; t != nil {
+			out = append(out, payments.TestSale{Route: r.Name, Sites: pools[i].Sites(), TerminalID: t.TerminalID, Amount: t.Amount, Expect: t.Expect,
+				Card:     authswitch.Card{PAN: t.PAN, Expiry: t.Expiry, Track2: t.Track2, EntryMode: t.EntryMode, EMVHex: t.EMV, Funding: t.Funding, Brand: t.Brand},
+				Merchant: authswitch.Merchant{SchemeMID: t.MerchantID, MCC: t.MCC, Name: t.Name, City: t.City, Country: "BR"}})
+		}
+	}
+	return out
+}
+
 // pixClients builds the API Pix client and the payout sender, when configured.
 func pixClients(c *config.Config) (*apipix.Client, pixout.Sender, error) {
 	if c.PixBaseURL == "" {
@@ -306,7 +321,7 @@ func pixClients(c *config.Config) (*apipix.Client, pixout.Sender, error) {
 		return nil, nil, fmt.Errorf("pix tls: %w", err)
 	}
 	pix := apipix.New(apipix.Config{BaseURL: c.PixBaseURL, TokenURL: c.PixTokenURL, ClientID: c.PixClientID, ClientSecret: c.PixClientSecret,
-		Scopes: []string{"cob.write", "cob.read", "pix.write", "pix.read", "webhook.write", "webhook.read"}, TLS: pixTLS, Logger: log})
+		Scopes: []string{"cob.write", "cob.read", "pix.write", "pix.read", "webhook.write", "webhook.read"}, TLS: pixTLS, Logger: log, Wrap: trace.Transport})
 	var sender pixout.Sender
 	if c.PayoutBaseURL != "" {
 		sender = pixout.NewHTTPSender(pixout.HTTPConfig{BaseURL: c.PayoutBaseURL, Token: pix.Token, TLS: pixTLS})
@@ -395,6 +410,11 @@ func serve(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	tracing, err := trace.ReadSettings()
+	if err != nil {
+		return err
+	}
+	defer trace.Run(tracing, "goonerspay-platform", c.Env, log)()
 	pool, err := db.Open(ctx, c.DatabaseURL)
 	if err != nil {
 		return err
@@ -594,7 +614,7 @@ func serve(ctx context.Context) error {
 		Limits: c.Advances.Limits, ReserveDays: c.Advances.ReserveDays, Programmes: c.Advances.Programmes, RebindHold: c.RebindHold,
 		ReportingName: c.ReportingName, ReportingURL: c.ReportingURL, PlatformLEI: c.PlatformLEI, TravelRuleThreshold: c.TravelRuleThreshold, TravelRuleReview: c.TravelRuleReview, TravelRuleRetention: c.TravelRuleRetention,
 		CryptoFeeBps: c.CryptoFeeBps, CryptoSpreadBps: c.CryptoSpreadBps, FXFeeBps: c.FXFeeBps, FXSpreadBps: c.FXSpreadBps, IOFOutBps: c.IOFOutBps, IOFInBps: c.IOFInBps,
-		RequireKYB: deps.KYB != nil, KYBAutoApprove: c.KYBAutoApprove, AuditExportPrefix: c.AuditExportPrefix, TerminalURL: c.TerminalPublicURL}, deps)
+		RequireKYB: deps.KYB != nil, KYBAutoApprove: c.KYBAutoApprove, AuditExportPrefix: c.AuditExportPrefix, TerminalURL: c.TerminalPublicURL, TestSales: testSales(c, pools)}, deps)
 	if c.BootstrapTenant != "" {
 		if err := svc.BootstrapTenant(ctx, c.BootstrapTenant, c.BootstrapCapital); err != nil {
 			return fmt.Errorf("bootstrap tenant: %w", err)
@@ -614,6 +634,7 @@ func serve(ctx context.Context) error {
 	go svc.RunNostr(ctx)
 	holder := fmt.Sprintf("%s-%d-%s", hostname(), os.Getpid(), ids.ULID()[20:])
 	go every(ctx, time.Minute, func() { svc.RunPeriodic(ctx, holder) })
+	go every(ctx, time.Minute, func() { svc.MakeTestSales(ctx) })
 	svc.RegisterMetrics(metrics.Default)
 	metrics.Default.Logger = log
 

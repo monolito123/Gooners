@@ -26,6 +26,8 @@ import (
 	"net/http"
 	"slices"
 	"time"
+
+	"github.com/monolito123/Gooners/payments/platform/internal/trace"
 )
 
 var (
@@ -281,7 +283,7 @@ func (c *Client) Stamp(ctx context.Context, digest []byte) (*Token, error) {
 	hreq.Header.Set("Content-Type", "application/timestamp-query")
 	hc := c.HTTP
 	if hc == nil {
-		hc = &http.Client{Timeout: 30 * time.Second}
+		hc = trace.HTTP(30 * time.Second)
 	}
 	resp, err := hc.Do(hreq)
 	if err != nil {

@@ -34,3 +34,35 @@ goonerspay_backlog{kind="x"} 1.5
 		t.Fatal("gauge type missing")
 	}
 }
+
+func TestHistogram(t *testing.T) {
+	r := NewRegistry()
+	h := r.Histogram("wait_seconds", "Waits.", []float64{0.1, 0.12, 1}, "route")
+	for _, v := range []float64{0.05, 0.1, 0.12, 0.121, 3} { // a value at a bucket's end belongs to it
+		h.Observe(v, "b")
+	}
+	h.Observe(0.5, "a")
+	if r.Histogram("wait_seconds", "", nil) != h {
+		t.Fatal("the same name is the same histogram")
+	}
+	var out bytes.Buffer
+	r.Write(t.Context(), &out)
+	want := `# HELP wait_seconds Waits.
+# TYPE wait_seconds histogram
+wait_seconds_bucket{le="0.1",route="a"} 0
+wait_seconds_bucket{le="0.12",route="a"} 0
+wait_seconds_bucket{le="1",route="a"} 1
+wait_seconds_bucket{le="+Inf",route="a"} 1
+wait_seconds_sum{route="a"} 0.5
+wait_seconds_count{route="a"} 1
+wait_seconds_bucket{le="0.1",route="b"} 2
+wait_seconds_bucket{le="0.12",route="b"} 3
+wait_seconds_bucket{le="1",route="b"} 4
+wait_seconds_bucket{le="+Inf",route="b"} 5
+wait_seconds_sum{route="b"} 3.391
+wait_seconds_count{route="b"} 5
+`
+	if out.String() != want {
+		t.Fatalf("got\n%s\nwant\n%s", out.String(), want)
+	}
+}

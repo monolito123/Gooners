@@ -47,7 +47,7 @@ The sandbox runs every point on a simulator or a stand-in, which is why the whol
 | 20 | Timestamp anchoring (RFC 3161: an ICP-Brasil TSA, DigiCert, Sectigo; OpenTimestamps) | Dating the daily roots independently | Built | Optional |
 | 21 | Partners' webhook endpoints | Event delivery | Built | Per partner |
 | 22 | Partner token service (`/oauth2/token`, mTLS) | Certificate-bound partner tokens | Built | Optional (API keys remain) |
-| 23 | Prometheus and alerting | The runbook's alerts | Built (metrics) | Operationally required |
+| 23 | Prometheus and alerting, and a collector for traces (OpenTelemetry) | The runbook's alerts; following one sale through everything it went through | Built (metrics; traces over OTLP) | Operationally required; the collector optional |
 | 24 | Operator identity (SSO: Google Workspace, Microsoft Entra ID, Okta, Keycloak) | Who ran each operator command | Built (OIDC for the commands and the back-office) | Required |
 | 25 | KYB: CNPJ registry (BrasilAPI or a self-hosted minhareceita); KYC provider for individuals | Clearing merchants before they sell | Built (registry and checks); Missing (CPF identity, liveness, PEP) | Required |
 | 26 | Crypto exchanges (Binance, Kraken, Coinbase) | Crypto payments, conversions, withdrawals | Built | With crypto |
@@ -85,7 +85,7 @@ The startup check refuses to run outside the sandbox without an https `PUBLIC_AP
 
 Set `PUBLIC_TERMINAL_URL` to the listener's `https://` address as phones reach it, with a server certificate phones trust. The apps are built for it: each generates its terminal key (Android Keystore with the terminal's attestation challenge, or the Secure Enclave), sends its CSR with its session, sells cards over mutual TLS at the `terminal_url` the response names, and renews there. Without `PUBLIC_TERMINAL_URL` phones sell cards only in the sandbox.
 
-**23. Prometheus.** Set `METRICS_ADDR` on the internal network only. The alerts to configure are in [operations-runbook.md §3](operations-runbook.md#3-alerts).
+**23. Prometheus, and a collector for traces.** Set `METRICS_ADDR` on the internal network only. The alerts to configure are in [operations-runbook.md §3](operations-runbook.md#3-alerts). For traces, set `OTEL_EXPORTER_OTLP_ENDPOINT` on the platform and on the signer to anything that takes OTLP over HTTP: an OpenTelemetry collector, Jaeger, Grafana Tempo, or a supplier's address with its key in `OTEL_EXPORTER_OTLP_HEADERS`. They hold no card number and nothing a person typed, but do say who sold when ([04 §6](../docs/04-serverless-backend.md#6-observability-and-slos)): keep them where the logs are. Give each route a test sale too ([runbook §4.24](operations-runbook.md#424-a-test-sale-that-fails)).
 
 **Network.** Every connection this document lists:
 

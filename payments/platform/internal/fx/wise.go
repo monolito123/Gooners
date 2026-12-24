@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/monolito123/Gooners/payments/platform/internal/assets"
+	"github.com/monolito123/Gooners/payments/platform/internal/trace"
 )
 
 // Wise speaks the Wise Platform API (https://docs.wise.com/api-docs) for a business profile:
@@ -76,7 +77,7 @@ func (w *Wise) do(ctx context.Context, method, path string, body any, idem strin
 	}
 	c := w.Client
 	if c == nil {
-		c = &http.Client{Timeout: 20 * time.Second}
+		c = trace.HTTP(20 * time.Second)
 	}
 	resp, err := c.Do(req)
 	if err != nil {

@@ -225,6 +225,87 @@ func TestCascadeWhenFirstRouteDown(t *testing.T) {
 	}
 }
 
+// A test sale goes through the site it names, healthy or not, and is undone at once.
+func TestTry(t *testing.T) {
+	e := newEnv(t)
+	other := newEnv(t)
+	e.route.Name, other.route.Name = "tested", "better"
+	other.route.ApprovalPrior = 0.99 // every customer goes there
+	sw := authswitch.New([]*authswitch.Route{other.route, e.route}, e.store, pans{"vault:1": "4111111111111111"},
+		authswitch.Config{CardPresentTimeout: 400 * time.Millisecond, ReversalTimeout: 400 * time.Millisecond})
+	ctx := t.Context()
+	seen := func() string {
+		return fmt.Sprintf("%d/%d %d/%d", len(e.sim.ReceivedMTI("0100")), len(e.sim.ReceivedMTI("0400")), len(other.sim.ReceivedMTI("0100")), len(other.sim.ReceivedMTI("0400")))
+	}
+
+	good := request(100)
+	sale, undone, err := sw.Try(ctx, "tested", "sponsor-a", good)
+	if err != nil || !sale.Approved || sale.Route != "tested" || undone.Status != authswitch.StatusReversed {
+		t.Fatalf("%+v, then %+v: %v", sale, undone, err)
+	}
+	if rec, err := e.store.Get(ctx, good.AuthID); err != nil || rec.Status != authswitch.StatusReversed || rec.ReversedAmount != 100 {
+		t.Fatalf("%+v %v", rec, err)
+	}
+	if got := seen(); got != "1/1 0/0" {
+		t.Fatalf("the hosts saw %s", got)
+	}
+	if sale.Waited <= 0 || sale.Waited > 400*time.Millisecond {
+		t.Errorf("waited %s for the host", sale.Waited)
+	}
+
+	// The same one again is not made again.
+	if sale, undone, err = sw.Try(ctx, "tested", "sponsor-a", good); err != nil || !sale.Replayed || undone.Status != "" || seen() != "1/1 0/0" {
+		t.Errorf("%+v, then %+v: %v; the hosts saw %s", sale, undone, err, seen())
+	}
+	// Declined, or only a question whether the card is good: there is nothing to undo.
+	if sale, undone, err = sw.Try(ctx, "tested", "sponsor-a", request(151)); err != nil || sale.ResponseCode != "51" || undone.Status != "" {
+		t.Errorf("%+v, then %+v: %v", sale, undone, err)
+	}
+	ask := request(0)
+	ask.Kind = authswitch.Verification
+	if sale, undone, err = sw.Try(ctx, "tested", "sponsor-a", ask); err != nil || !sale.Approved || undone.Status != "" || seen() != "3/1 0/0" {
+		t.Errorf("%+v, then %+v: %v; the hosts saw %s", sale, undone, err, seen())
+	}
+	// No answer: it is reversed like any other sale.
+	if sale, undone, err = sw.Try(ctx, "tested", "sponsor-a", request(198)); err != nil || sale.Status != authswitch.StatusTimedOut || undone.Status != "" || sale.Waited < 400*time.Millisecond {
+		t.Errorf("%+v, then %+v: %v", sale, undone, err)
+	}
+	if q := e.store.Reversals(); len(q) != 1 || q[0].Done {
+		t.Errorf("queued: %+v", q)
+	}
+	// Nowhere to send it: it goes nowhere else.
+	for _, to := range [][2]string{{"tested", "sponsor-b"}, {"no such route", "sponsor-a"}} {
+		if sale, undone, err = sw.Try(ctx, to[0], to[1], request(100)); err != nil || sale.Status != authswitch.StatusError || sale.ResponseCode != "" || undone.Status != "" {
+			t.Errorf("%v: %+v, then %+v: %v", to, sale, undone, err)
+		}
+	}
+	// A route customers are kept from is tested all the same: that is how one sees it work again.
+	for range 60 {
+		if _, err := e.route.Pool.Exchange(ctx, late(), time.Millisecond); err == nil {
+			t.Fatal("answered")
+		}
+	}
+	if e.route.Pool.Healthy() {
+		t.Fatal("the route is healthy")
+	}
+	if sale, undone, err = sw.Try(ctx, "tested", "sponsor-a", request(100)); err != nil || !sale.Approved || undone.Status != authswitch.StatusReversed {
+		t.Errorf("%+v, then %+v: %v", sale, undone, err)
+	}
+	// And customers never notice: theirs goes where it always went.
+	if res, err := sw.Authorize(ctx, request(100)); err != nil || res.Route != "better" {
+		t.Errorf("%+v %v", res, err)
+	}
+	if len(other.sim.ReceivedMTI("0400")) != 0 {
+		t.Error("the other host was asked to undo something")
+	}
+}
+
+// late is a message nothing answers.
+func late() *iso8583.Message {
+	return iso8583.NewMessage("0100").Set(2, "4111111111111111").Set(3, "003000").Set(4, "000000012998").Set(7, time.Now().UTC().Format("0102150405")).
+		Set(11, fmt.Sprintf("%06d", 500_000+seq.Add(1))).Set(37, "630217004211").Set(41, "TP000418").Set(42, "000000004127731").Set(49, "986")
+}
+
 func TestValidation(t *testing.T) {
 	e := newEnv(t)
 	bad := request(100)

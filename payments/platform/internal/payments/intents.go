@@ -304,6 +304,8 @@ type TerminalResult struct {
 	IssuerResponse *IssuerResponse `json:"issuer_response,omitempty"`
 	Receipt        map[string]any  `json:"receipt,omitempty"`
 	Settlement     map[string]any  `json:"settlement,omitempty"`
+	// Waited is how much of the time went into waiting for the card host.
+	Waited time.Duration `json:"-"`
 }
 
 var emvAID = regexp.MustCompile(`^[0-9A-F]{10,32}$`)
@@ -464,7 +466,7 @@ func (s *Service) AuthorizeTerminal(ctx context.Context, tenantID string, ta Ter
 		fail(declineProcessing) // an authorization that may have been sent is reversed by FinishInterrupted
 		return nil, err
 	}
-	out := &TerminalResult{PaymentIntentID: pi.ID, ResponseCode: res.ResponseCode, AuthCode: res.AuthCode, RRN: res.RRN, Card: cardView}
+	out := &TerminalResult{PaymentIntentID: pi.ID, ResponseCode: res.ResponseCode, AuthCode: res.AuthCode, RRN: res.RRN, Card: cardView, Waited: res.Waited}
 	if res.IssuerEMVHex != "" {
 		out.IssuerResponse = &IssuerResponse{ARPCAndScripts: strings.ToUpper(res.IssuerEMVHex)}
 	}
@@ -478,6 +480,13 @@ func (s *Service) AuthorizeTerminal(ctx context.Context, tenantID string, ta Ter
 			out.Status = "pin_required"
 		}
 		fail(code)
+		if res.Status == authswitch.StatusError {
+			// No route could take it. That is the platform's own failure: no bank declined the card, and
+			// a terminal is no card tester for having been switched on during an outage.
+			s.riskOutcome(ctx, ra, "risk_not_sent")
+			mAuthorizations.Inc("not_sent")
+			return out, nil
+		}
 		s.riskOutcome(ctx, ra, out.Status)
 		mAuthorizations.Inc(out.Status)
 		return out, nil
@@ -488,6 +497,7 @@ func (s *Service) AuthorizeTerminal(ctx context.Context, tenantID string, ta Ter
 		// again, so this sale is undone before it exists.
 		s.riskOutcome(ctx, ra, "risk_connection_lost")
 		mAuthorizations.Inc("connection_lost")
+		lost.Waited = res.Waited
 		if _, err := s.giveUp(ctx, tenantID, pi.ID, declineConnectionLost); err != nil {
 			return nil, err // FinishInterruptedPayments goes on with it
 		}

@@ -27,6 +27,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/monolito123/Gooners/payments/platform/internal/trace"
 	"github.com/monolito123/Gooners/payments/platform/internal/vault"
 	"github.com/monolito123/Gooners/payments/platform/pkg/nostr"
 )
@@ -83,15 +84,16 @@ const (
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
-	mux.HandleFunc("GET /v1/keys", s.guard(func(w http.ResponseWriter, r *http.Request, _ string) {
+	handle := func(route string, h http.HandlerFunc) { mux.Handle(route, trace.Handler(route, true, h)) }
+	handle("GET /v1/keys", s.guard(func(w http.ResponseWriter, r *http.Request, _ string) {
 		keys := map[string]string{}
 		for name, k := range s.Keys {
 			keys[name] = k.PubHex
 		}
 		reply(w, http.StatusOK, map[string]any{"keys": keys})
 	}))
-	mux.HandleFunc("POST /v1/keys/{name}/sign", s.guard(s.sign))
-	mux.HandleFunc("POST /v1/keys/{name}/conversation-key", s.guard(s.conversationKey))
+	handle("POST /v1/keys/{name}/sign", s.guard(s.sign))
+	handle("POST /v1/keys/{name}/conversation-key", s.guard(s.conversationKey))
 	return mux
 }
 
@@ -121,8 +123,10 @@ func (s *Server) key(w http.ResponseWriter, r *http.Request) (string, nostr.Keys
 	k, ok := s.Keys[name]
 	if !ok {
 		reply(w, http.StatusNotFound, map[string]string{"error": "no such key"})
+		return "", k, false
 	}
-	return name, k, ok
+	trace.From(r.Context()).Set("goonerspay.key", name)
+	return name, k, true
 }
 
 func (s *Server) sign(w http.ResponseWriter, r *http.Request, client string) {
@@ -159,6 +163,7 @@ func (s *Server) sign(w http.ResponseWriter, r *http.Request, client string) {
 		reply(w, http.StatusInternalServerError, map[string]string{"error": "signing failed"})
 		return
 	}
+	trace.From(r.Context()).Set("goonerspay.kind", ev.Kind)
 	s.logger().Info("signer: signed", "key", name, "kind", ev.Kind, "id", ev.ID, "created_at", ev.CreatedAt, "client", client)
 	reply(w, http.StatusOK, ev)
 }
@@ -201,6 +206,17 @@ func reply(w http.ResponseWriter, status int, v any) {
 type Remote struct {
 	base, name, pub string
 	http            *http.Client
+	ctx             context.Context // what the calls are made for: see For
+}
+
+// For returns a key whose signatures are steps of the trace ctx is in, when a signer service holds
+// it. They do not end with ctx: a sale that was made gets its receipt.
+func For(ctx context.Context, key nostr.Author) nostr.Author {
+	r, ok := key.(*Remote)
+	if !ok {
+		return key
+	}
+	return &Remote{r.base, r.name, r.pub, r.http, context.WithoutCancel(ctx)}
 }
 
 // Dial connects to the signer at baseURL and learns the public key of name. It retries for
@@ -208,7 +224,7 @@ type Remote struct {
 func Dial(ctx context.Context, baseURL, name string, tlsCfg *tls.Config, wait time.Duration) (*Remote, error) {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.TLSClientConfig = tlsCfg
-	r := &Remote{base: strings.TrimRight(baseURL, "/"), name: name, http: &http.Client{Transport: tr, Timeout: 10 * time.Second}}
+	r := &Remote{base: strings.TrimRight(baseURL, "/"), name: name, http: &http.Client{Transport: trace.Within(tr), Timeout: 10 * time.Second}, ctx: context.Background()}
 	deadline := time.Now().Add(wait)
 	for {
 		var out struct {
@@ -238,7 +254,7 @@ func (r *Remote) Public() string { return r.pub }
 // SignEvent implements nostr.Author. The signed event must be the one sent, by this key, with
 // a valid signature: anything else is refused.
 func (r *Remote) SignEvent(e *nostr.Event, _ *[32]byte) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(r.ctx, 10*time.Second)
 	defer cancel()
 	req := nostr.Event{PubKey: r.pub, CreatedAt: e.CreatedAt, Kind: e.Kind, Tags: e.Tags, Content: e.Content}
 	if req.Tags == nil {
@@ -262,7 +278,7 @@ func (r *Remote) SignEvent(e *nostr.Event, _ *[32]byte) error {
 
 // SharedKey implements nostr.Author (the NIP-44 conversation key with pubHex).
 func (r *Remote) SharedKey(pubHex string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(r.ctx, 10*time.Second)
 	defer cancel()
 	var out struct {
 		Key string `json:"conversation_key"`

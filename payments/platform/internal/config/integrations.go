@@ -82,6 +82,15 @@ func (c *Config) Integrations() []Integration {
 			}
 			i.State, i.Detail = Live, strings.Join(names, ", ")
 		}
+		var untested []string
+		for _, r := range c.Routes {
+			if r.TestSale == nil {
+				untested = append(untested, r.Name)
+			}
+		}
+		if len(untested) > 0 {
+			i.Detail += "; no test sale (test_sale) on " + strings.Join(untested, ", ")
+		}
 		add(i)
 	}
 	// Pix: collections (API Pix, mutual TLS) and the PSP's webhooks, then payouts.

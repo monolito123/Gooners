@@ -24,6 +24,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/monolito123/Gooners/payments/platform/internal/trace"
 )
 
 // Lookup finds the addresses that funded the transaction txid, which paid to on network.
@@ -88,7 +90,7 @@ func client(c *http.Client) *http.Client {
 	if c != nil {
 		return c
 	}
-	return &http.Client{Timeout: 15 * time.Second}
+	return trace.HTTP(15 * time.Second)
 }
 
 func getJSON(ctx context.Context, c *http.Client, method, u string, body any, header http.Header, out any) error {

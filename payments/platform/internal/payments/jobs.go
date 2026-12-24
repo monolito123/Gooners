@@ -9,6 +9,7 @@ import (
 	"github.com/monolito123/Gooners/payments/platform/internal/db"
 	"github.com/monolito123/Gooners/payments/platform/internal/ledger"
 	"github.com/monolito123/Gooners/payments/platform/internal/metrics"
+	"github.com/monolito123/Gooners/payments/platform/internal/trace"
 )
 
 // PixReconHour is the hour (Brasília time) after which the previous day's Pix is reconciled.
@@ -31,6 +32,8 @@ func (s *Service) RunPeriodic(ctx context.Context, holder string) {
 		}
 		return
 	}
+	ctx, sp := trace.Begin(ctx, "periodic jobs", trace.Internal, "")
+	defer sp.End()
 	// Each job renews the lease first; if another replica took it meanwhile, stop here.
 	renew := func() bool {
 		ok, err := db.TryLease(ctx, s.pool, "periodic-jobs", holder, 2*time.Minute)
@@ -62,11 +65,15 @@ func (s *Service) RunPeriodic(ctx context.Context, holder string) {
 		{"re-screen held deposits", s.RescreenHeldDeposits},
 	} {
 		c, cancel := context.WithTimeout(ctx, upstreamPatience)
+		c, sp := trace.Start(c, job.name, trace.Internal)
 		n, err := job.run(c)
 		cancel()
 		if err != nil {
-			s.log.Error(job.name, "err", err)
+			sp.Fail("failed")
+			s.log.Error(job.name, "err", err, trace.Attr(c))
 		}
+		sp.Set("goonerspay.count", n)
+		sp.End()
 		if n > 0 {
 			s.log.Info(job.name, "count", n)
 		}
@@ -191,6 +198,11 @@ func (s *Service) RunPeriodic(ctx context.Context, holder string) {
 			s.log.Error("purge nostr deliveries", "err", err)
 		} else if n > 0 {
 			s.log.Info("old nostr deliveries deleted", "count", n)
+		}
+		if n, err := s.PurgeTestSales(ctx, now); err != nil {
+			s.log.Error("purge test sales", "err", err)
+		} else if n > 0 {
+			s.log.Info("old test sales deleted", "count", n)
 		}
 		if n, err := s.PurgeDisputeFiles(ctx, now); err != nil {
 			s.log.Error("purge dispute files", "err", err)
@@ -332,6 +344,8 @@ var (
 	mMED            = metrics.Default.Counter("goonerspay_pix_med_returns_total", "Pix returned under the MED.", "natureza")
 	mGivenUp        = metrics.Default.Counter("goonerspay_payments_given_up_total", "Approved cards that did not become a sale and were reversed, by reason.", "reason")
 	mTooLarge       = metrics.Default.Counter("goonerspay_nostr_too_large_total", "Copies of statements too large for relays; the merchant reads those from the API.")
+	mReceipt        = metrics.Default.Histogram("goonerspay_receipt_publish_seconds", "Time from a receipt's signature to enough of the platform's relays having a copy.", []float64{0.25, 0.5, 1, 2, 3, 5, 10, 30, 60, 300, 1800})
+	mPayout         = metrics.Default.Histogram("goonerspay_payout_seconds", "Time from asking for a payout to the bank having paid it.", []float64{1, 2, 5, 10, 20, 30, 60, 300, 1800, 7200})
 	mAdvanceLimited = metrics.Default.Counter("goonerspay_advances_limited_total", "Instant releases and payout advances a merchant's exposure limit stopped.", "flow")
 )
 
@@ -364,6 +378,9 @@ func (s *Service) RegisterMetrics(r *metrics.Registry) {
 			}
 			return out, rows.Err()
 		})
+	}
+	if len(s.cfg.TestSales) > 0 {
+		r.Gauge("goonerspay_test_sale_age_seconds", "Seconds since the last test sale that worked, or since the start, by site.", s.testSaleAges)
 	}
 	count("goonerspay_reversal_queue_depth", "Reversals waiting for store-and-forward delivery.", `SELECT count(*) FROM reversal_queue WHERE NOT done`)
 	count("goonerspay_webhook_backlog", "Webhook deliveries not yet delivered.", `SELECT count(*) FROM webhook_deliveries WHERE delivered_at IS NULL AND abandoned_at IS NULL`)

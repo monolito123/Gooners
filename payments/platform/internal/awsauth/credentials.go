@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/monolito123/Gooners/payments/platform/internal/trace"
 )
 
 // Provider returns credentials, refreshing them as they expire.
@@ -96,7 +98,7 @@ func (c *Cached) Retrieve(ctx context.Context) (Credentials, error) {
 	return cr, nil
 }
 
-var httpClient = &http.Client{Timeout: 10 * time.Second}
+var httpClient = trace.HTTP(10 * time.Second)
 
 // WebIdentity exchanges a projected service-account token for role credentials
 // (STS AssumeRoleWithWebIdentity, which needs no signature).
@@ -269,7 +271,7 @@ func (c *Client) Do(ctx context.Context, method, path string, headers map[string
 	Sign(req, body, creds, c.Region, c.Service, now())
 	hc := c.HTTP
 	if hc == nil {
-		hc = &http.Client{Timeout: 10 * time.Second}
+		hc = trace.HTTP(10 * time.Second)
 	}
 	resp, err := hc.Do(req)
 	if err != nil {

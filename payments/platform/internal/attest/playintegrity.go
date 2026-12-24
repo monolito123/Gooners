@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/monolito123/Gooners/payments/platform/internal/gcpauth"
+	"github.com/monolito123/Gooners/payments/platform/internal/trace"
 )
 
 // Play Integrity (docs/05 §2.4, integration point 14): a second Android signal beside key
@@ -136,7 +137,7 @@ func (p *PlayIntegrity) decode(ctx context.Context, token string) (*PlayVerdict,
 	req.Header.Set("Content-Type", "application/json")
 	hc := p.HTTP
 	if hc == nil {
-		hc = &http.Client{Timeout: 10 * time.Second}
+		hc = trace.HTTP(10 * time.Second)
 	}
 	resp, err := hc.Do(req)
 	if err != nil {

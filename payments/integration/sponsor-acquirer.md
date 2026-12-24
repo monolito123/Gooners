@@ -14,6 +14,7 @@ In Phase 1 the platform is a sub-acquirer (*subcredenciador*): card transactions
 | Certification test scripts | Proof | [certification-test-plan.md](certification-test-plan.md) |
 | Settlement report format and schedule | Reconciliation | A report parser that calls `platform settle` per report |
 | Pricing: markup, per-attempt fees | Routing economics | Routes `fee_bps`, `per_attempt_cents` |
+| A test card for production, with the merchant and terminal numbers to use it with; the sponsor's agreement to one test sale a minute through each site from each replica, and what they cost | Knowing that a site stopped working before a customer does | Routes `test_sale` ([runbook §4.24](operations-runbook.md#424-a-test-sale-that-fails)) |
 | Who files DIMP for sub-merchants (Convênio ICMS 134/2016 allows transferring the obligation) | Tax reporting | Contract ([08 §4](../docs/08-roadmap-risks.md#4-questions-for-counsel-and-partners)) |
 
 ## Step 1: transcribe the dialect

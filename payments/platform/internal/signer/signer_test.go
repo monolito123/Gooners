@@ -7,14 +7,18 @@ import (
 	"crypto/tls"
 	"encoding/hex"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/monolito123/Gooners/payments/platform/internal/receipts"
 	"github.com/monolito123/Gooners/payments/platform/internal/testpki"
+	"github.com/monolito123/Gooners/payments/platform/internal/trace"
+	"github.com/monolito123/Gooners/payments/platform/internal/tracetest"
 	"github.com/monolito123/Gooners/payments/platform/internal/vault"
 	"github.com/monolito123/Gooners/payments/platform/pkg/nostr"
 )
@@ -52,6 +56,64 @@ func newStack(t *testing.T, allowOnlyPlatform bool) *stack {
 		return &tls.Config{Certificates: []tls.Certificate{l.TLS}, RootCAs: ca.Pool(), MinVersion: tls.VersionTLS13}
 	}
 	return &stack{srv: srv, client: cfg(platform), stranger: cfg(other), keys: s.Keys}
+}
+
+// A signature is a step of the trace it is asked for in, on both sides, and does not end with the
+// request: a sale that was made gets its receipt.
+func TestASignatureIsPartOfItsTrace(t *testing.T) {
+	c := tracetest.New(t)
+	stop := trace.Run(trace.Settings{Endpoint: c.URL, Share: 1}, "tested", "sandbox", slog.New(slog.DiscardHandler))
+	defer stop()
+	st := newStack(t, false)
+	remote, err := Dial(context.Background(), st.srv.URL, "receipts", st.client, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sign := func(key nostr.Author) {
+		t.Helper()
+		ev := &nostr.Event{Kind: 7711, CreatedAt: time.Now().Unix(), Content: "{}"}
+		if err := key.SignEvent(ev, nil); err != nil || ev.Verify() != nil || ev.PubKey != st.keys["receipts"].PubHex {
+			t.Fatal(err)
+		}
+	}
+	ctx, sale := trace.Begin(context.Background(), "sale", trace.Server, "")
+	gone, cancel := context.WithCancel(ctx)
+	cancel()
+	sign(For(gone, remote))
+	if _, err := For(gone, remote).SharedKey(st.keys["inbox"].PubHex); err != nil {
+		t.Fatal(err)
+	}
+	sale.End()
+	sign(remote) // for nothing that is traced
+	if _, ok := For(ctx, st.keys["receipts"]).(nostr.Keys); !ok {
+		t.Error("a key held here is asked for elsewhere")
+	}
+	stop()
+	byID := map[string]tracetest.Span{}
+	var alone []string
+	for _, s := range c.Spans() {
+		byID[s.ID] = s
+	}
+	for _, s := range byID {
+		switch call := byID[s.Parent]; {
+		case s.Name == "POST /v1/keys/{name}/sign" && s.Parent == "", s.Name == "GET /v1/keys", s.Name == "sale":
+			alone = append(alone, s.Name)
+		case s.Name == "POST 127.0.0.1":
+			if call.Name != "sale" || s.Trace != sale.ID() || s.Kind != 3 {
+				t.Errorf("a call %+v under %+v", s, call)
+			}
+		case s.Name == "POST /v1/keys/{name}/sign", s.Name == "POST /v1/keys/{name}/conversation-key":
+			kind, signed := s.Attrs["goonerspay.kind"]
+			if call.Name != "POST 127.0.0.1" || s.Trace != sale.ID() || s.Kind != 2 || s.Attrs["goonerspay.key"] != "receipts" || signed != strings.HasSuffix(s.Name, "/sign") || signed && kind != int64(7711) {
+				t.Errorf("the signer's part %+v under %+v", s, call)
+			}
+		default:
+			t.Errorf("and what is this: %+v", s)
+		}
+	}
+	if slices.Sort(alone); len(byID) != 7 || !slices.Equal(alone, []string{"GET /v1/keys", "POST /v1/keys/{name}/sign", "sale"}) {
+		t.Errorf("%d spans, %v without a call", len(byID), alone)
+	}
 }
 
 // The platform signs receipts and gift-wraps them without ever holding the key, and the

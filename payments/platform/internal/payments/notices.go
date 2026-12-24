@@ -16,6 +16,7 @@ import (
 	"github.com/monolito123/Gooners/payments/platform/internal/assets"
 	"github.com/monolito123/Gooners/payments/platform/internal/db"
 	"github.com/monolito123/Gooners/payments/platform/internal/ids"
+	"github.com/monolito123/Gooners/payments/platform/internal/signer"
 	"github.com/monolito123/Gooners/payments/platform/internal/webhooks"
 	"github.com/monolito123/Gooners/payments/platform/pkg/nostr"
 )
@@ -281,7 +282,7 @@ func (s *Service) keepProfile(ctx context.Context, tx pgx.Tx) (string, error) {
 		return last.ID, nil
 	}
 	ev := &nostr.Event{CreatedAt: s.cfg.Now().Unix(), Kind: kindProfile, Tags: [][]string{}, Content: content}
-	if err := s.inbox.SignEvent(ev, nil); err != nil {
+	if err := signer.For(ctx, s.inbox).SignEvent(ev, nil); err != nil {
 		return "", fmt.Errorf("sign the inbox profile: %w", err)
 	}
 	if err := s.keepEvent(ctx, tx, ev, "", "", "", []addressee{{role: forEverybody}}); err != nil {

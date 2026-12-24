@@ -33,6 +33,8 @@ type Config struct {
 	// Backoff is the wait before a failed request is sent again, doubled each time (400 ms).
 	Backoff time.Duration
 	Logger  *slog.Logger
+	// Wrap, when set, goes around the transport built from TLS (tracing).
+	Wrap func(http.RoundTripper) http.RoundTripper
 	// HTTPClient overrides the client built from TLS (tests).
 	HTTPClient *http.Client
 }
@@ -66,6 +68,9 @@ func New(cfg Config) *Client {
 		tr := http.DefaultTransport.(*http.Transport).Clone()
 		tr.TLSClientConfig = cfg.TLS
 		hc = &http.Client{Transport: tr, Timeout: cfg.Timeout}
+		if cfg.Wrap != nil {
+			hc.Transport = cfg.Wrap(tr)
+		}
 	}
 	cfg.BaseURL = strings.TrimRight(cfg.BaseURL, "/")
 	return &Client{cfg: cfg, http: hc}

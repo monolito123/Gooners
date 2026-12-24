@@ -12,6 +12,7 @@
 package config
 
 import (
+	"cmp"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -23,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/monolito123/Gooners/payments/platform/internal/pan"
 	"github.com/monolito123/Gooners/payments/platform/internal/pricing"
 	"github.com/monolito123/Gooners/payments/platform/internal/risk"
 	"github.com/monolito123/Gooners/payments/platform/internal/taxid"
@@ -60,6 +62,58 @@ type Route struct {
 	ApprovalPrior float64   `json:"approval_prior"`
 	SignOn        *bool     `json:"sign_on,omitempty"`
 	EchoSeconds   int       `json:"echo_seconds,omitempty"`
+	TestSale      *TestSale `json:"test_sale,omitempty"` // made through each address every minute
+}
+
+// TestSale is a sale made only to see that a route works, and undone at once (docs/04 §5.3): with a
+// test card of the scheme or the sponsor, never with anybody's own. The scheme and the sponsor say
+// which card, merchant and terminal numbers to use, and what they answer.
+type TestSale struct {
+	PAN        string   `json:"pan"`
+	Expiry     string   `json:"expiry"` // YYMM
+	Brand      string   `json:"brand"`
+	Funding    string   `json:"funding,omitempty"`    // credit (the default), debit or prepaid
+	EntryMode  string   `json:"entry_mode,omitempty"` // DE 22; 071, contactless, by default
+	Track2     string   `json:"track2,omitempty"`     // DE 35
+	EMV        string   `json:"emv,omitempty"`        // DE 55, hex
+	Amount     int64    `json:"amount"`               // centavos; 0 only asks whether the card is good
+	Expect     []string `json:"expect,omitempty"`     // the response codes (DE 39) of a route that works; 00 by default
+	MerchantID string   `json:"merchant_id"`          // DE 42
+	MCC        string   `json:"mcc"`                  // DE 18
+	TerminalID string   `json:"terminal_id"`          // DE 41
+	Name       string   `json:"merchant_name"`        // DE 43
+	City       string   `json:"merchant_city"`        // DE 43
+}
+
+func (t *TestSale) check(r Route) error {
+	switch {
+	case !pan.Valid(t.PAN):
+		return errors.New("pan is not a card number")
+	case !digits(t.Expiry, 4) || t.Expiry[2:] < "01" || t.Expiry[2:] > "12":
+		return errors.New("expiry is YYMM")
+	case t.Brand == "" || len(r.Schemes) > 0 && !slices.Contains(r.Schemes, t.Brand):
+		return errors.New("brand is one of the route's schemes")
+	case t.Funding != "credit" && t.Funding != "debit" && t.Funding != "prepaid":
+		return errors.New("funding is credit, debit or prepaid")
+	case !digits(t.EntryMode, 3):
+		return errors.New("entry_mode is three digits (DE 22)")
+	case t.Amount < 0 || t.Amount > 10_000:
+		return errors.New("amount is in centavos: at most 10000, or 0 to ask only whether the card is good")
+	case slices.ContainsFunc(t.Expect, func(code string) bool { return len(code) != 2 }):
+		return errors.New("expect is a list of two-character response codes (DE 39)")
+	case t.MerchantID == "" || len(t.MerchantID) > 15 || t.TerminalID == "" || len(t.TerminalID) > 8 || !digits(t.MCC, 4):
+		return errors.New("merchant_id (up to 15 characters), terminal_id (up to 8) and mcc (4 digits) are required")
+	case t.Name == "" || t.City == "":
+		return errors.New("merchant_name and merchant_city are required")
+	}
+	if _, err := hex.DecodeString(t.EMV); err != nil {
+		return errors.New("emv is DE 55 in hex")
+	}
+	return nil
+}
+
+func digits(s string, n int) bool {
+	return len(s) == n && strings.Trim(s, "0123456789") == ""
 }
 
 // OperatorSSO is how operators are identified (cmd/platform/operator.go): the identity
@@ -588,6 +642,14 @@ func Read() (*Config, error) {
 		if err := json.Unmarshal(b, &c.Routes); err != nil {
 			return nil, fmt.Errorf("config: ROUTES_FILE: %w", err)
 		}
+		for _, r := range c.Routes {
+			if t := r.TestSale; t != nil {
+				t.Funding, t.EntryMode = cmp.Or(t.Funding, "credit"), cmp.Or(t.EntryMode, "071")
+				if len(t.Expect) == 0 {
+					t.Expect = []string{"00"}
+				}
+			}
+		}
 	}
 	return c, nil
 }
@@ -621,6 +683,11 @@ func (c *Config) Validate() error {
 		}
 		if strict && r.DialectFile == "" && r.Dialect != "generic-1987-ascii" {
 			return fmt.Errorf("config: route %s: outside the sandbox use a verified dialect file", r.Name)
+		}
+		if r.TestSale != nil {
+			if err := r.TestSale.check(r); err != nil {
+				return fmt.Errorf("config: route %s: test_sale: %w", r.Name, err)
+			}
 		}
 	}
 	if c.TerminalPublicURL != "" && !strings.HasPrefix(c.TerminalPublicURL, "https://") {

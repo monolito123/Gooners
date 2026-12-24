@@ -4,6 +4,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -31,6 +32,7 @@ import (
 	"github.com/monolito123/Gooners/payments/platform/internal/metrics"
 	"github.com/monolito123/Gooners/payments/platform/internal/mobileauth"
 	"github.com/monolito123/Gooners/payments/platform/internal/payments"
+	"github.com/monolito123/Gooners/payments/platform/internal/trace"
 	"github.com/monolito123/Gooners/payments/platform/pkg/apipix"
 )
 
@@ -160,16 +162,16 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /c/opened", s.receiptOpened)
 	// The page behind a payment link: /l/{the shop's name}/{the link}.
 	mux.Handle("GET /l/{asset}", console.PayAssets())
-	mux.Handle("GET /l/{shop}/{link}", instrument("GET /l", http.HandlerFunc(s.payPage)))
-	mux.Handle("GET /l/{shop}/{link}/event", instrument("GET /l/event", http.HandlerFunc(s.linkEvent)))
-	mux.Handle("POST /l/{shop}/{link}/payments", instrument("POST /l/payments", detached(http.HandlerFunc(s.payLink))))
-	mux.Handle("GET /l/{shop}/{link}/payments/{id}", instrument("GET /l/payments", http.HandlerFunc(s.linkPayment)))
+	mux.Handle("GET /l/{shop}/{link}", s.instrument("GET /l", http.HandlerFunc(s.payPage)))
+	mux.Handle("GET /l/{shop}/{link}/event", s.instrument("GET /l/event", http.HandlerFunc(s.linkEvent)))
+	mux.Handle("POST /l/{shop}/{link}/payments", s.instrument("POST /l/payments", detached(http.HandlerFunc(s.payLink))))
+	mux.Handle("GET /l/{shop}/{link}/payments/{id}", s.instrument("GET /l/payments", http.HandlerFunc(s.linkPayment)))
 
 	handle := func(pattern string, h http.Handler) {
 		if !strings.HasPrefix(pattern, "GET ") {
 			h = detached(h)
 		}
-		mux.Handle(pattern, instrument(pattern, h))
+		mux.Handle(pattern, s.instrument(pattern, h))
 	}
 	route := func(pattern, scope string, idem bool, h http.HandlerFunc) {
 		if idem {
@@ -417,7 +419,7 @@ var sessionRoutes = map[string]bool{
 // listener that requires the PSP's client certificate.
 func (s *Server) PixWebhookHandler() http.Handler {
 	mux := http.NewServeMux()
-	mux.Handle("POST /pix", detached(apipix.WebhookHandler(s.svc.OnPix, s.log)))
+	mux.Handle("POST /pix", s.instrument("POST /pix", detached(apipix.WebhookHandler(s.svc.OnPix, s.log))))
 	return mux
 }
 
@@ -437,7 +439,12 @@ func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
 var (
 	mRequests = metrics.Default.Counter("goonerspay_http_requests_total", "API requests by route and status code.", "route", "code")
 	mSeconds  = metrics.Default.Counter("goonerspay_http_request_seconds_total", "Time spent serving API requests, by route.", "route")
+	mOwnTime  = metrics.Default.Histogram("goonerspay_card_sale_own_seconds", "Time the platform itself took over a card sale: all of it but the wait for the card host.",
+		[]float64{0.01, 0.025, 0.05, 0.08, 0.12, 0.2, 0.35, 0.6, 1, 2, 5})
 )
+
+// startKey is when a request began, before anything was done about it.
+type startKey struct{}
 
 type statusWriter struct {
 	http.ResponseWriter
@@ -458,13 +465,15 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 	return w.ResponseWriter.Write(b)
 }
 
-// instrument counts requests per route pattern (never per raw path, which holds IDs).
-func instrument(pattern string, next http.Handler) http.Handler {
+// instrument counts and traces requests per route pattern (never per raw path, which holds IDs). A
+// handler that breaks counts as the 500 its caller gets.
+func (s *Server) instrument(pattern string, next http.Handler) http.Handler {
+	next = trace.Handler(pattern, false, s.recover(next))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		sw := &statusWriter{ResponseWriter: w}
-		next.ServeHTTP(sw, r)
-		mRequests.Inc(pattern, strconv.Itoa(sw.code))
+		next.ServeHTTP(sw, r.WithContext(context.WithValue(r.Context(), startKey{}, start)))
+		mRequests.Inc(pattern, strconv.Itoa(cmp.Or(sw.code, http.StatusOK)))
 		mSeconds.Add(time.Since(start).Seconds(), pattern)
 	})
 }
@@ -564,8 +573,7 @@ func (s *Server) recover(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if v := recover(); v != nil {
-				s.log.Error("panic", "path", r.URL.Path, "panic", fmt.Sprint(v))
-				problem(w, r, http.StatusInternalServerError, "internal", "Internal error", "")
+				s.broken(w, r, "panic", fmt.Sprint(v))
 			}
 		}()
 		next.ServeHTTP(w, r)
@@ -608,6 +616,7 @@ func CertFingerprint(der []byte) string { h := sha256.Sum256(der); return hex.En
 // sessions, stoppedOK also to phones whose version operations stopped.
 func (s *Server) authenticate(scope string, sessionOK, stoppedOK bool, next http.HandlerFunc) http.Handler {
 	authenticated := func(w http.ResponseWriter, r *http.Request, p principal) {
+		trace.From(r.Context()).Set("goonerspay.partner", p.tenantID)
 		ok, wait := s.perKey.take(p.limitKey())
 		s.perKey.headers(w.Header(), p.limitKey())
 		if !ok {
@@ -833,7 +842,7 @@ func (s *Server) idempotent(next http.HandlerFunc, secret bool) http.HandlerFunc
 				OR k.status_code IS NULL AND k.request_hash = EXCLUDED.request_hash AND k.created_at < now() - make_interval(secs => $5)`,
 			tenant, key, hash, payments.IdempotencyTTL.Seconds(), 2*requestBudget.Seconds())
 		if err != nil {
-			problem(w, r, http.StatusInternalServerError, "internal", "Internal error", "")
+			s.broken(w, r, "idempotency key", err)
 			return
 		}
 		if tag.RowsAffected() == 0 {
@@ -841,7 +850,7 @@ func (s *Server) idempotent(next http.HandlerFunc, secret bool) http.HandlerFunc
 			var code *int
 			var resp []byte
 			if err := s.pool.QueryRow(r.Context(), `SELECT request_hash, status_code, response_body FROM idempotency_keys WHERE tenant_id = $1 AND key = $2`, tenant, key).Scan(&stored, &code, &resp); err != nil {
-				problem(w, r, http.StatusInternalServerError, "internal", "Internal error", "")
+				s.broken(w, r, "idempotency key", err)
 				return
 			}
 			switch {
@@ -966,9 +975,14 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.As(err, &pe):
 		problem(w, r, http.StatusBadGateway, "psp-error", "The Pix PSP refused the request", pe.Error())
 	default:
-		s.log.Error("request failed", "path", r.URL.Path, "err", err)
-		problem(w, r, http.StatusInternalServerError, "internal", "Internal error", "")
+		s.broken(w, r, "request failed", err)
 	}
+}
+
+// broken answers 500. The cause stays in the log, under the request_id the caller sees.
+func (s *Server) broken(w http.ResponseWriter, r *http.Request, what string, cause any) {
+	s.log.Error(what, "path", r.URL.Path, "request_id", w.Header().Get("Request-Id"), "err", cause, trace.Attr(r.Context()))
+	problem(w, r, http.StatusInternalServerError, "internal", "Internal error", "")
 }
 
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {

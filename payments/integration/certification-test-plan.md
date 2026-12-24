@@ -58,3 +58,5 @@ These are the scenarios card hosts and PSPs ask an acquirer or receiving user to
 | G9 | Operator commands and `/metrics` against the real binaries | `go run ./cmd/smoke` (chargeback import, card and Pix reconciliation, scrape) |
 | G10 | Security controls: tenant isolation, scopes, input limits, rate limits, SSRF, sealed secrets, no card data in logs or columns, STAN reuse | `internal/e2e/security_test.go` ([security assessment](security-assessment.md)) |
 | G11 | What takes money out of a merchant is signed, by the partner's server or by a phone with somebody at it, and recorded with its signature | `TestAPartnersServerSignsWhatSendsMoneyOut`, `TestMoneyOutNeedsSomebodyAtThePhone`; `npm run check` (6g) |
+| G12 | A test sale through each site every minute, undone through the same site; one that fails is seen, one that works again too, and the books never hear of it | `TestTestSales`, `TestExchangeAtOneSite`, `TestTry` |
+| G13 | One sale can be followed from the API to the card host, the signer, the webhook and the relays, and no card number leaves with it | `TestASaleIsFollowed`, `TestFailuresAreAlwaysKept`, `TestNoCardNumberLeaves`; `go run ./cmd/smoke` |

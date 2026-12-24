@@ -8,9 +8,9 @@ Every feature the specification describes, one row each: whether it exists, and 
 
 | State | Features | What it means |
 |-------|---------:|---------------|
-| **Built** | 53 | The code exists and tests exercise it. In the sandbox it runs against simulators; the last column says what the real thing needs |
+| **Built** | 54 | The code exists and tests exercise it. In the sandbox it runs against simulators; the last column says what the real thing needs |
 | **Partly** | 2 | Part of it works. The last column names the rest |
-| **To build** | 9 | Specified, no code yet, and nobody outside the project is needed |
+| **To build** | 8 | Specified, no code yet, and nobody outside the project is needed |
 | **Waiting** | 8 | It cannot be finished here: a contract, a licence, hardware, a certificate or real data has to come first |
 | **Later** | 7 | Planned for Phases 2 and 3 of the [roadmap](08-roadmap-risks.md#1-phases) |
 | **Total** | 79 | |
@@ -149,7 +149,7 @@ Two other measures:
 | One encryption key per partner, destroyed when the partner leaves | [00 §6.2](00-executive-summary.md#62-tenancy-model), [04 §4.2](04-serverless-backend.md#42-key-management) | Built | A trial in a real AWS or Google Cloud account |
 | The database itself keeps partners apart (row-level security), behind queries that already do | [00 §6.2](00-executive-summary.md#62-tenancy-model) | Built | |
 | Metrics, alerts and the runbook for each | [04 §6](04-serverless-backend.md#6-observability-and-slos) | Built | A Prometheus and an on-call rota |
-| Traces across services, and a test sale every minute | [04 §5.3](04-serverless-backend.md#53-proving-it), [§6](04-serverless-backend.md#6-observability-and-slos) | To build | |
+| Traces across services, and a test sale every minute | [04 §5.3](04-serverless-backend.md#53-proving-it), [§6](04-serverless-backend.md#6-observability-and-slos) | Built | A collector for the traces; the sponsor's test card |
 | PCI DSS assessment, penetration test, external scans | [08 §2](08-roadmap-risks.md#2-certification-and-licensing) | Waiting | An assessor, and a deployment to assess |
 | Running on three cloud providers and surviving the loss of one | [04 §5](04-serverless-backend.md#5-multi-region-multi-provider-resilience) | Later | |
 

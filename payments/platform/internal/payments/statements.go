@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/monolito123/Gooners/payments/platform/internal/ids"
+	"github.com/monolito123/Gooners/payments/platform/internal/signer"
 	"github.com/monolito123/Gooners/payments/platform/internal/transparency"
 	"github.com/monolito123/Gooners/payments/platform/pkg/nostr"
 )
@@ -197,7 +198,7 @@ func (s *Service) CloseDay(ctx context.Context, day time.Time) (*TransparencyRoo
 	if err != nil {
 		return nil, err
 	}
-	if err := s.transparency.SignEvent(rootEv, nil); err != nil {
+	if err := signer.For(ctx, s.transparency).SignEvent(rootEv, nil); err != nil {
 		return nil, err
 	}
 
@@ -214,7 +215,7 @@ func (s *Service) CloseDay(ctx context.Context, day time.Time) (*TransparencyRoo
 		if err != nil {
 			return nil, err
 		}
-		if err := s.receipts.Author.SignEvent(ev, nil); err != nil {
+		if err := signer.For(ctx, s.receipts.Author).SignEvent(ev, nil); err != nil {
 			return nil, err
 		}
 		out = append(out, signed{dr, ids.New("st"), idx, ev})

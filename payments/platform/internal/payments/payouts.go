@@ -273,6 +273,9 @@ func (s *Service) endPayout(ctx context.Context, p *Payout, status string, res p
 	if err != nil && !errors.Is(err, errEnded) {
 		return nil, err
 	}
+	if err == nil && status == PayoutPaid {
+		mPayout.Observe(s.cfg.Now().Sub(p.askedAt).Seconds())
+	}
 	return s.GetPayout(ctx, p.tenant, p.ID)
 }
 

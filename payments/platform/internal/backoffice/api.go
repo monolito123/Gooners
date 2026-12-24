@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/monolito123/Gooners/payments/platform/internal/payments"
+	"github.com/monolito123/Gooners/payments/platform/internal/trace"
 )
 
 // The operators' API under /ops/api/: what the operator commands do, for the app's screens.
@@ -23,7 +24,7 @@ type handler func(w http.ResponseWriter, r *http.Request, op *operator)
 
 func (s *Server) routes(mux *http.ServeMux) {
 	api := func(pattern string, h handler) {
-		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+		mux.Handle(pattern, trace.Handler(pattern, false, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method != http.MethodGet {
 				// A decision under way ends even if the operator's browser leaves halfway.
 				ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), time.Minute)
@@ -44,7 +45,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 				return
 			}
 			h(w, r, op)
-		})
+		})))
 	}
 	api("GET /ops/api/me", s.me)
 	api("GET /ops/api/queue", s.queue)
