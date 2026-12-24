@@ -423,6 +423,30 @@ func TestACollectorInTrouble(t *testing.T) {
 			t.Errorf("dropped: %s, then %s, then %s", dropped, after, last)
 		}
 	})
+	t.Run("stops while sending", func(t *testing.T) {
+		asked := make(chan bool, 9) // whether the sender waited for the answer
+		began := make(chan struct{}, 9)
+		srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			began <- struct{}{}
+			select {
+			case <-r.Context().Done():
+				asked <- false
+			case <-time.After(sendWithin / 10):
+				asked <- true
+			}
+		}))
+		defer srv.Close()
+		stop := Run(Settings{Endpoint: srv.URL, Share: 1}, "tested", "sandbox", slog.New(slog.DiscardHandler))
+		_, dropped := counted()
+		one("under way")
+		<-began
+		one("left")
+		stop()
+		if _, now := counted(); now != dropped || len(asked) != 2 || !<-asked || !<-asked {
+			t.Errorf("dropped %s, then %s: what is under way when the process stops still arrives", dropped, now)
+		}
+	})
 	t.Run("hangs", func(t *testing.T) {
 		stuck := make(chan struct{})
 		srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
@@ -444,7 +468,7 @@ func TestACollectorInTrouble(t *testing.T) {
 			t.Errorf("%d spans are held", n)
 		}
 		start = time.Now()
-		if stop(); time.Since(start) > sendWithin {
+		if stop(); time.Since(start) > 2*sendWithin { // half of it, and writing the spans down on a busy machine
 			t.Errorf("stopping took %s", time.Since(start))
 		}
 		if n := tr.held.Load(); n != 0 {

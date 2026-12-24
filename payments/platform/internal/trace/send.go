@@ -138,6 +138,10 @@ func (t *tracer) enqueue(b batch) {
 }
 
 func (t *tracer) run(ctx context.Context) {
+	// What is being sent when the process stops, and what is left then, still get a moment together.
+	sending, giveUp := context.WithCancel(context.Background())
+	defer giveUp()
+	defer context.AfterFunc(ctx, func() { time.AfterFunc(sendWithin/2, giveUp) })()
 	tick := time.NewTicker(sendEvery)
 	defer tick.Stop()
 	var todo []batch
@@ -150,8 +154,6 @@ func (t *tracer) run(ctx context.Context) {
 		case <-tick.C:
 			full = len(todo) > 0
 		case <-ctx.Done():
-			last, cancel := context.WithTimeout(context.Background(), sendWithin/2)
-			defer cancel()
 			for {
 				select {
 				case b := <-t.waiting:
@@ -161,11 +163,11 @@ func (t *tracer) run(ctx context.Context) {
 				}
 				break
 			}
-			t.send(last, todo)
+			t.send(sending, todo)
 			return
 		}
 		if full {
-			t.send(ctx, todo)
+			t.send(sending, todo)
 			todo = nil
 		}
 	}
