@@ -402,6 +402,13 @@ func (c *Config) Integrations() []Integration {
 			cp.State, cp.Detail = Off, "RECEIPT_CLAIM_BASE is the placeholder "+c.ClaimBase+": host the page and set it"
 		}
 		add(cp)
+		pl := Integration{Name: "Payment links", For: "the page where a customer pays a link of a shop (docs/02 §4.8)", Settings: []string{"PAYMENT_LINK_BASE"}}
+		if c.LinkBase != "" {
+			pl.State, pl.Detail = Live, c.LinkBase
+		} else {
+			pl.State, pl.Detail = Off, "no PAYMENT_LINK_BASE and no PUBLIC_API_URL: shops cannot make links"
+		}
+		add(pl)
 		m := Integration{Name: "Metrics (Prometheus)", For: "the alerts of the runbook (§3)", Settings: []string{"METRICS_ADDR"}}
 		if c.MetricsAddr != "" {
 			m.State, m.Detail = Live, c.MetricsAddr

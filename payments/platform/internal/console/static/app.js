@@ -8,11 +8,12 @@ import { icon } from './icons.js';
 import { salesChart, methodMix } from './chart.js';
 import * as dispute from './evidence.js';
 import * as signing from './signing.js';
-import { chartFamily, dayView, methodName, owes, parseQuantity, parseReais, parseShares, periodView, phoneState, salesCount, standingEnd, standingRun, standingWords, statusOf, taxId, typedKey } from './format.js';
+import { qr } from './qr.js';
+import { chartFamily, dayView, linkMessage, linkPaid, linkState, methodName, owes, parseQuantity, parseReais, parseShares, periodView, phoneState, salesCount, standingEnd, standingRun, standingWords, statusOf, taxId, typedKey } from './format.js';
 
 // ---------------------------------------------------------------- state and API
 
-const S = { key: '', env: '', merchants: load('gp.merchants', []), merchant: load('gp.merchant', null), flash: null, timers: [], signer: null, ahead: 0 };
+const S = { key: '', env: '', merchants: load('gp.merchants', []), merchant: load('gp.merchant', null), flash: null, link: null, timers: [], signer: null, ahead: 0 };
 
 function load(k, d) {
   try {
@@ -109,6 +110,12 @@ function explain(e) {
       if (e.body && e.body.code === 'payouts_frozen') return ['As saídas de dinheiro deste lojista estão paradas.', 'Nada saiu. ' + frozenWhy({ reason: / was stopped$/.test(d) ? 'device_stopped' : '', until: (/until (\S+Z)/.exec(d) || [])[1] })];
       if (e.body && e.body.code === 'cancel_window_closed') return ['Esta venda não pode mais ser cancelada.', 'O cancelamento só vale no dia da venda. Faça um estorno: o cliente recebe o dinheiro de volta do mesmo jeito.'];
       if (e.body && e.body.code === 'already_paid') return ['O cliente já tinha pago.', 'A venda está concluída. Se for o caso, faça um estorno.'];
+      if (e.body && e.body.code === 'merchant_not_active') return ['Este lojista não pode receber nem sacar agora.', 'Nada foi feito. A situação dele está em Lojistas.'];
+      if (/ was already paid$/.test(d)) return ['O cliente já tinha pago.', 'O link já acabou, e a venda está em Pagamentos.'];
+      if (/too many links with this title/.test(d)) return ['Já há muitos links com este título.', 'Nada foi feito. Escreva outro.'];
+      if (/the name \S+ is taken/.test(d)) return ['Este nome já é de outra loja.', 'Nada mudou. Escolha outro.'];
+      if (/the name \S+ was withdrawn/.test(d)) return ['Este nome não pode mais ser usado.', 'Nada mudou. A operação da goonersPAY o retirou; escolha outro.'];
+      if (/a shop has at most \d+ names/.test(d)) return ['Esta loja já teve cinco nomes.', 'Nada mudou. Ela pode voltar a um que já foi dela.'];
       if (/request a new quote/.test(d)) return ['Esta cotação não vale mais.', 'Nada saiu. O saldo ou os recebíveis mudaram desde então: peça outra.'];
       if (/payout has already ended/.test(d)) return ['Este saque programado já tinha parado.', 'Nada mudou. Atualize a página para ver o que vale agora.'];
       if (/a dispute takes \d+ files/.test(d)) return ['Já são cinco documentos.', 'Apague um para juntar outro.'];
@@ -127,6 +134,10 @@ function explain(e) {
       if (/the answer is empty/.test(d)) return ['A defesa está vazia.', 'Nada foi enviado. Explique a venda ou junte um documento.'];
       if (e.body && e.body.code === 'unlisted_instrument') return ['Não encontramos este código.', 'Nada foi pedido. Os códigos da B3 têm quatro letras ou números e a classe, como PETR4, B3SA3 ou BOVA11.'];
       if (/ trades at least /.test(d)) return ['Quantia pequena demais.', `Nada foi cobrado. O mínimo na corretora é ${d.split(' trades at least ')[1].replace(' and ', ' e ').replace(/(\d)\.(\d)/g, '$1,$2')}.`];
+      if (/: title says what/.test(d)) return ['Falta dizer o que está sendo pago.', 'Nada foi feito. Escreva um título de até 80 letras.'];
+      if (/ above the limit of \d+ centavos/.test(d)) return ['Valor alto demais.', `Nada foi feito. O máximo por pagamento é ${brl(Number(/limit of (\d+)/.exec(d)[1]))}.`];
+      if (/: name has \d+ to/.test(d)) return ['Este nome não serve.', 'Nada mudou. Use de 3 a 30 letras minúsculas sem acento, números e hífens.'];
+      if (/ is kept free,/.test(d)) return ['Este nome é reservado.', 'Nada mudou. Um cliente o tomaria por outra empresa; escolha outro.'];
       return ['Algo no pedido não confere.', d];
     case 503:
       if (e.body && e.body.code === 'not_configured') return ['A plataforma ainda não oferece isto.', 'Nada foi feito. ' + d];
@@ -179,18 +190,6 @@ function relDay(iso) {
   if (days === 0) return 'hoje';
   if (days === 1) return 'amanhã';
   return d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
-}
-
-function qr(text) {
-  const box = h('div', { class: 'qr', role: 'img', 'aria-label': 'QR Code' });
-  if (!globalThis.qrcode) return box;
-  const q = globalThis.qrcode(0, 'M');
-  globalThis.qrcode.stringToBytes = (s) => Array.from(new TextEncoder().encode(s));
-  q.addData(text, 'Byte');
-  q.make();
-  const svg = new DOMParser().parseFromString(q.createSvgTag({ cellSize: 4, margin: 2, scalable: true }), 'image/svg+xml').documentElement;
-  box.append(document.importNode(svg, true));
-  return box;
 }
 
 function copyButton(text, label = 'Copiar') {
@@ -263,7 +262,7 @@ function needMerchant() {
 
 const views = {};
 const nav = [
-  ['Dinheiro', [['overview', 'Visão geral'], ['charge', 'Cobrar'], ['payments', 'Pagamentos e estornos'], ['payouts', 'Sacar por Pix'], ['statements', 'Extratos verificados']]],
+  ['Dinheiro', [['overview', 'Visão geral'], ['charge', 'Cobrar'], ['links', 'Links de pagamento'], ['payments', 'Pagamentos e estornos'], ['payouts', 'Sacar por Pix'], ['statements', 'Extratos verificados']]],
   ['Ativos', [['crypto', 'Cripto'], ['international', 'Contas internacionais'], ['investments', 'Investimentos B3']]],
   ['Operação', [['merchants', 'Lojistas'], ['devices', 'Terminais e aparelhos'], ['disputes', 'Contestações'], ['risk', 'Análise de risco'], ['compliance', 'Compliance'], ['signing', 'Chaves de assinatura'], ['webhooks', 'Webhooks'], ['transparency', 'Raiz pública']]],
 ];
@@ -517,19 +516,23 @@ views.devices = async () => {
   ];
 };
 
+/** A code to print and put where customers see it: what the page says above and below it. */
+function poster(code, how, ...lines) {
+  return h('div', { class: 'poster' }, h('div', { class: 'poster-shop' }, S.merchant.trade_name), lines.map((l) => h('div', { class: 'poster-how' }, l)), qr(code), h('div', { class: 'poster-how' }, how));
+}
+function printPoster() {
+  const page = document.documentElement;
+  page.classList.add('poster-only');
+  addEventListener('afterprint', () => page.classList.remove('poster-only'), { once: true });
+  globalThis.print();
+}
+
 /** The code for a shop's counter: any customer pays it, and types the amount. */
 function counterCode(c) {
-  const print = () => {
-    const page = document.documentElement;
-    page.classList.add('poster-only');
-    addEventListener('afterprint', () => page.classList.remove('poster-only'), { once: true });
-    globalThis.print();
-  };
   return card('Código Pix do balcão',
     h('p', { class: 'muted' }, 'Imprima e deixe no caixa. O cliente digita o valor no app do banco, e cada Pix vira uma venda, aqui e nos celulares. Confira o valor antes de entregar: quem paga escolhe quanto.'),
-    h('div', { class: 'poster' }, h('div', { class: 'poster-shop' }, S.merchant.trade_name), h('div', { class: 'poster-how' }, 'Pague com Pix'), qr(c.br_code),
-      h('div', { class: 'poster-how' }, 'Leia o código no app do seu banco e digite o valor.')),
-    h('div', { class: 'actions' }, h('button', { type: 'button', onclick: print }, 'Imprimir'), copyButton(c.br_code, 'Copiar Pix copia e cola')));
+    poster(c.br_code, 'Leia o código no app do seu banco e digite o valor.', 'Pague com Pix'),
+    h('div', { class: 'actions' }, h('button', { type: 'button', onclick: printPoster }, 'Imprimir'), copyButton(c.br_code, 'Copiar Pix copia e cola')));
 }
 
 views.charge = async () => {
@@ -563,6 +566,81 @@ views.charge = async () => {
         showCharge(out, pi);
       }
     } }, 'Cobrar')), out), counter && counterCode(counter)];
+};
+
+/** One payment link: the code and the address to give to customers, and how to end it. */
+function linkCard(l) {
+  const [word, tone] = linkState(l);
+  const open = l.status === 'open';
+  const close = async (ev) => {
+    if (!confirm(l.single_use ? 'Encerrar este link? O cliente não consegue mais pagar por ele.' : 'Encerrar este link? Ninguém mais começa a pagar por ele. Um link encerrado não volta.')) return;
+    if (await act(ev.target, () => api('POST', `/v1/payment-links/${l.id}/close`))) await rerender('success', 'Link encerrado.', 'O endereço continua no ar e diz ao cliente que não recebe mais.');
+  };
+  return card(l.title, h('p', {}, badge(word, tone), ' ', linkPaid(l), l.expires_at && open ? h('span', { class: 'muted' }, ` Vale até ${when(l.expires_at)}.`) : null),
+    open ? [poster(l.url, 'Aponte a câmera do celular e pague com Pix.', l.title, brl(l.amount)),
+      h('p', { class: 'small mono' }, l.url),
+      l.single_use ? h('p', { class: 'muted' }, 'Mande só a quem vai pagar: o link vale uma vez, e o endereço não dá para adivinhar.') : null] : null,
+    h('div', { class: 'actions' }, open ? [copyButton(linkMessage(S.merchant.trade_name, l), 'Copiar mensagem'), copyButton(l.url, 'Copiar endereço'), h('button', { type: 'button', onclick: printPoster }, 'Imprimir')] : null,
+      l.payments.last_payment_intent_id ? h('a', { class: 'button', href: '#/payments' }, 'Ver pagamentos') : null,
+      open ? h('button', { class: 'danger', type: 'button', onclick: close }, 'Encerrar') : null));
+}
+
+/** The name the addresses of a shop's links begin with (docs/02 §8.11). */
+function publicNameCard(p) {
+  const name = input({ value: p.name, placeholder: 'minha-loja', autocapitalize: 'none', autocomplete: 'off', spellcheck: 'false' });
+  return card('Nome público', h('p', { class: 'muted' }, p.name ? ['Os endereços começam com ', h('span', { class: 'mono' }, p.links_url + '/'), '. Quem já tem um endereço continua pagando por ele se o nome mudar.']
+    : 'O primeiro link dá à loja um nome tirado do nome dela. Se preferir, escolha antes.'),
+  h('div', { class: 'row' }, field('Nome', name)),
+  h('div', { class: 'actions' }, h('button', { type: 'button', onclick: async (ev) => {
+    if (name.value.trim() === (p.name ?? '')) return;
+    if (await act(ev.target, () => api('PUT', `/v1/merchants/${S.merchant.id}/public-profile`, { name: name.value.trim() }))) await rerender('success', 'Nome mudado.', 'Os links novos já saem com ele. Uma loja pode ter até cinco nomes, e nenhum passa para outra.');
+  } }, p.name ? 'Mudar nome' : 'Escolher nome')),
+  p.published ? h('p', { class: 'small muted' }, p.published.current ? 'O perfil público da loja está no ar no Nostr, assinado pelo dono.' : 'O perfil público da loja no Nostr ainda diz o que valia antes. O dono assina o novo pelo app.') : null);
+}
+
+views.links = async () => {
+  if (!S.merchant) return needMerchant();
+  const path = `/v1/payment-links?merchant_id=${S.merchant.id}&limit=20`;
+  // The name needs a key that may change the merchant; the links do not.
+  const [first, name] = await Promise.all([api('GET', path), api('GET', `/v1/merchants/${S.merchant.id}/public-profile`).catch(() => null)]);
+  const title = input({ maxlength: 80, placeholder: 'Assinatura de dezembro', autocomplete: 'off' });
+  const amount = input({ inputmode: 'decimal', placeholder: '45,00' });
+  const once = select([['', 'Qualquer cliente, quantas vezes quiser'], ['1', 'Um cliente só, uma vez']]);
+  const until = input({ type: 'date', min: brasiliaToday() });
+  const shown = h('div', { class: 'stack' });
+  const rows = h('tbody');
+  const more = h('button', { type: 'button', onclick: (ev) => act(ev.target, async () => add(await api('GET', `${path}&starting_after=${encodeURIComponent(more.value)}`))) }, 'Carregar mais');
+  const show = (l) => {
+    shown.replaceChildren(linkCard(l));
+    shown.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  };
+  const add = (page) => {
+    rows.append(...page.data.map((l) => {
+      const [word, tone] = linkState(l);
+      return h('tr', {}, h('td', {}, l.title, h('div', { class: 'muted small' }, `${brl(l.amount)} · ${moment(l.created_at)}`)), h('td', {}, badge(word, tone), h('div', { class: 'muted small' }, linkPaid(l))),
+        h('td', {}, h('button', { type: 'button', onclick: () => show(l) }, 'Abrir')));
+    }));
+    more.value = page.next_cursor ?? '';
+    more.hidden = !page.has_more;
+  };
+  add(first);
+  if (S.link) shown.replaceChildren(linkCard(S.link)); // the one just made
+  S.link = null;
+  return [card('Novo link', h('p', { class: 'muted' }, 'O cliente abre o endereço em qualquer celular, vê a loja e o valor, e paga com Pix. O preço não muda depois: para outro preço, faça outro link.'),
+    h('div', { class: 'row' }, field('O que está sendo pago', title), field('Valor (R$)', amount)),
+    h('div', { class: 'row' }, field('Quem paga', once), field('Vale até o fim do dia (opcional)', until)),
+    h('div', { class: 'actions' }, h('button', { class: 'primary', type: 'button', onclick: async (ev) => {
+      const n = parseReais(amount.value);
+      if (!n) return badAmount();
+      const l = await act(ev.target, () => api('POST', '/v1/payment-links', { merchant_id: S.merchant.id, title: title.value, amount: n, ...(once.value ? { single_use: true } : {}), ...(until.value ? { expires_at: `${until.value}T23:59:59-03:00` } : {}) }));
+      if (!l) return;
+      S.link = l;
+      await rerender('success', 'Link pronto.', 'Copie a mensagem e mande ao cliente, ou imprima o código.');
+    } }, 'Criar link'))),
+  shown,
+  card('Links da loja', first.data.length ? h('div', { class: 'table-wrap' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Link'), h('th', {}, 'Situação'), h('th', {}))), rows)) : h('p', { class: 'muted' }, 'Nenhum link ainda.'),
+    h('div', { class: 'actions' }, more)),
+  name && publicNameCard(name)];
 };
 
 // Why a payment was canceled: the reason of whoever did it, or the platform's own.

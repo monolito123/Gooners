@@ -101,6 +101,14 @@ export const standingEnd = (p) => (ENDED[p?.ended_reason] ? `O saque programado 
 /** What a merchant owes, and what pays it (Balance.owed, docs/02 §6.2): the same sentence in both apps. */
 export const owes = (n) => `A loja deve ${brl(n)}: uma contestação ou um Pix devolvido foi maior que o saldo. As próximas vendas pagam isso primeiro.`;
 
+const LINK = { open: ['Aberto', 'ok'], paid: ['Pago', 'ok'], expired: ['Venceu', ''], closed: ['Encerrado', ''] };
+/** A payment link's state (docs/02 §4.8) as a word and a chip tone. What one customer owes is waited for. */
+export const linkState = (l) => (l.status === 'open' && l.single_use ? ['Aguardando', 'warn'] : LINK[l.status] || [l.status, '']);
+/** What came in through a link that anybody may pay; '' for one that is paid once. */
+export const linkPaid = ({ single_use: once, payments: { count, amount } }) => (once ? '' : count ? `${count} ${count === 1 ? 'pagamento' : 'pagamentos'}, ${brl(amount)}` : 'Nenhum pagamento ainda');
+/** What a shop writes to a customer with a link: the address comes last, so that every messenger finds it. */
+export const linkMessage = (shop, { title, amount, url }) => `${shop}: ${title}, ${brl(amount)}. Pague com Pix em ${url}`;
+
 /** Whole-percent shares adding up to exactly 100 (largest remainder), in the order given. */
 export function shares(parts) {
   const total = parts.reduce((a, b) => a + b, 0);

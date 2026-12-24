@@ -52,6 +52,8 @@ type IntentInput struct {
 	// Splits divide the amount among accounts of the tenant (splits.go).
 	Splits        []Split `json:"splits"`
 	SplitReversal string  `json:"split_reversal"`
+
+	link *PaymentLink // the one the customer opened
 }
 
 // Intent is the API view of a payment intent.
@@ -78,6 +80,7 @@ type Intent struct {
 	Receipt       map[string]any `json:"receipt"`
 	Splits        []Split        `json:"splits,omitempty"`
 	SplitReversal string         `json:"split_reversal,omitempty"`
+	PaymentLinkID string         `json:"payment_link_id,omitempty"`
 	CreatedAt     string         `json:"created_at"`
 	UpdatedAt     string         `json:"updated_at"`
 
@@ -96,7 +99,7 @@ const intentCols = `id, tenant_id::text, merchant_id, status, amount, amount_cap
 	COALESCE(card_last4, ''), COALESCE(card_funding, ''), COALESCE(pan_token, ''), COALESCE(pix_txid, ''), COALESCE(pix_e2e, ''),
 	COALESCE(pix_copia_e_cola, ''), COALESCE(decline_code, ''), COALESCE(receipt_event_id, ''), COALESCE(receipt_claim_url, ''), created_at, updated_at,
 	COALESCE(statement_descriptor, ''), COALESCE(receipt_recipient, ''), COALESCE(splits, 'null'::jsonb), COALESCE(split_reversal, ''), captured_at,
-	COALESCE(cancellation_reason, ''), pix_open, pix_expires_at, COALESCE(pix_code_txid, '')`
+	COALESCE(cancellation_reason, ''), pix_open, pix_expires_at, COALESCE(pix_code_txid, ''), COALESCE(payment_link_id, '')`
 
 func scanIntent(row pgx.Row) (*Intent, error) {
 	in := &Intent{Object: "payment_intent", CaptureMethod: "automatic"}
@@ -107,7 +110,7 @@ func scanIntent(row pgx.Row) (*Intent, error) {
 	err := row.Scan(&in.ID, &in.tenantID, &in.MerchantID, &in.Status, &in.Amount, &in.AmountCaptured, &in.AmountRefunded, &in.Currency, &in.Channel,
 		&in.CaptureMethod, &in.installments, &in.installmentType, &in.Description, &meta, &in.authID, &in.brand, &last4, &in.funding,
 		&in.panToken, &in.txid, &in.e2e, &copia, &decline, &receiptID, &claim, &created, &updated, &in.descriptor, &in.recipient, &splits, &in.SplitReversal, &captured,
-		&in.CancellationReason, &in.pixOpen, &expires, &in.codeTxid)
+		&in.CancellationReason, &in.pixOpen, &expires, &in.codeTxid, &in.PaymentLinkID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -217,11 +220,13 @@ func (s *Service) CreateIntent(ctx context.Context, tenantID string, in IntentIn
 		splitsJSON, _ = json.Marshal(splits)
 	}
 	meta, _ := json.Marshal(in.Metadata)
+	link := cmp.Or(in.link, &PaymentLink{})
 	id := ids.New("pi")
-	if _, err := s.pool.Exec(ctx, `INSERT INTO payment_intents (id, tenant_id, merchant_id, status, amount, currency, channel, capture_method, installments, installment_type, description, metadata, statement_descriptor, receipt_recipient, splits, split_reversal)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, 'automatic', $8, $9, NULLIF($10, ''), $11, NULLIF($12, ''), NULLIF($13, ''), $14, NULLIF($15, ''))`,
+	if _, err := s.pool.Exec(ctx, `INSERT INTO payment_intents (id, tenant_id, merchant_id, status, amount, currency, channel, capture_method, installments, installment_type, description, metadata, statement_descriptor, receipt_recipient, splits, split_reversal,
+			payment_link_id, link_paid_once)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, 'automatic', $8, $9, NULLIF($10, ''), $11, NULLIF($12, ''), NULLIF($13, ''), $14, NULLIF($15, ''), NULLIF($16, ''), $17)`,
 		id, tenantID, in.MerchantID, StatusRequiresPaymentMethod, in.Amount, in.Currency, in.Channel, in.Installments, in.InstallmentType, in.Description, meta, in.StatementDescriptor, recipient,
-		splitsJSON, reversal); err != nil {
+		splitsJSON, reversal, link.ID, link.SingleUse); err != nil {
 		return nil, err
 	}
 	return s.GetIntent(ctx, tenantID, id)

@@ -82,6 +82,8 @@ func (s *Server) routes(mux *http.ServeMux) {
 	api("POST /ops/api/tenants/{tenant}/terminals/{id}/revoke", s.revokeTerminal)
 	api("POST /ops/api/tenants/{tenant}/devices/{id}/revoke", s.revokeDevice)
 	api("POST /ops/api/tenants/{tenant}/payout-schedules/{id}/cancel", s.cancelPayoutSchedule)
+	api("GET /ops/api/public-names/{name}", s.publicName)
+	api("POST /ops/api/public-names/{name}/withdraw", s.withdrawPublicName)
 }
 
 // decode reads a JSON body of at most 64 KiB. Only application/json is taken: a form another
@@ -229,7 +231,7 @@ func (s *Server) merchants(w http.ResponseWriter, r *http.Request, _ *operator) 
 
 // merchant is a merchant with its full KYB result (the registry's data, every finding and the
 // screening: for operators only), what is advanced to it and why, its newest standing payout, its
-// root key and phones, and the statuses it may move to.
+// public names, its root key and phones, and the statuses it may move to.
 func (s *Server) merchant(w http.ResponseWriter, r *http.Request, _ *operator) {
 	ctx, tenant, id := r.Context(), r.PathValue("tenant"), r.PathValue("id")
 	m, err := s.svc.GetMerchant(ctx, tenant, id)
@@ -259,6 +261,10 @@ func (s *Server) merchant(w http.ResponseWriter, r *http.Request, _ *operator) {
 		return
 	case len(l) == 1:
 		out["payout_schedule"] = l[0]
+	}
+	if out["public_names"], err = s.svc.PublicNames(ctx, tenant, id); err != nil {
+		s.fail(w, r, err)
+		return
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -657,6 +663,39 @@ func (s *Server) cancelPayoutSchedule(w http.ResponseWriter, r *http.Request, op
 		return
 	}
 	writeJSON(w, http.StatusOK, p)
+}
+
+// publicName says whose the name in a payment link's address is: a complaint gives nothing else.
+func (s *Server) publicName(w http.ResponseWriter, r *http.Request, _ *operator) {
+	n, err := s.svc.PublicNameOwner(r.Context(), r.PathValue("name"))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, n)
+}
+
+// withdrawPublicName takes a name from a shop that passes for somebody else with it.
+func (s *Server) withdrawPublicName(w http.ResponseWriter, r *http.Request, op *operator) {
+	var in struct{ Reason string }
+	if !decode(w, r, &in) {
+		return
+	}
+	why, ok := reason(w, r, "reason", in.Reason)
+	if !ok {
+		return
+	}
+	name := r.PathValue("name")
+	if _, err := s.svc.WithdrawPublicName(r.Context(), name, why, op.Email); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	n, err := s.svc.PublicNameOwner(r.Context(), name)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, n)
 }
 
 // revokeDevice stops a merchant's lost or stolen phone.

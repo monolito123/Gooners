@@ -243,8 +243,33 @@ func TestIntegrationsReport(t *testing.T) {
 	for _, i := range p.Integrations() {
 		got[i.Name] = i.State
 	}
-	if got["Pix payouts"] != Partial || got["Nostr relays"] != Off || got["Receipt claim page"] != Off {
-		t.Fatalf("payouts %s, relays %s, claim page %s", got["Pix payouts"], got["Nostr relays"], got["Receipt claim page"])
+	if got["Pix payouts"] != Partial || got["Nostr relays"] != Off || got["Receipt claim page"] != Off || got["Payment links"] != Off {
+		t.Fatalf("payouts %s, relays %s, claim page %s, links %s", got["Pix payouts"], got["Nostr relays"], got["Receipt claim page"], got["Payment links"])
+	}
+}
+
+// Payment links begin at /l on a public host of the platform.
+func TestPaymentLinkBase(t *testing.T) {
+	for _, tc := range []struct {
+		env, base string
+		ok        bool
+	}{
+		{Sandbox, "", true}, {Sandbox, "http://localhost:8080/l", true}, {Sandbox, "https://pay.goonerspay.com.br/l", true},
+		{Sandbox, "https://pay.goonerspay.com.br", false}, {Sandbox, "https://pay.goonerspay.com.br/links", false}, {Sandbox, "https://pay.goonerspay.com.br/l?x=1", false},
+		{Sandbox, "ftp://pay.goonerspay.com.br/l", false}, {Sandbox, "pay.goonerspay.com.br/l", false}, {Sandbox, "https:///l", false},
+	} {
+		c := base()
+		c.Env, c.LinkBase = tc.env, tc.base
+		if err := c.Validate(); (err == nil) != tc.ok || err != nil && !strings.Contains(err.Error(), "PAYMENT_LINK_BASE") {
+			t.Errorf("%s %q: %v", tc.env, tc.base, err)
+		}
+	}
+	c := base()
+	c.LinkBase = "https://pay.goonerspay.com.br/l"
+	for _, i := range c.Integrations() {
+		if i.Name == "Payment links" && (i.State != Live || i.Detail != c.LinkBase) {
+			t.Fatalf("%+v", i)
+		}
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/monolito123/Gooners/payments/platform/internal/relay"
 	"github.com/monolito123/Gooners/payments/platform/pkg/nostr"
 )
 
@@ -208,6 +209,23 @@ func TestPublish(t *testing.T) {
 	p.Relays, p.Timeout = []string{ua, um}, 200*time.Millisecond
 	if errs := p.Publish(ctx, event()); errs[0] == nil {
 		t.Fatal("a relay that never answered counted")
+	}
+}
+
+// A shop's profile that arrives after a newer one is not wanted any more: nothing is left to deliver.
+func TestPublishOlderVersion(t *testing.T) {
+	srv := httptest.NewServer(&relay.Relay{})
+	defer srv.Close()
+	shop, _ := nostr.GenerateKeys()
+	p := &Publisher{Relays: []string{"ws" + strings.TrimPrefix(srv.URL, "http")}, Timeout: 2 * time.Second}
+	for _, at := range []int64{time.Now().Unix(), time.Now().Unix() - 60} {
+		ev := &nostr.Event{Kind: 17711, CreatedAt: at, Tags: [][]string{}, Content: "{}"}
+		if err := ev.Sign(shop, nil); err != nil {
+			t.Fatal(err)
+		}
+		if errs := p.Publish(context.Background(), ev); errs[0] != nil {
+			t.Fatal(errs[0])
+		}
 	}
 }
 

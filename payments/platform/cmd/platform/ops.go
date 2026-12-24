@@ -42,6 +42,8 @@ var opsCommands = map[string]func(context.Context, []string) error{
 	"device-revoke":        deviceRevoke,
 	"payout-schedules":     payoutSchedules,
 	"payout-schedule-stop": payoutScheduleStop,
+	"public-name":          publicName,
+	"public-name-withdraw": publicNameWithdraw,
 	"apikey-list":          apikeyList,
 	"apikey-revoke":        apikeyRevoke,
 	"oauth-client":         oauthClient,
@@ -492,6 +494,40 @@ func payoutScheduleStop(ctx context.Context, args []string) error {
 			return err
 		}
 		return printJSON(p)
+	})
+}
+
+// publicName says whose a name in the address of a payment link is: a complaint gives nothing else.
+func publicName(ctx context.Context, args []string) error {
+	var name string
+	if _, err := newPlatformOps("public-name", args, func(fs *flag.FlagSet) { fs.StringVar(&name, "name", "", "the name, as in …/l/NAME/…") }); err != nil {
+		return err
+	}
+	return withService(ctx, func(svc *payments.Service) error {
+		n, err := svc.PublicNameOwner(ctx, name)
+		if err != nil {
+			return err
+		}
+		return printJSON(n)
+	})
+}
+
+// publicNameWithdraw takes a name from a shop that passes for somebody else with it.
+func publicNameWithdraw(ctx context.Context, args []string) error {
+	var name string
+	o, err := newPlatformOps("public-name-withdraw", args, func(fs *flag.FlagSet) { fs.StringVar(&name, "name", "", "the name, as in …/l/NAME/…") })
+	if err != nil {
+		return err
+	}
+	if err := o.requireActor(ctx); err != nil {
+		return err
+	}
+	return withService(ctx, func(svc *payments.Service) error {
+		merchant, err := svc.WithdrawPublicName(ctx, name, *o.reason, *o.actor)
+		if err != nil {
+			return err
+		}
+		return printJSON(map[string]any{"name": name, "merchant_id": merchant, "withdrawn": true})
 	})
 }
 

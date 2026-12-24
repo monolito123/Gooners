@@ -424,7 +424,7 @@ for (const m of d06.matchAll(/`(#[0-9A-F]{6})` vs [a-z]+ `(#[0-9A-F]{6})`[^|]*\|
 // ---------------------------------------------------------------- 6. Identifiers and keys
 section('6. Identifiers, npubs, links and anchors');
 const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
-const idRe = /\b(pi|pm_card|acc|po|pq|psch|dp|mer|dev|st|re|tr|jr|evt|ten|req|rcpt|3ds|file|sess)_([0-9A-Za-z]+)\b/g;
+const idRe = /\b(pi|plink|pm_card|acc|po|pq|psch|dp|mer|dev|st|re|tr|jr|evt|ten|req|rcpt|3ds|file|sess)_([0-9A-Za-z]+)\b/g;
 const idSources = [...docs.map((d) => [d.rel, d.text]), ['api/openapi.yaml', readFileSync(join(root, 'api', 'openapi.yaml'), 'utf8')], ['nostr/examples', JSON.stringify(examples)]];
 let ids = 0;
 for (const [name, text] of idSources) {
@@ -530,6 +530,24 @@ if (existsSync(vecFile)) {
     check(chained, 'kind 7714 journal vector: canonical content, signatures and the prev chain');
     const wrong = entries.map((e) => eventProblems(e.event)).filter((p) => p.length);
     check(!wrong.length, `its ${entries.length} entries fit the journal's schema` + wrong.map((p) => `\n  ${p.join('; ')}`).join(''));
+  }
+  {
+    // What a shop signs for everybody, built here a third time from what the API says of it (03 §4.5).
+    const { device_role: phone, root_role: owner, links, profiles } = vec.public_events;
+    const root = testKey(owner).pk;
+    const link = ({ id, title, url, amount: value, currency, single_use: once, expires_at: end }) => ({ kind: once ? 7710 : 37710,
+      tags: [...(once ? [] : [['d', url.split('/').pop()], ['title', title], ['price', (value / 100).toFixed(2), currency]]), ['merchant', root], ...(end ? [['expiration', String(Date.parse(end) / 1000)]] : [])],
+      content: { v: 1, amount: { value, currency, exponent: 2 }, methods: ['pix'], checkout_url: url, ...(once ? { request_id: id, description: title, expires_at: end } : { title }) } });
+    const profile = (p) => ({ kind: 17711, tags: [['v', '1'], ...p.receipts.relays.map((r) => ['relay', r])], content: p });
+    const made = [...links.map((x) => [x.event, link(x.link), phone]), ...profiles.map((x) => [x.event, profile(x.profile), owner])];
+    const wrong = made.map(([ev, want, role]) => (ev.kind === want.kind && ev.content === canonicalJson(want.content) && JSON.stringify(ev.tags) === JSON.stringify(want.tags) && ev.pubkey === testKey(role).pk ? eventProblems(ev) : [`kind ${ev.kind}, "${want.content.title ?? want.content.description ?? want.content.display_name}" is built otherwise`]));
+    check(!wrong.flat().length, `${links.length} payment links and requests and ${profiles.length} shop profiles, as phones sign them, fit their schemas` + wrong.flat().map((p) => `\n  ${p}`).join(''));
+    check([['37710-payment-link.json', links[0]], ['7710-payment-request.json', links[1]], ['17711-merchant-profile.json', profiles[0]]].every(([file, { event }]) => examples[file].content === event.content
+      && JSON.stringify(examples[file].tags) === JSON.stringify(event.tags)), 'the signed examples of 03 §4.5 are built the same way');
+    const shown = codeBlocks(docs.find((d) => d.rel.endsWith('02-api-reference.md')).text, 'json').find((b) => b.includes('"object": "public_profile"'));
+    const { profile: said, published } = JSON.parse(shown);
+    const out = examples['17711-merchant-profile.json'];
+    check(canonicalJson(said) === out.content && published.event_id === out.id && Date.parse(published.at) === out.created_at * 1000, '02 §8.11 shows the profile of the signed example');
   }
   const j = vec.jwk_thumbprint.jwk;
   check(Buffer.from(sha256(utf8ToBytes(`{"crv":"${j.crv}","kty":"${j.kty}","x":"${j.x}","y":"${j.y}"}`))).toString('base64url') === vec.jwk_thumbprint.thumbprint, 'JWK thumbprint (RFC 7638)');

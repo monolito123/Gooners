@@ -32,6 +32,7 @@ write('keys.json', {
 const T0 = 1793295730; // 2026-10-29T17:42:10Z
 const RELAY = 'wss://relay.goonerspay.example';
 const MERCHANT_ID = 'mer_01JB8Z2K5D6F7G8H9J0K1M2N3P';
+const SHOP = 'cafe-aurora'; // its public name (03 §4.5)
 
 // ---------- 17710 device authorization list (root-signed, public, replaceable) ----------
 const deviceAuth = signEvent(
@@ -60,7 +61,7 @@ const profile = signEvent(
     content: canonicalJson({
       v: 1,
       display_name: 'Café Aurora',
-      nip05: 'cafeaurora@goonerspay.example',
+      nip05: SHOP + '@api.goonerspay.example',
       cnpj: '12.345.678/0001-95',
       city: 'São Paulo',
       methods: ['card_present', 'pix', 'payment_link'],
@@ -122,21 +123,21 @@ write('27235-step-up.json', {
   step_up_header: 'Nostr ' + Buffer.from(JSON.stringify(stepUp)).toString('base64'),
 });
 
-// ---------- 7710 payment request (device-signed) ----------
+// ---------- 7710 payment request: a link that is paid once (device-signed) ----------
+const DUE = T0 + 7 * 86400;
 const payReq = signEvent(
   {
     kind: 7710,
     created_at: T0 - 30,
-    tags: [['merchant', K.root.pk], ['expiration', String(T0 + 870)]],
+    tags: [['merchant', K.root.pk], ['expiration', String(DUE)]],
     content: canonicalJson({
       v: 1,
-      request_id: 'pi_01JBK3Z9Y8X7W6V5T4S3R2Q1P0',
+      request_id: 'plink_01JBK9W4Y6A8C0E2G4J6M8P0R2',
       amount: { value: 12990, currency: 'BRL', exponent: 2 },
-      description: 'Mesa 4: 2 cappuccinos, 1 pão de queijo, 1 suco',
-      methods: ['card_present', 'pix'],
-      checkout_url: 'https://pay.goonerspay.example/pi_01JBK3Z9Y8X7W6V5T4S3R2Q1P0',
-      pix_br_code: '00020101021226830014br.gov.bcb.pix2561pix.goonerspay.example/qr/v2/9d36b84fc70b478fb95c12729b90ca255204000053039865406129.905802BR5911CAFE AURORA6009SAO PAULO62070503***6304EC1C',
-      expires_at: iso(T0 + 870),
+      description: 'Encomenda: bolo de aniversário',
+      methods: ['pix'],
+      checkout_url: `https://pay.goonerspay.example/l/${SHOP}/k7m2q9x4tz`,
+      expires_at: iso(DUE),
     }),
   },
   K.android,
@@ -204,7 +205,7 @@ const receipts = sales.map((s, i) =>
         v: 1,
         receipt_id: 'rcpt_' + s.pi.slice(3),
         payment_intent_id: s.pi,
-        merchant: { id: MERCHANT_ID, name: 'Café Aurora', cnpj: '12.345.678/0001-95', address: 'Rua Augusta 1500, São Paulo - SP', nip05: 'cafeaurora@goonerspay.example' },
+        merchant: { id: MERCHANT_ID, name: 'Café Aurora', cnpj: '12.345.678/0001-95', address: 'Rua Augusta 1500, São Paulo - SP', nip05: SHOP + '@api.goonerspay.example' },
         amount: { value: s.amount, currency: 'BRL', exponent: 2 },
         method: s.method,
         ...(s.auth ? { authorization: { ...s.auth, terminal_id: 'TP000418', approved_at: iso(s.at) } } : {}),
@@ -405,8 +406,8 @@ const link = signEvent(
   {
     kind: 37710,
     created_at: T0 - 86400,
-    tags: [['d', 'cappuccino'], ['title', 'Cappuccino'], ['price', '990', 'BRL'], ['merchant', K.root.pk]],
-    content: canonicalJson({ v: 1, title: 'Cappuccino', amount: { value: 990, currency: 'BRL', exponent: 2 }, checkout_url: 'https://pay.goonerspay.example/l/cafeaurora/cappuccino', methods: ['card', 'pix'] }),
+    tags: [['d', 'cappuccino'], ['title', 'Cappuccino'], ['price', '9.90', 'BRL'], ['merchant', K.root.pk]],
+    content: canonicalJson({ v: 1, title: 'Cappuccino', amount: { value: 990, currency: 'BRL', exponent: 2 }, checkout_url: `https://pay.goonerspay.example/l/${SHOP}/cappuccino`, methods: ['pix'] }),
   },
   K.android,
   'link',

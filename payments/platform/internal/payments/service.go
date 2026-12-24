@@ -64,6 +64,12 @@ type Config struct {
 	// InboxAddress is the NIP-05 name of whoever writes to merchants on Nostr (notices.go):
 	// inbox@ the host that serves /.well-known/nostr.json.
 	InboxAddress string
+	// PublicRelays are the relays anybody can read (RELAYS_PUBLIC): a merchant's public profile
+	// names them (publicprofile.go).
+	PublicRelays []string
+	// LinkBase is where payment links begin (PAYMENT_LINK_BASE): https://pay.goonerspay.example/l.
+	// Without it there are none.
+	LinkBase string
 	// RootMirrors are public relays the platform does not run, which get the daily public
 	// roots and the hourly heads of the audit trail too (docs/03 §6.6).
 	RootMirrors []string

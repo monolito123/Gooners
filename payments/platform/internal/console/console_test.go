@@ -29,6 +29,7 @@ func TestServesTheAppUnderItsPolicy(t *testing.T) {
 		"/console/chart.js":         "javascript",
 		"/console/evidence.js":      "javascript",
 		"/console/signing.js":       "javascript",
+		"/console/qr.js":            "javascript",
 		"/console/vendor/qrcode.js": "javascript",
 	} {
 		r := get(t, path)
@@ -65,7 +66,7 @@ func TestNoInlineCodeOrStyle(t *testing.T) {
 		}
 	}
 	app := read("app.js")
-	for _, name := range []string{"app.js", "icons.js", "icon-paths.js", "format.js", "chart.js", "evidence.js", "signing.js"} {
+	for _, name := range []string{"app.js", "icons.js", "icon-paths.js", "format.js", "chart.js", "evidence.js", "signing.js", "qr.js"} {
 		for _, bad := range []string{"innerHTML", "eval(", "new Function", "document.write", "setAttribute('style'", "'style'"} {
 			if strings.Contains(read(name), bad) {
 				t.Errorf("%s uses %q", name, bad)

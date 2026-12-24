@@ -79,7 +79,9 @@ type Server struct {
 	log      *slog.Logger
 	perKey   *limiter
 	failures *limiter
-	opened   *limiter // receipts opened, per address
+	// Per address of the internet, for who does not sign in: receipts opened, payment pages read,
+	// payments begun on them.
+	opened, pages, paying *limiter
 }
 
 // New returns a server.
@@ -97,7 +99,8 @@ func New(cfg Config, svc *payments.Service, pool *pgxpool.Pool, log *slog.Logger
 		cfg.AuthFailuresPerMinute = 30
 	}
 	return &Server{cfg: cfg, svc: svc, pool: pool, log: log,
-		perKey: newLimiter(cfg.RatePerSecond, cfg.RateBurst), failures: newLimiter(cfg.AuthFailuresPerMinute/60, cfg.AuthFailuresPerMinute), opened: newLimiter(5, 60)}
+		perKey: newLimiter(cfg.RatePerSecond, cfg.RateBurst), failures: newLimiter(cfg.AuthFailuresPerMinute/60, cfg.AuthFailuresPerMinute), opened: newLimiter(5, 60),
+		pages: newLimiter(50, 200), paying: newLimiter(0.1, 60)}
 }
 
 type principal struct {
@@ -155,6 +158,12 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /c", claim)
 	mux.Handle("GET /c/", claim)
 	mux.HandleFunc("POST /c/opened", s.receiptOpened)
+	// The page behind a payment link: /l/{the shop's name}/{the link}.
+	mux.Handle("GET /l/{asset}", console.PayAssets())
+	mux.Handle("GET /l/{shop}/{link}", instrument("GET /l", http.HandlerFunc(s.payPage)))
+	mux.Handle("GET /l/{shop}/{link}/event", instrument("GET /l/event", http.HandlerFunc(s.linkEvent)))
+	mux.Handle("POST /l/{shop}/{link}/payments", instrument("POST /l/payments", detached(http.HandlerFunc(s.payLink))))
+	mux.Handle("GET /l/{shop}/{link}/payments/{id}", instrument("GET /l/payments", http.HandlerFunc(s.linkPayment)))
 
 	handle := func(pattern string, h http.Handler) {
 		if !strings.HasPrefix(pattern, "GET ") {
@@ -187,6 +196,9 @@ func (s *Server) Handler() http.Handler {
 	route("GET /v1/merchants/{id}", "merchants:write", false, s.getMerchant)
 	route("PUT /v1/merchants/{id}/nostr-notices", "merchants:write", false, s.setNostrNotices) // the same again changes nothing
 	route("DELETE /v1/merchants/{id}/nostr-notices", "merchants:write", false, s.stopNostrNotices)
+	route("GET /v1/merchants/{id}/public-profile", "merchants:write", false, s.publicProfile)
+	route("PUT /v1/merchants/{id}/public-profile", "merchants:write", false, s.publicProfile) // the same again changes nothing
+	route("DELETE /v1/merchants/{id}/public-profile", "merchants:write", false, s.publicProfile)
 	route("GET /v1/merchants/{id}/summary", "payments:read", false, s.merchantSummary)
 	route("GET /v1/merchants/{id}/summary/period", "payments:read", false, s.periodSummary)
 	route("GET /v1/merchants/{id}/pix-code", "payments:read", false, s.pixCode)
@@ -200,6 +212,11 @@ func (s *Server) Handler() http.Handler {
 	route("POST /v1/payment-intents/{id}/confirm", "payments:write", true, s.confirmIntent)
 	route("POST /v1/payment-intents/{id}/capture", "payments:write", true, s.captureIntent)
 	route("POST /v1/payment-intents/{id}/cancel", "payments:write", true, s.cancelIntent)
+	route("POST /v1/payment-links", "payments:write", true, s.createPaymentLink)
+	route("GET /v1/payment-links", "payments:read", false, s.listPaymentLinks)
+	route("GET /v1/payment-links/{id}", "payments:read", false, s.getPaymentLink)
+	route("POST /v1/payment-links/{id}/close", "payments:write", true, s.closePaymentLink)
+	route("PUT /v1/payment-links/{id}/event", "payments:write", false, s.signPaymentLink) // the same again changes nothing
 	route("POST /v1/terminal/authorizations", "terminal", false, s.terminalAuthorization)
 	route("POST /v1/terminal/journal", "payments:write", false, s.postJournal)
 	route("GET /v1/terminal/journal", "payments:read", false, s.journalState)
@@ -342,6 +359,14 @@ var sessionRoutes = map[string]bool{
 	"GET /v1/merchants/{id}/summary/period":              true, // its 7- and 30-day charts
 	"GET /v1/merchants/{id}/pix-code":                    true, // static Pix codes, for when there is no connection
 	"GET /v1/payment-intents":                            true, // the merchant's own payments
+	"GET /v1/merchants/{id}/public-profile":              true, // its name on the internet, and the profile its root key signs
+	"PUT /v1/merchants/{id}/public-profile":              true,
+	"DELETE /v1/merchants/{id}/public-profile":           true,
+	"POST /v1/payment-links":                             true,
+	"GET /v1/payment-links":                              true,
+	"GET /v1/payment-links/{id}":                         true,
+	"POST /v1/payment-links/{id}/close":                  true,
+	"PUT /v1/payment-links/{id}/event":                   true, // signed by the phone's own key
 	"POST /v1/merchants/{id}/devices":                    true,
 	"GET /v1/merchants/{id}/devices":                     true,
 	"POST /v1/merchants/{id}/devices/{device}/revoke":    true, // a lost phone, or itself
@@ -452,16 +477,29 @@ func (s *Server) requestID(next http.Handler) http.Handler {
 	})
 }
 
-// nip05 serves the platform's NIP-05 names: receipts@ and transparency@ this host, with the
-// relays that carry what they sign. Any page may read it (NIP-05 asks for CORS).
+// nip05 serves the NIP-05 names of this host: the platform's own (receipts@, transparency@, inbox@),
+// and one that is asked for by name when it is a shop's with a public profile. Shops are not listed.
+// With each name go the relays that carry what it signs. Any page may read it (NIP-05 asks for CORS).
 func (s *Server) nip05(w http.ResponseWriter, r *http.Request) {
 	names, relays := map[string]string{}, map[string][]string{}
+	want := r.URL.Query().Get("name")
 	for name, pub := range s.cfg.Nostr.Names {
-		if want := r.URL.Query().Get("name"); want != "" && want != name {
-			continue
+		if want == "" || want == name {
+			names[name] = pub
 		}
-		names[name] = pub
-		if len(s.cfg.Nostr.Relays) > 0 {
+	}
+	if want != "" && len(names) == 0 {
+		pub, err := s.svc.NostrName(r.Context(), want)
+		if err != nil && !errors.Is(err, payments.ErrNotFound) {
+			s.fail(w, r, err)
+			return
+		}
+		if err == nil {
+			names[want] = pub
+		}
+	}
+	if len(s.cfg.Nostr.Relays) > 0 {
+		for _, pub := range names {
 			relays[pub] = s.cfg.Nostr.Relays
 		}
 	}

@@ -43,7 +43,7 @@ The sandbox runs every point on a simulator or a stand-in, which is why the whol
 | 16 | iPhone card reading (Tap to Pay on iPhone, or a BLE PCI PTS reader) | Tap on iPhone | Built (the Tap to Pay adapter, not offered); Contract (Apple's entitlement, a provider) | Required for cards on iPhone |
 | 17 | App release settings (API URL, pins, platform keys) and the stores | Shipping the apps | Built | Required |
 | 18 | Nostr relays | Customer receipts and what changes them, merchant copies, the public root | Built (client, archive and delivery queue, and `relaysim` for the sandbox); production relays to run or contract | Required |
-| 19 | Receipt claim page and NIP-05 file | Opening the receipt QR | Built (served by the platform at `/c` and `/.well-known/nostr.json`) | Required |
+| 19 | Receipt claim page, payment links and NIP-05 file | Opening the receipt QR; paying a link | Built (served by the platform at `/c`, `/l` and `/.well-known/nostr.json`) | Required |
 | 20 | Timestamp anchoring (RFC 3161: an ICP-Brasil TSA, DigiCert, Sectigo; OpenTimestamps) | Dating the daily roots independently | Built | Optional |
 | 21 | Partners' webhook endpoints | Event delivery | Built | Per partner |
 | 22 | Partner token service (`/oauth2/token`, mTLS) | Certificate-bound partner tokens | Built | Optional (API keys remain) |
@@ -273,7 +273,7 @@ Run them yourself or contract them, at least two.
 
 Without relays the customer's receipt QR leads nowhere, so production requires them.
 
-**19. Receipt claim page.** Built. Every sale shows `RECEIPT_CLAIM_BASE#k=<claim key>`, and the platform serves the page at `/c`. The page:
+**19. Receipt claim page and payment links.** Built. Every sale shows `RECEIPT_CLAIM_BASE#k=<claim key>`, and the platform serves the page at `/c`. The page:
 
 - reads `/.well-known/nostr.json` (NIP-05) on the same host;
 - authenticates to a relay as the claim key and opens the wrap and the seal;
@@ -283,6 +283,8 @@ Without relays the customer's receipt QR leads nowhere, so production requires t
 See [03 §3.2](../docs/03-nostr-layer.md#32-claim-by-qr).
 
 What remains: route a public host to the platform and set `RECEIPT_CLAIM_BASE` to `https://<host>/c`. Production refuses the `goonerspay.example` placeholder. When the platform publishes to relays through private addresses, `RELAYS_PUBLIC` lists the addresses customers' browsers use.
+
+Payment links ([02 §4.8](../docs/02-api-reference.md#48-payment-links)) begin at `PAYMENT_LINK_BASE`, `https://<host>/l`: by default on the host of `PUBLIC_API_URL`, and better on a short one of its own that customers learn to know. Route everything under `/l/` there to the platform. The two pages may share a host, as long as `/c`, `/l/` and `/.well-known/nostr.json` reach the platform. Keep the host for good: the addresses are printed on paper. Outside the sandbox only `https` is accepted.
 
 **20. Anchoring the daily roots.** Built, by two independent routes ([03 §6.6](../docs/03-nostr-layer.md#66-anchoring)). Set `TSA_URLS` to the authorities, comma-separated: an ICP-Brasil ACT for legal value (a contract with it), and public ones as extra witnesses (`http://timestamp.digicert.com`, `http://timestamp.sectigo.com`). Set `TSA_ROOTS` to their root certificates (PEM); without it, the system's roots are used. The periodic job stamps each root over its event ID with every authority and checks the token before keeping it: signature, imprint, nonce, an authority certificate for time stamping, and the chain. It asks again after a failure. The tokens are served with the root. The verifier (`internal/tsa`) was checked against real tokens from DigiCert, Sectigo and FreeTSA.
 

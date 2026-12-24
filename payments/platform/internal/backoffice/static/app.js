@@ -318,9 +318,26 @@ views.merchants = async () => {
     fetchPage();
   });
   await fetchPage();
+  // Who complains about a payment page knows its address and nothing else.
+  const address = input({ type: 'text', autocomplete: 'off', placeholder: 'https://…/l/cafe-aurora/…' });
+  const find = async (e) => {
+    e.preventDefault();
+    const name = publicNameIn(address.value);
+    const n = await act(e.submitter, () => api('GET', `public-names/${encodeURIComponent(name)}`));
+    if (n) location.hash = `#/merchant/${encodeURIComponent(n.merchant_id)}?t=${n.tenant_id}`;
+  };
   return [card('Lojistas', muted('Em produção, todo lojista novo espera aqui até o KYB: a Receita Federal, os representantes e as listas de sanções (runbook §4.1).'),
-    field('Mostrar', status), list, more)];
+    field('Mostrar', status), list, more),
+  card('De quem é este link de pagamento?', muted('Alguém reclamou de uma página: cole o endereço dela, ou só o nome da loja que aparece nele (runbook §4.22).'),
+    h('form', { class: 'decision', onsubmit: find }, field('Endereço ou nome', address), h('div', { class: 'actions' }, h('button', { type: 'submit' }, 'Achar a loja'))))];
 };
+
+/** The shop's name in the address of a payment page, which may also be typed alone. */
+function publicNameIn(text) {
+  const t = text.trim();
+  const m = /\/l\/([^/?#]+)/.exec(t);
+  return (m ? m[1] : t).toLowerCase();
+}
 
 views.merchant = async (id) => {
   const d = await api('GET', tenantPath(`merchants/${encodeURIComponent(id)}`));
@@ -375,6 +392,7 @@ views.merchant = async (id) => {
   }
 
   if (d.payout_schedule) out.push(standingCard(d.payout_schedule));
+  if (d.public_names && d.public_names.length) out.push(namesCard(m, d.public_names));
   if (d.root) out.push(rootCard(m, d.root));
 
   const next = d.next_statuses || [];
@@ -414,6 +432,22 @@ function standingCard(p) {
       if (!needReason(why)) return;
       if (await act(e.target, () => api('POST', tenantPath(`payout-schedules/${encodeURIComponent(p.id)}/cancel`), { reason: why.value() }))) rerender('Saque programado parado.', 'O dinheiro fica no saldo do lojista, e ele recebe um aviso.');
     } }, 'Parar'))) : null);
+}
+
+/** The names in the addresses of a merchant's payment pages. One that passes for somebody else is taken away. */
+function namesCard(m, names) {
+  const why = reasonField('Motivo para retirar um nome (fica na trilha de auditoria)', 'de quem é o nome, quem reclamou e como você confirmou');
+  const withdraw = (n) => async (e) => {
+    if (!needReason(why)) return;
+    if (!confirm(`Retirar o nome ${n.name} de ${m.trade_name}? Todo endereço com ele para na mesma hora, também os impressos, e ninguém o recebe de novo.`)) return;
+    if (await act(e.target, () => api('POST', `public-names/${encodeURIComponent(n.name)}/withdraw`, { reason: why.value() }))) rerender('Nome retirado.', n.replaced_at ? 'Os endereços com ele não abrem mais.' : 'Os endereços com ele não abrem mais. Os links da loja seguem com um nome neutro, e ela pode escolher outro.');
+  };
+  const state = (n) => (n.withdrawn_at ? badge('Retirado', 'warn') : n.replaced_at ? badge('Anterior, ainda abre', '') : badge('Atual', 'ok'));
+  return card('Nome público', muted('Começa o endereço dos links de pagamento da loja. Um nome nunca passa para outra loja. Retire o que se passa por outra pessoa ou empresa (runbook §4.22).'),
+    h('div', { class: 'table-wrap' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Nome'), h('th', {}, 'Situação'), h('th', {}, 'Desde'), h('th', {}, ''))),
+      h('tbody', {}, names.map((n) => h('tr', {}, h('td', { class: 'mono' }, n.name), h('td', {}, state(n)), h('td', { class: 'muted small' }, when(n.since)),
+        h('td', {}, n.withdrawn_at ? null : h('button', { type: 'button', class: 'danger', onclick: withdraw(n) }, 'Retirar'))))))),
+    names.some((n) => !n.withdrawn_at) ? why.field : null);
 }
 
 /** A merchant's root key: the phones it authorizes, and replacing it when it is lost or stolen. */

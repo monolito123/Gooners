@@ -34,6 +34,7 @@ const (
 // calls them.
 var noticeTypes = []struct{ event, about string }{
 	{eventCaptured, "vendas"},
+	{eventLinkPaid, "links pagos"},
 	{"payment_intent.med_returned", "Pix devolvidos"},
 	{"refund.failed", "estornos que não deram certo"},
 	{"payout.paid", "saques"},

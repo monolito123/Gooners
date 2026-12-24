@@ -379,6 +379,151 @@ paths:
         default:
           $ref: "#/components/responses/Problem"
 
+  /v1/payment-links:
+    post:
+      tags: [payments]
+      operationId: createPaymentLink
+      summary: Make a payment link, an address where a customer pays with Pix
+      description: |
+        Send the address to a customer, or print it. Who opens it sees the shop, what is paid for and
+        the amount, and pays with Pix; nobody signs in. Any number of customers pay a link. One made
+        with single_use is what one customer owes: it is paid once, its address cannot be guessed,
+        and it ends after seven days unless expires_at says otherwise. The merchant's first link
+        gives it its public name, with which its addresses begin (docs/02 §4.8, §8.11). 409 while the
+        merchant may not take payments; 503 when the platform has no Pix or no address for its pages.
+      parameters:
+        - $ref: "#/components/parameters/ApiVersion"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PaymentLinkCreate"
+      responses:
+        "201":
+          description: The link
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentLink"
+        "4XX":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+
+    get:
+      tags: [payments]
+      operationId: listPaymentLinks
+      summary: Payment links, the newest first (payments:read, or the merchant's own app session)
+      parameters:
+        - $ref: "#/components/parameters/ApiVersion"
+        - name: merchant_id
+          in: query
+          description: One merchant's. Without it, a partner's key sees all of the partner's.
+          schema:
+            $ref: "#/components/schemas/Id"
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/PaymentLinkStatus"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/StartingAfter"
+      responses:
+        "200":
+          description: A page of links
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ListEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/PaymentLink"
+        "4XX":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /v1/payment-links/{id}:
+    get:
+      tags: [payments]
+      operationId: getPaymentLink
+      summary: A payment link, and what was paid through it (payments:read, or the merchant's own app session)
+      parameters:
+        - $ref: "#/components/parameters/ApiVersion"
+        - $ref: "#/components/parameters/PathId"
+      responses:
+        "200":
+          description: The link
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentLink"
+        "4XX":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /v1/payment-links/{id}/close:
+    post:
+      tags: [payments]
+      operationId: closePaymentLink
+      summary: End a payment link
+      description: |
+        Nobody can begin to pay it from now on, and its page says so. A customer who has a code
+        already may still pay it, unless the link is one that is paid once: its open charge is taken
+        back at the bank. 409 when that link was paid, also when the platform learns it only now.
+      parameters:
+        - $ref: "#/components/parameters/ApiVersion"
+        - $ref: "#/components/parameters/PathId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: The link, closed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentLink"
+        "4XX":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /v1/payment-links/{id}/event:
+    put:
+      tags: [payments]
+      operationId: signPaymentLink
+      summary: Keep a payment link as a phone of the shop signed it (the merchant's own app session)
+      description: |
+        The session's own device key signs the link (docs/03 §4.5): kind 37710 for a link that
+        anybody may pay, which goes to the relays, and kind 7710 for one that is paid once, which only
+        who has its address can read. The event says exactly what the link says; 422 names the
+        difference. A link works without it.
+      parameters:
+        - $ref: "#/components/parameters/ApiVersion"
+        - $ref: "#/components/parameters/PathId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NostrEvent"
+      responses:
+        "200":
+          description: The link, with its event
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentLink"
+        "4XX":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+
   /v1/payment-intents/{id}:
     get:
       tags: [payments]
@@ -1630,6 +1775,76 @@ paths:
         default:
           $ref: "#/components/responses/Problem"
 
+  /v1/merchants/{id}/public-profile:
+    get:
+      tags: [merchants]
+      operationId: getPublicProfile
+      summary: What a shop shows of itself (merchants:write, or the merchant's own app session)
+      description: |
+        Its public name, which begins the addresses of its payment links, and its profile: what the
+        root key signs to publish it, and whether it is out (docs/02 §8.11, docs/03 §4.5).
+      parameters:
+        - $ref: "#/components/parameters/ApiVersion"
+        - $ref: "#/components/parameters/PathId"
+      responses:
+        "200":
+          description: The profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicProfile"
+        "4XX":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+    put:
+      tags: [merchants]
+      operationId: setPublicProfile
+      summary: Give a shop another public name, or publish the profile its root key signed
+      description: |
+        With name, the shop's links and its Nostr address take that name. Addresses made with the one
+        before go on working, and no other shop ever gets it. 409 when the name is taken, or after
+        five names. With event, a kind 17711 event signed by the root key a moment ago, whose content
+        and tags are what profile says: it goes to the relays, and from then on the platform answers
+        for the shop's Nostr address (NIP-05).
+      parameters:
+        - $ref: "#/components/parameters/ApiVersion"
+        - $ref: "#/components/parameters/PathId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PublicProfileSet"
+      responses:
+        "200":
+          description: The profile as it is now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicProfile"
+        "4XX":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+    delete:
+      tags: [merchants]
+      operationId: withdrawPublicProfile
+      summary: Stop answering for a shop's Nostr address
+      description: |
+        What relays hold of the profile stays there until they drop it, but nobody confirms it any
+        more. The public name and the links stay as they are.
+      parameters:
+        - $ref: "#/components/parameters/ApiVersion"
+        - $ref: "#/components/parameters/PathId"
+      responses:
+        "204":
+          description: The profile is out no longer
+        "4XX":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+
   /v1/merchants/{id}/summary:
     get:
       tags: [merchants]
@@ -2074,18 +2289,17 @@ paths:
     get:
       tags: [settlements]
       operationId: getNostrNames
-      summary: The platform's Nostr names (NIP-05)
+      summary: The Nostr names of the platform and of the shops (NIP-05)
       description: |-
-        The keys that sign receipts (receipts@ this host) and the daily roots (transparency@), and the one that writes to merchants (inbox@), with the relays that carry them. The receipt claim page checks a receipt's signer against it (docs/03 §3.2). Public, and readable from any origin as NIP-05 requires.
+        The keys that sign receipts (receipts@ this host) and the daily roots (transparency@), and the one that writes to merchants (inbox@), with the relays that carry them. The receipt claim page checks a receipt's signer against it (docs/03 §3.2). Asked by its name, a shop whose profile is out is answered with its root key (docs/03 §4.5); without a name only the platform's own are listed. Public, and readable from any origin as NIP-05 requires.
       security: []
       parameters:
         - name: name
           in: query
           required: false
-          description: One name only
+          description: One name only, receipts, transparency, inbox or a shop's public name. An unknown one is answered with no names.
           schema:
             type: string
-            enum: [receipts, transparency, inbox]
       responses:
         "200":
           description: The names and their relays
@@ -4032,6 +4246,9 @@ components:
           enum: [pro_rata, primary_only]
         next_action:
           $ref: "#/components/schemas/NextAction"
+        payment_link_id:
+          $ref: "#/components/schemas/Id"
+          description: The payment link the customer paid it through.
         cancellation_reason:
           type: string
           description: >-
@@ -5545,6 +5762,7 @@ components:
         - dispute.won
         - dispute.lost
         - settlement.published
+        - payment_link.paid
         - crypto.withdrawal.sent
         - crypto.withdrawal.failed
         - international.payout.sent
@@ -5813,6 +6031,171 @@ components:
           description: Kind 7712, oldest first
           items:
             $ref: "#/components/schemas/NostrEvent"
+
+    PaymentLinkCreate:
+      type: object
+      required: [title, amount]
+      properties:
+        merchant_id:
+          $ref: "#/components/schemas/Id"
+          description: Required with a partner key; an app session always acts for its own merchant.
+        title:
+          type: string
+          minLength: 1
+          maxLength: 80
+          description: What is paid for, as the customer reads it. The end of the address is made from it.
+        amount:
+          allOf:
+            - $ref: "#/components/schemas/MinorUnits"
+          minimum: 1
+        single_use:
+          type: boolean
+          default: false
+          description: What one customer owes. It is paid once.
+        expires_at:
+          allOf:
+            - $ref: "#/components/schemas/Timestamp"
+          description: When it ends, within 366 days. Without it, a link that is paid once ends after seven days and any other one does not end.
+
+    PaymentLinkStatus:
+      type: string
+      enum: [open, paid, expired, closed]
+      description: paid is only for a link that is paid once.
+
+    PaymentLink:
+      type: object
+      required: [id, object, merchant_id, status, url, title, amount, currency, single_use, payments, created_by, created_at]
+      properties:
+        id:
+          $ref: "#/components/schemas/Id"
+        object:
+          const: payment_link
+        merchant_id:
+          $ref: "#/components/schemas/Id"
+        status:
+          $ref: "#/components/schemas/PaymentLinkStatus"
+        url:
+          type: string
+          format: uri
+          description: The address to send or to print. It changes with the shop's public name, and those made before go on working.
+        title:
+          type: string
+        amount:
+          $ref: "#/components/schemas/MinorUnits"
+        currency:
+          $ref: "#/components/schemas/Currency"
+        single_use:
+          type: boolean
+        expires_at:
+          $ref: "#/components/schemas/Timestamp"
+        payments:
+          type: object
+          description: What was paid through it. Money that went back later is not taken off.
+          required: [count, amount]
+          properties:
+            count:
+              type: integer
+              minimum: 0
+            amount:
+              $ref: "#/components/schemas/MinorUnits"
+            last_payment_intent_id:
+              $ref: "#/components/schemas/Id"
+        event:
+          allOf:
+            - $ref: "#/components/schemas/NostrEvent"
+          description: The link signed by a phone of the shop, kind 37710, or 7710 for one that is paid once.
+        created_by:
+          type: string
+          description: "Who made it: api: and a key's ID, or device: and a phone's."
+        created_at:
+          $ref: "#/components/schemas/Timestamp"
+        closed_at:
+          $ref: "#/components/schemas/Timestamp"
+
+    PublicName:
+      type: string
+      pattern: "^[a-z0-9]+(-[a-z0-9]+)*$"
+      minLength: 3
+      maxLength: 30
+      description: Small letters, digits and single hyphens between them.
+
+    PublicProfileSet:
+      type: object
+      description: One of the two.
+      minProperties: 1
+      maxProperties: 1
+      additionalProperties: false
+      properties:
+        name:
+          $ref: "#/components/schemas/PublicName"
+        event:
+          $ref: "#/components/schemas/NostrEvent"
+
+    PublicProfile:
+      type: object
+      required: [object, merchant_id]
+      properties:
+        object:
+          const: public_profile
+        merchant_id:
+          $ref: "#/components/schemas/Id"
+        name:
+          allOf:
+            - $ref: "#/components/schemas/PublicName"
+          description: Absent until the shop's first link, or until it chooses one.
+        links_url:
+          type: string
+          format: uri
+          description: Where the addresses of its links begin.
+        profile:
+          type: object
+          description: >
+            The content of the kind 17711 event that publishes the profile, for the root key to sign
+            as it is, with the tags ["v","1"] and one ["relay", …] for each of receipts.relays
+            (docs/03 §4.5). Absent while the shop has no public name.
+          required: [v, display_name, nip05, city, methods, receipts]
+          properties:
+            v:
+              const: 1
+            display_name:
+              type: string
+            nip05:
+              type: string
+              description: The shop's Nostr address.
+            cnpj:
+              type: string
+              description: As people write it. Absent when the merchant is a person.
+            city:
+              type: string
+            methods:
+              type: array
+              items:
+                type: string
+                enum: [card_present, pix, payment_link]
+            receipts:
+              type: object
+              description: Who signs the shop's receipts, and where they are.
+              required: [relays, signer]
+              properties:
+                relays:
+                  type: array
+                  items:
+                    type: string
+                    pattern: "^wss?://"
+                signer:
+                  $ref: "#/components/schemas/Hex32"
+        published:
+          type: object
+          description: The profile that is out.
+          required: [event_id, at, current]
+          properties:
+            event_id:
+              $ref: "#/components/schemas/Hex32"
+            at:
+              $ref: "#/components/schemas/Timestamp"
+            current:
+              type: boolean
+              description: False once something in it is no longer so, such as the name. The root key signs a new one.
 
     NostrEvent:
       type: object

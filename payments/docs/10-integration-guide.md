@@ -242,5 +242,6 @@ Every external dependency sits behind an interface with a simulator for the sand
 | Nostr relays | At least two relays with NIP-42 reads of gift wraps (operated or contracted) | `RELAYS`, `RELAYS_PUBLIC` | Required: every sale's receipt QR |
 | Transparency mirrors | Public relays that somebody else runs: at least two, for the daily root and the audit trail's hourly head ([03 §6.6](03-nostr-layer.md#66-anchoring)) | `TRANSPARENCY_MIRRORS` | Optional |
 | Receipt claim page | Served by the platform at `/c`, with the NIP-05 file ([03 §3.2](03-nostr-layer.md#32-claim-by-qr)); it needs a public address | `RECEIPT_CLAIM_BASE` | Required |
+| Payment links | The page where a customer pays one, served by the platform at `/l` ([02 §4.8](02-api-reference.md#48-payment-links)); it needs a public address and Pix | `PAYMENT_LINK_BASE` | Optional |
 
 What each needs in contracts, certification and keys is in [`integration/README.md`](../integration/README.md); the regulatory side of crypto, câmbio and B3 in [09](09-digital-assets-international-b3.md).

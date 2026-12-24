@@ -5,7 +5,9 @@
 //   - gift wraps (kind 1059) are read only by their recipient, authenticated with NIP-42:
 //     a REQ for them is CLOSED with "auth-required:" until the reader proves the key the wrap
 //     names, and the relay records that the receipt was claimed;
-//   - an event past its NIP-40 expiration is neither stored nor served.
+//   - an event past its NIP-40 expiration is neither stored nor served;
+//   - of a kind that is replaced, such as a shop's profile or a payment link, only the newest
+//     event is kept.
 //
 // Production uses operated or contracted relays with the same rules (strfry, nostr-rs-relay
 // with authentication); this one keeps events in memory.
@@ -16,6 +18,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -100,6 +103,22 @@ func (r *Relay) logger() *slog.Logger {
 		return r.Log
 	}
 	return slog.Default()
+}
+
+// address is what events of a kind that is replaced have in common (NIP-01): a relay keeps only the
+// newest one of each address. Other events have none.
+func address(e *nostr.Event) string {
+	switch k := e.Kind; {
+	case k == 0, k == 3, k >= 10000 && k < 20000:
+		return fmt.Sprintf("%d:%s:", k, e.PubKey)
+	case k >= 30000 && k < 40000:
+		return fmt.Sprintf("%d:%s:%s", k, e.PubKey, tag(e, "d"))
+	}
+	return ""
+}
+
+func newer(a, b *nostr.Event) bool {
+	return a.CreatedAt > b.CreatedAt || a.CreatedAt == b.CreatedAt && a.ID < b.ID
 }
 
 func expired(e *nostr.Event, now time.Time) bool {
@@ -213,6 +232,18 @@ func (r *Relay) event(ctx context.Context, c *conn, raw json.RawMessage) {
 		r.seen, r.claimed = map[string]bool{}, map[string]time.Time{}
 	}
 	dup := r.seen[e.ID]
+	if at := address(&e); at != "" && !dup {
+		i := slices.IndexFunc(r.events, func(old *nostr.Event) bool { return address(old) == at })
+		if i >= 0 && !newer(&e, r.events[i]) {
+			r.mu.Unlock()
+			c.send(ctx, "OK", e.ID, false, "replaced: have newer event")
+			return
+		}
+		if i >= 0 {
+			delete(r.seen, r.events[i].ID)
+			r.events = slices.Delete(r.events, i, i+1)
+		}
+	}
 	if !dup {
 		r.seen[e.ID] = true
 		r.events = append(r.events, &e)

@@ -14,7 +14,6 @@ import (
 	"github.com/monolito123/Gooners/payments/platform/internal/ledger"
 	"github.com/monolito123/Gooners/payments/platform/internal/pricing"
 	"github.com/monolito123/Gooners/payments/platform/internal/receipts"
-	"github.com/monolito123/Gooners/payments/platform/internal/taxid"
 	"github.com/monolito123/Gooners/payments/platform/internal/webhooks"
 )
 
@@ -213,7 +212,11 @@ func (s *Service) recordSale(ctx context.Context, tx pgx.Tx, tenantID string, pi
 
 // capturedEvent is the payload of payment_intent.captured.
 func capturedEvent(pi *Intent, amount int64) map[string]any {
-	return map[string]any{"id": pi.ID, "object": "payment_intent", "status": StatusCaptured, "amount": amount, "currency": pi.Currency, "merchant_id": pi.MerchantID}
+	ev := map[string]any{"id": pi.ID, "object": "payment_intent", "status": StatusCaptured, "amount": amount, "currency": pi.Currency, "merchant_id": pi.MerchantID}
+	if pi.PaymentLinkID != "" {
+		ev["payment_link_id"] = pi.PaymentLinkID
+	}
+	return ev
 }
 
 // releaseNow pays a share of a sale at once: its receivables are claimed within the merchant's
@@ -321,8 +324,9 @@ func (s *Service) giveUp(ctx context.Context, tenantID, id, code string) (bool, 
 
 // FinishInterruptedPayments ends what stopped processes left open: authorizations with no
 // outcome are reversed, card payments that were never captured are given up, and Pix or crypto
-// payments whose charge was never shown can be confirmed again. It reports how many payments it
-// ended; one that fails does not hold up the others.
+// payments whose charge was never shown can be confirmed again, except one made through a link:
+// its customer begins another. It reports how many payments it ended; one that fails does not hold
+// up the others.
 func (s *Service) FinishInterruptedPayments(ctx context.Context) (int, error) {
 	var failed error
 	if s.sw != nil {
@@ -331,26 +335,32 @@ func (s *Service) FinishInterruptedPayments(ctx context.Context) (int, error) {
 		}
 	}
 	// A crypto payment held for compliance is processing too, with its charge on record.
-	rows, err := s.pool.Query(ctx, `SELECT tenant_id::text, id, channel FROM payment_intents p WHERE status = $1 AND updated_at < now() - make_interval(secs => $2)
+	rows, err := s.pool.Query(ctx, `SELECT tenant_id::text, id, channel, payment_link_id IS NOT NULL FROM payment_intents p WHERE status = $1 AND updated_at < now() - make_interval(secs => $2)
 			AND NOT EXISTS (SELECT 1 FROM authorizations a WHERE a.payment_intent_id = p.id AND a.status IN ('received', 'sent'))
 			AND NOT EXISTS (SELECT 1 FROM crypto_charges c WHERE c.payment_intent_id = p.id)
 		ORDER BY updated_at LIMIT 500`, StatusProcessing, interruptedAfter.Seconds())
 	if err != nil {
 		return 0, errors.Join(failed, err)
 	}
-	type open struct{ tenant, id, channel string }
+	type open struct {
+		tenant, id, channel string
+		link                bool
+	}
 	todo, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (open, error) {
 		var x open
-		return x, r.Scan(&x.tenant, &x.id, &x.channel)
+		return x, r.Scan(&x.tenant, &x.id, &x.channel, &x.link)
 	})
 	if err != nil {
 		return 0, errors.Join(failed, err)
 	}
 	n := 0
 	for _, x := range todo {
-		if x.channel == "card_present" {
+		switch {
+		case x.channel == "card_present":
 			_, err = s.giveUp(ctx, x.tenant, x.id, declineProcessing)
-		} else {
+		case x.link:
+			err = s.endUnpaid(ctx, x.tenant, x.id, "abandoned", false, StatusProcessing)
+		default:
 			err = s.claim(ctx, x.tenant, x.id, StatusRequiresPaymentMethod, StatusProcessing)
 		}
 		if err != nil {
@@ -397,7 +407,11 @@ func (s *Service) signReceipt(ctx context.Context, tenantID string, pi *Intent, 
 	if s.receipts == nil {
 		return nil, nil
 	}
-	r := receipts.Receipt{PaymentIntentID: pi.ID, MerchantID: m.ID, MerchantName: m.TradeName, MerchantCNPJ: taxid.FormatCNPJ(m.document), MerchantRootPub: m.rootPubHex, Amount: cmp.Or(pi.AmountCaptured, pi.Amount),
+	address, err := s.shownAddress(ctx, m.ID)
+	if err != nil {
+		return nil, err
+	}
+	r := receipts.Receipt{PaymentIntentID: pi.ID, MerchantID: m.ID, MerchantName: m.TradeName, MerchantCNPJ: m.publicDocument(), MerchantNIP05: address, MerchantRootPub: m.rootPubHex, Amount: cmp.Or(pi.AmountCaptured, pi.Amount),
 		Currency: pi.Currency, Method: in.Method, Authorization: in.Authorization, Installments: pi.installments, InstallmentType: pi.installmentType,
 		SettlementDate: pricing.Date(in.At).Format("2006-01-02"), JournalEventID: in.JournalEventID, RelayURL: s.cfg.RelayURL, CreatedAt: in.At}
 	if now := s.cfg.Now(); now.Sub(in.At) > signedBack {

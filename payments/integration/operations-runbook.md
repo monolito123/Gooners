@@ -488,6 +488,27 @@ grep -l '"name": "okhttp-android"' releases/*/*.cdx.json                        
 4. **The phones.** Once the fixed app is in the stores, stop the versions before it if the flaw reaches card data, keys or money ([§4.16](#416-stopping-a-compromised-version)): first card sales, then the whole version.
 5. Write down what was affected, from when to when. If personal or card data may have been read, tell the sponsor and the data-protection officer the same day: both have deadlines of their own.
 
+### 4.22 A public name that passes for somebody else
+
+Somebody says that a payment link's address passes for their shop, a brand or a bank. The name is the part after `/l/`: `cafe-aurora` in `https://pay.goonerspay.example/l/cafe-aurora/cappuccino`. A shop's first name is made from its trade name, and it can choose others ([02 §8.11](../docs/02-api-reference.md#811-what-a-shop-shows-of-itself)).
+
+1. **Whose is it?** The back-office finds it on the merchants' page (*De quem é este link de pagamento?*): paste the address. Or:
+
+```bash
+platform public-name -name cafe-aurora
+```
+
+2. **Is it theirs?** Open the merchant: its trade name, its CNPJ and the registry's data, and its earlier names. Two shops may well be called the same; the one that came second has a number behind its name.
+3. **Take it away** when customers would take the shop for somebody it is not:
+
+```bash
+platform public-name-withdraw -name cafe-aurora -reason "passes for Café Aurora of Recife; complaint of 24 December" -actor ana@goonerspay.example
+```
+
+Every address with that name stops at once, printed ones too, and nobody can have the name again. The shop's links go on under a name such as `loja-7k2m`, and it can choose another. Who has a code already may still pay it.
+
+4. **If it was meant to deceive,** that is fraud and not a matter of names: restrict the merchant (`merchant-status`), look at what was paid through its links (their payments have a `payment_link_id`), and tell the partner.
+
 ## 5. Reconciliation exceptions
 
 The back-office (*Conciliação*) and `platform recon-exceptions` list the open ones. Close each with what was done (*Marcar como resolvida*, or `recon-resolve`); moving money (`recon-allocate`) stays in the command:

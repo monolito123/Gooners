@@ -229,7 +229,7 @@ func main() {
 	env := []string{
 		"PLATFORM_ENV=sandbox", "DATABASE_URL=" + dsn, "HTTP_ADDR=" + apiAddr, "ROUTES_FILE=" + routes, "CARD_PRESENT_TIMEOUT=2s",
 		"VAULT_KEK_HEX=" + kekHex, "VAULT_FINGERPRINT_KEY_HEX=" + hexKey(), "CARDDATA_DEV_KEY_HEX=" + devKey, "CARDDATA_BDK_HEX=" + bdk, "CARDDATA_PIN_KEY_HEX=" + pinKey,
-		"RELAYS=ws://" + relayAddr, "RECEIPT_CLAIM_BASE=http://" + apiAddr + "/c",
+		"RELAYS=ws://" + relayAddr, "RECEIPT_CLAIM_BASE=http://" + apiAddr + "/c", "PAYMENT_LINK_BASE=http://" + apiAddr + "/l",
 		"SIGNER_URL=https://" + signerAddr, "SIGNER_TLS_CA=" + p("ca.pem"), "SIGNER_TLS_CERT=" + p("platform-client.pem"), "SIGNER_TLS_KEY=" + p("platform-client.key"),
 		"PIX_BASE_URL=https://" + pixAddr + "/api/v2", "PIX_TOKEN_URL=https://" + pixAddr + "/oauth/token", "PIX_CLIENT_ID=platform",
 		"PIX_CLIENT_SECRET=dev-secret", "PIX_KEY=12345678000195", "PIX_TLS_CA=" + p("ca.pem"), "PIX_TLS_CERT=" + p("platform-client.pem"),
@@ -564,6 +564,50 @@ func main() {
 		fail("pix reconciliation: %v", run)
 	}
 	ok("Pix day reconciled against GET /pix: %v", run["summary"])
+
+	// A payment link: a customer opens its address, begins to pay, pays, and gets a receipt.
+	link := call("POST", "/v1/payment-links", map[string]any{"merchant_id": m["id"], "title": "Assinatura de dezembro", "amount": 4500}, 201)
+	address := link["url"].(string)
+	visit := func(method, address string, want int) []byte {
+		req, _ := http.NewRequest(method, address, nil)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			fail("%s %s: %v", method, address, err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != want {
+			fail("%s %s: %d %s", method, address, resp.StatusCode, b)
+		}
+		return b
+	}
+	if page := string(visit("GET", address, 200)); !strings.Contains(page, "Assinatura de dezembro") || !strings.Contains(page, "Pagar com Pix") {
+		fail("the page of %s: %s", address, page)
+	}
+	var payment map[string]any
+	_ = json.Unmarshal(visit("POST", address+"/payments", 200), &payment)
+	call("POST", "/v1/sandbox/pix/payments/"+payment["id"].(string), map[string]any{}, 200)
+	for range 50 {
+		_ = json.Unmarshal(visit("GET", address+"/payments/"+payment["id"].(string), 200), &payment)
+		if payment["receipt_url"] != nil {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	link = call("GET", "/v1/payment-links/"+link["id"].(string), nil, 200)
+	if payment["status"] != "paid" || payment["receipt_url"] == nil || link["payments"].(map[string]any)["amount"] != 4500.0 {
+		fail("a payment link: %v, then %v", payment, link)
+	}
+	// Its shop's name passes for somebody else: operations take it away (runbook §4.22).
+	name := strings.Split(strings.TrimPrefix(address, api+"/l/"), "/")[0]
+	var named map[string]any
+	_ = json.Unmarshal(cli("public-name", "-name", name), &named)
+	cli("public-name-withdraw", "-name", name, "-reason", "passes for another shop", "-actor", "smoke")
+	visit("GET", address, 404)
+	if named["merchant_id"] != m["id"] || call("GET", "/v1/payment-links/"+link["id"].(string), nil, 200)["url"] == address {
+		fail("the name %s, whose it is and taken away: %v", name, named)
+	}
+	ok("a payment link opened, paid and receipted; its shop's name found and taken away")
 
 	// The day closed into a signed statement and a public transparency root (docs/03 §6).
 	today := time.Now().In(brt).Format("2006-01-02")

@@ -430,6 +430,26 @@ func TestBackOffice(t *testing.T) {
 		t.Fatalf("stopped by an operator: %v", p)
 	}
 
+	// Somebody complains about a payment page that passes for theirs: whose is it, and its name is
+	// taken away (runbook §4.22).
+	_, link := st.call("POST", "/v1/payment-links", map[string]any{"merchant_id": clean, "title": "Boleto", "amount": 1000}, 201)
+	name := strings.Split(str(link["url"]), "/")[4]
+	if n := do(ops, "GET", "/ops/api/public-names/"+name, nil, 200); n["merchant_id"] != clean || n["tenant_id"] != tenant || n["replaced_at"] != nil || n["withdrawn_at"] != nil {
+		t.Fatalf("whose name it is: %v", n)
+	}
+	do(ops, "GET", "/ops/api/public-names/nobody-has-it", nil, 404)
+	take := "/ops/api/public-names/" + name + "/withdraw"
+	do(ops, "POST", take, map[string]any{"reason": " "}, 422)
+	if n := do(ops, "POST", take, map[string]any{"reason": "a bank says it is theirs, and showed its registration"}, 200); n["withdrawn_at"] == nil {
+		t.Fatalf("a name taken away: %v", n)
+	}
+	do(ops, "POST", take, map[string]any{"reason": "again"}, 409)
+	st.shows(str(link["url"]), 404)
+	if l := do(ops, "GET", base+"/merchants/"+clean, nil, 200)["public_names"].([]any); len(l) != 2 || !strings.HasPrefix(str(l[0].(map[string]any)["name"]), "loja-") || l[1].(map[string]any)["name"] != name || l[1].(map[string]any)["withdrawn_at"] == nil ||
+		!audited("ana@goonerspay.example", "merchant.public_name_withdraw", clean) {
+		t.Fatalf("the names on the merchant's page: %v", l)
+	}
+
 	// A lost root key (docs/03 §4.4): one operator asks, another approves, and the code goes to
 	// the legal representative.
 	owner, _ := nostr.GenerateKeys()

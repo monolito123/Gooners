@@ -6,6 +6,7 @@ enum AppIcon {
     static let charge = "creditcard"
     static let money = "banknote"
     static let assets = "chart.line.uptrend.xyaxis"
+    static let links = "link"
     static let settings = "gearshape"
     static let payments = "doc.plaintext"
     static let payouts = "arrow.up.to.line"

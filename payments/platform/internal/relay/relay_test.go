@@ -129,6 +129,65 @@ func TestGiftWrapsAreReadOnlyByTheirRecipient(t *testing.T) {
 	}
 }
 
+// Of a shop's profile, or of one payment link, the relay keeps the newest version (NIP-01).
+func TestNewestVersion(t *testing.T) {
+	srv := httptest.NewServer(&Relay{})
+	defer srv.Close()
+	c, _ := dial(t, "ws"+strings.TrimPrefix(srv.URL, "http"))
+	k, _ := nostr.KeysFromHex(strings.Repeat("44", 32))
+	now := time.Now().Unix()
+	put := func(kind int, at int64, d, content string) (ok bool, why string) {
+		t.Helper()
+		ev := &nostr.Event{Kind: kind, CreatedAt: at, Tags: [][]string{{"d", d}}, Content: content}
+		if err := ev.Sign(k, nil); err != nil {
+			t.Fatal(err)
+		}
+		c.send("EVENT", ev)
+		f := c.next()
+		return f[2].(bool), f[3].(string)
+	}
+	holds := func(kind int) (all []string) {
+		t.Helper()
+		c.send("REQ", "r", map[string]any{"kinds": []int{kind}})
+		for {
+			f := c.next()
+			if f[0] == "EOSE" {
+				return all
+			}
+			all = append(all, f[2].(map[string]any)["content"].(string))
+		}
+	}
+	for _, kind := range []int{37710, 17711, 0} {
+		if ok, _ := put(kind, now, "cafe", "new"); !ok {
+			t.Fatalf("kind %d refused", kind)
+		}
+		if ok, why := put(kind, now-60, "cafe", "old"); ok || !strings.HasPrefix(why, "replaced:") {
+			t.Fatalf("kind %d: an older version: %v %q", kind, ok, why)
+		}
+		if ok, _ := put(kind, now+60, "cafe", "newest"); !ok {
+			t.Fatalf("kind %d: a newer version refused", kind)
+		}
+		if ok, why := put(kind, now, "cafe", "new"); ok || !strings.HasPrefix(why, "replaced:") {
+			t.Fatalf("kind %d: the first version again: %v %q", kind, ok, why)
+		}
+		if all := holds(kind); len(all) != 1 || all[0] != "newest" {
+			t.Fatalf("kind %d: %q", kind, all)
+		}
+	}
+	// Another link of the same shop is another address; a profile has one address, whatever its tags.
+	put(37710, now, "bolo", "other")
+	put(17711, now+120, "bolo", "other")
+	if a, b := holds(37710), holds(17711); len(a) != 2 || len(b) != 1 || b[0] != "other" {
+		t.Fatalf("%q %q", a, b)
+	}
+	// Other kinds are all kept.
+	put(1, now, "cafe", "a")
+	put(1, now+1, "cafe", "b")
+	if all := holds(1); len(all) != 2 {
+		t.Fatalf("%q", all)
+	}
+}
+
 // A reader waiting before the receipt is published gets it live; expired events are refused.
 func TestLiveDeliveryAndExpiration(t *testing.T) {
 	r := &Relay{}

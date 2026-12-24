@@ -74,7 +74,7 @@ func (r *reader) gets(want ...[2]string) {
 	}
 }
 
-const everything = "Loja: os avisos da loja chegam nesta conta a partir de agora, sobre Pix devolvidos, estornos que não deram certo, saques, contestações, extratos, envios, dinheiro do exterior, cadastro e segurança. Ninguém lê o que for respondido aqui."
+const everything = "Loja: os avisos da loja chegam nesta conta a partir de agora, sobre links pagos, Pix devolvidos, estornos que não deram certo, saques, contestações, extratos, envios, dinheiro do exterior, cadastro e segurança. Ninguém lê o que for respondido aqui."
 
 // A merchant hears in plain sentences what happens to its money and its registration, at the Nostr
 // address its partner set for it, and from nobody but the platform.
@@ -87,7 +87,7 @@ func TestMessagesToTheMerchant(t *testing.T) {
 
 	_, set := st.call("PUT", path, map[string]any{"npub": owner.npub}, 200)
 	sender, _ := nostr.EncodeNpub(st.inboxKey.PubHex)
-	if events := set["events"].([]any); set["npub"] != owner.npub || set["from"] != sender || len(set["relays"].([]any)) != 0 || len(events) != 25 || slices.Contains(events, any("payment_intent.captured")) {
+	if events := set["events"].([]any); set["npub"] != owner.npub || set["from"] != sender || len(set["relays"].([]any)) != 0 || len(events) != 26 || slices.Contains(events, any("payment_intent.captured")) {
 		t.Fatalf("the settings: %v", set)
 	}
 	owner.gets([2]string{"", everything})

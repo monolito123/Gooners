@@ -401,6 +401,112 @@
           }
         },
         {
+          "name": "What a shop shows of itself (merchants:write, or the merchant's own app session)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Api-Version",
+                "value": "2026-10-01"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/merchants/:id/public-profile",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "merchants",
+                ":id",
+                "public-profile"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": ""
+                }
+              ]
+            },
+            "description": "What a shop shows of itself (merchants:write, or the merchant's own app session)\n\nIts public name, which begins the addresses of its payment links, and its profile: what the\nroot key signs to publish it, and whether it is out (docs/02 §8.11, docs/03 §4.5).\n"
+          }
+        },
+        {
+          "name": "Give a shop another public name, or publish the profile its root key signed",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Api-Version",
+                "value": "2026-10-01"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/merchants/:id/public-profile",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "merchants",
+                ":id",
+                "public-profile"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": ""
+                }
+              ]
+            },
+            "description": "Give a shop another public name, or publish the profile its root key signed\n\nWith name, the shop's links and its Nostr address take that name. Addresses made with the one\nbefore go on working, and no other shop ever gets it. 409 when the name is taken, or after\nfive names. With event, a kind 17711 event signed by the root key a moment ago, whose content\nand tags are what profile says: it goes to the relays, and from then on the platform answers\nfor the shop's Nostr address (NIP-05).\n",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"aurora-centro\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Stop answering for a shop's Nostr address",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Api-Version",
+                "value": "2026-10-01"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/merchants/:id/public-profile",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "merchants",
+                ":id",
+                "public-profile"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": ""
+                }
+              ]
+            },
+            "description": "Stop answering for a shop's Nostr address\n\nWhat relays hold of the profile stays there until they drop it, but nobody confirms it any\nmore. The public name and the links stay as they are.\n"
+          }
+        },
+        {
           "name": "The merchant's day at a glance (payments:read, or the merchant's own app session)",
           "request": {
             "method": "GET",
@@ -902,6 +1008,204 @@
               ]
             },
             "description": "List payment intents, newest first (payments:read, or the merchant's own app session)"
+          }
+        },
+        {
+          "name": "Make a payment link, an address where a customer pays with Pix",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Api-Version",
+                "value": "2026-10-01"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/payment-links",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "payment-links"
+              ]
+            },
+            "description": "Make a payment link, an address where a customer pays with Pix\n\nSend the address to a customer, or print it. Who opens it sees the shop, what is paid for and\nthe amount, and pays with Pix; nobody signs in. Any number of customers pay a link. One made\nwith single_use is what one customer owes: it is paid once, its address cannot be guessed,\nand it ends after seven days unless expires_at says otherwise. The merchant's first link\ngives it its public name, with which its addresses begin (docs/02 §4.8, §8.11). 409 while the\nmerchant may not take payments; 503 when the platform has no Pix or no address for its pages.\n",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"merchant_id\": \"mer_01JB8Z2K5D6F7G8H9J0K1M2N3P\",\n  \"title\": \"Assinatura de dezembro\",\n  \"amount\": 4500\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Payment links, the newest first (payments:read, or the merchant's own app session)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Api-Version",
+                "value": "2026-10-01"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/payment-links",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "payment-links"
+              ],
+              "query": [
+                {
+                  "key": "merchant_id",
+                  "value": "",
+                  "disabled": true,
+                  "description": "One merchant's. Without it, a partner's key sees all of the partner's."
+                },
+                {
+                  "key": "status",
+                  "value": "",
+                  "disabled": true,
+                  "description": ""
+                },
+                {
+                  "key": "limit",
+                  "value": "",
+                  "disabled": true,
+                  "description": ""
+                },
+                {
+                  "key": "starting_after",
+                  "value": "",
+                  "disabled": true,
+                  "description": ""
+                }
+              ]
+            },
+            "description": "Payment links, the newest first (payments:read, or the merchant's own app session)"
+          }
+        },
+        {
+          "name": "A payment link, and what was paid through it (payments:read, or the merchant's own app session)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Api-Version",
+                "value": "2026-10-01"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/payment-links/:id",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "payment-links",
+                ":id"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": ""
+                }
+              ]
+            },
+            "description": "A payment link, and what was paid through it (payments:read, or the merchant's own app session)"
+          }
+        },
+        {
+          "name": "End a payment link",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Api-Version",
+                "value": "2026-10-01"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/payment-links/:id/close",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "payment-links",
+                ":id",
+                "close"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": ""
+                }
+              ]
+            },
+            "description": "End a payment link\n\nNobody can begin to pay it from now on, and its page says so. A customer who has a code\nalready may still pay it, unless the link is one that is paid once: its open charge is taken\nback at the bank. 409 when that link was paid, also when the platform learns it only now.\n"
+          }
+        },
+        {
+          "name": "Keep a payment link as a phone of the shop signed it (the merchant's own app session)",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Api-Version",
+                "value": "2026-10-01"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/payment-links/:id/event",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "payment-links",
+                ":id",
+                "event"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": ""
+                }
+              ]
+            },
+            "description": "Keep a payment link as a phone of the shop signed it (the merchant's own app session)\n\nThe session's own device key signs the link (docs/03 §4.5): kind 37710 for a link that\nanybody may pay, which goes to the relays, and kind 7710 for one that is paid once, which only\nwho has its address can read. The event says exactly what the link says; 422 names the\ndifference. A link works without it.\n",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"id\": \"\",\n  \"pubkey\": \"\",\n  \"created_at\": 0,\n  \"kind\": 0,\n  \"tags\": [\n    [\n      \"\"\n    ]\n  ],\n  \"content\": \"\",\n  \"sig\": \"\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
           }
         },
         {
@@ -2342,7 +2646,7 @@
           }
         },
         {
-          "name": "The platform's Nostr names (NIP-05)",
+          "name": "The Nostr names of the platform and of the shops (NIP-05)",
           "request": {
             "method": "GET",
             "header": [
@@ -2365,11 +2669,11 @@
                   "key": "name",
                   "value": "",
                   "disabled": true,
-                  "description": "One name only"
+                  "description": "One name only, receipts, transparency, inbox or a shop's public name. An unknown one is answered with no names."
                 }
               ]
             },
-            "description": "The platform's Nostr names (NIP-05)\n\nThe keys that sign receipts (receipts@ this host) and the daily roots (transparency@), and the one that writes to merchants (inbox@), with the relays that carry them. The receipt claim page checks a receipt's signer against it (docs/03 §3.2). Public, and readable from any origin as NIP-05 requires.",
+            "description": "The Nostr names of the platform and of the shops (NIP-05)\n\nThe keys that sign receipts (receipts@ this host) and the daily roots (transparency@), and the one that writes to merchants (inbox@), with the relays that carry them. The receipt claim page checks a receipt's signer against it (docs/03 §3.2). Asked by its name, a shop whose profile is out is answered with its root key (docs/03 §4.5); without a name only the platform's own are listed. Public, and readable from any origin as NIP-05 requires.",
             "auth": {
               "type": "noauth"
             }

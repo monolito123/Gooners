@@ -211,7 +211,8 @@ func newStack(t *testing.T, opts ...any) *stack {
 	t.Cleanup(relaySrv.Close)
 	st.relayURL = "ws" + strings.TrimPrefix(relaySrv.URL, "http")
 	deps.Publisher = &receipts.Publisher{Relays: []string{st.relayURL}}
-	cfg := payments.Config{Env: "sandbox", AcquirerID: "12345678", PixKey: platformPixKey, RelayURL: "wss://relay.goonerspay.example", TransparencyPadTo: 8}
+	cfg := payments.Config{Env: "sandbox", AcquirerID: "12345678", PixKey: platformPixKey, RelayURL: "wss://relay.goonerspay.example", PublicRelays: []string{"wss://relay.goonerspay.example"},
+		LinkBase: "https://pay.goonerspay.example/l", TransparencyPadTo: 8}
 	for _, o := range opts {
 		switch o := o.(type) {
 		case func(*payments.Deps):

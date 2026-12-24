@@ -175,7 +175,15 @@ func (s *Service) receivePix(ctx context.Context, pi *Intent, p *apipix.Pix) err
 		if tag.RowsAffected() == 0 {
 			return fmt.Errorf("%w: the payment changed meanwhile", ErrConflict)
 		}
-		return s.tell(ctx, tx, tenantID, pi.MerchantID, eventCaptured, capturedEvent(pi, amount), "Pix de "+reais(amount)+" recebido.")
+		if pi.PaymentLinkID == "" {
+			return s.tell(ctx, tx, tenantID, pi.MerchantID, eventCaptured, capturedEvent(pi, amount), "Pix de "+reais(amount)+" recebido.")
+		}
+		// Nobody at the shop is looking at a screen when a customer pays a link.
+		if err := webhooks.Enqueue(ctx, tx, tenantID, eventCaptured, capturedEvent(pi, amount)); err != nil {
+			return err
+		}
+		return s.tell(ctx, tx, tenantID, pi.MerchantID, eventLinkPaid, map[string]any{"id": pi.PaymentLinkID, "object": "payment_link", "merchant_id": pi.MerchantID,
+			"payment_intent_id": pi.ID, "amount": amount, "currency": pi.Currency}, "Link pago: "+pi.Description+", "+reais(amount)+" por Pix.")
 	})
 	if err != nil || !posted {
 		return err

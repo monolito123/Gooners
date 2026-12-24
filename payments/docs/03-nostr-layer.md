@@ -26,7 +26,7 @@ The platform treats every relay the way the SMA messenger does ([`messenger/docs
 
 | Kind | Class (NIP-01) | Name | Signed by | Visibility | Delivered to |
 |------|----------------|------|-----------|-----------|--------------|
-| **7710** | regular | Payment request | Authorized merchant device | Public, or gift-wrapped to one customer | Customer (QR, link, DM) |
+| **7710** | regular | Payment request: a link that is paid once ([§4.5](#45-a-shops-public-name-links-and-profile)) | Authorized merchant device | Who has the link's address | On no relay; at the link's address |
 | **7711** | regular | Payment receipt | Platform receipts key | Gift-wrapped (kind 1059) | One-time claim key; merchant root key; customer npub if known |
 | **7712** | regular | Payment adjustment: money of a sale that went back to its customer, or came back from them | Platform receipts key | Gift-wrapped | Same as the receipt it references |
 | **7713** | regular | Daily settlement statement | Platform receipts key | Gift-wrapped | Merchant root key and each device |
@@ -34,15 +34,15 @@ The platform treats every relay the way the SMA messenger does ([`messenger/docs
 | **7715** | regular | Settlement transparency root | Platform transparency key | **Public** | Platform relays + the public relays in `TRANSPARENCY_MIRRORS`, at least two |
 | **7716** | regular | Hourly head of the operations audit trail ([§6.3a](#63a-the-operations-audit-trail)) | Platform transparency key | **Public** | The same as 7715 |
 | **17710** | replaceable | Device authorization list | Merchant **root** key | Public | Platform relays |
-| **17711** | replaceable | Merchant payment profile | Merchant root key | Public | Platform relays, merchant's NIP-65 relays |
+| **17711** | replaceable | Merchant payment profile ([§4.5](#45-a-shops-public-name-links-and-profile)) | Merchant root key | Public | Platform relays |
 | **27710** | ephemeral | Remote charge / checkout status | Merchant device | Gift-wrapped as kind **21059** | Another device of the same merchant |
 | **27711** | ephemeral | Reconciliation request | Merchant device | Gift-wrapped as 21059 | Platform inbox key |
 | **27712** | ephemeral | Reconciliation response | Platform inbox key | Gift-wrapped as 21059 | Requesting device |
-| **37710** | addressable (`d` tag) | Payment link | Authorized merchant device | Public | Platform relays |
+| **37710** | addressable (`d` tag) | Payment link ([§4.5](#45-a-shops-public-name-links-and-profile)) | Authorized merchant device | Public | Platform relays |
 
 **Collision check.** On 2026-10-29 the NIPs repository's kind table had no entries at 7710–7715, 17710–17711, 27710–27712 or 37710. 7716 was added later: on 2026-12-22 neither [D-Central's list](https://d-central.tech/nostr-event-kinds-reference/) nor the [`nostr` crate](https://docs.rs/crate/nostr/latest/source/src/event/kind.rs) (0.44.3) had it. The nearest neighbours are NIP-60 (7374–7376) and NIP-CC (7516–7517, 37516–37517). These kinds are **provisional**. The plan is to propose them as a NIP after six months in production (assumption A6 in [00](00-executive-summary.md#10-assumptions-and-open-questions)), and to re-check the table before each release.
 
-**Standard NIPs used**: NIP-01 (events), NIP-05 (`cafeaurora@goonerspay.example`), NIP-17 (private messages), NIP-19 (bech32), NIP-24 (profiles that say they are a bot), NIP-40 (expiration), NIP-42 (relay auth), NIP-44 v2 (encryption), NIP-46 (remote signing), NIP-49 (encrypted key export), NIP-59 (gift wrap), NIP-65 (relay lists), NIP-77 (negentropy sync) and NIP-98 (HTTP auth). **Avoided**: NIP-04 (deprecated), NIP-26 delegation (marked unrecommended), NIP-03 (marked unrecommended; §6.5 uses RFC 3161 and OpenTimestamps directly).
+**Standard NIPs used**: NIP-01 (events), NIP-05 (`cafe-aurora@api.goonerspay.example`), NIP-17 (private messages), NIP-19 (bech32), NIP-24 (profiles that say they are a bot), NIP-40 (expiration), NIP-42 (relay auth), NIP-44 v2 (encryption), NIP-46 (remote signing), NIP-49 (encrypted key export), NIP-59 (gift wrap), NIP-65 (relay lists), NIP-77 (negentropy sync) and NIP-98 (HTTP auth). **Avoided**: NIP-04 (deprecated), NIP-26 delegation (marked unrecommended), NIP-03 (marked unrecommended; §6.5 uses RFC 3161 and OpenTimestamps directly).
 
 ### 2.2 Conventions
 
@@ -116,13 +116,13 @@ The customer does not need an app, an account, a phone number or an e-mail addre
 - **Tests.**
   - Its crypto (`static/claim/nostr.js`) is held to the example below and to nostr-tools by `npm run check`.
   - `TestReceiptClaim` and the smoke test claim a real sale's receipt through a relay.
-- **Sandbox relay.** `relaysim` (`internal/relay`) is a relay with these rules: anyone publishes, gift wraps are read only by their authenticated recipient, and claims are logged.
+- **Sandbox relay.** `relaysim` (`internal/relay`) is a relay with these rules: anyone publishes, gift wraps are read only by their authenticated recipient, and claims are logged. Of a replaceable event it keeps the newest version only (NIP-01), as strfry does, and answers an older one `replaced:`.
 
 ### 3.3 Example receipt (kind 7711, inner event)
 
 ```json
 {
-  "id": "ff03851857ec49e831e63ce49a5b0ccb445983b0353c74e2a9a0f1df7ec68ee2",
+  "id": "18c003bb828009aa68df274084fb0bcca8de200d8b6c3908fa4bf2aeed447bd8",
   "pubkey": "efdc9ee499d020d1fd772e619bf637377a9384624aaf4830e3b2740f84ff15f6",
   "created_at": 1793295730,
   "kind": 7711,
@@ -130,8 +130,8 @@ The customer does not need an app, an account, a phone number or an e-mail addre
     ["merchant", "f8a0ec16b67563d55336c381b5703960ef8b379c1e1a6ad2824efd26f1cfbfb0"],
     ["e", "a14d60ce8cf49c2c466a55a184869f29ef6954e6383144abe702bbec4c74e02b", "wss://relay.goonerspay.example", "journal"]
   ],
-  "content": "{\"amount\":{\"currency\":\"BRL\",\"exponent\":2,\"value\":12990},\"authorization\":{\"approved_at\":\"2026-10-29T17:42:10Z\",\"code\":\"B7K2Q9\",\"rrn\":\"630217004211\",\"stan\":\"004211\",\"terminal_id\":\"TP000418\"},\"fiscal_note\":\"Comprovante de pagamento. Não é documento fiscal.\",\"installments\":{\"count\":1,\"type\":\"none\"},\"merchant\":{\"address\":\"Rua Augusta 1500, São Paulo - SP\",\"cnpj\":\"12.345.678/0001-95\",\"id\":\"mer_01JB8Z2K5D6F7G8H9J0K1M2N3P\",\"name\":\"Café Aurora\",\"nip05\":\"cafeaurora@goonerspay.example\"},\"method\":{\"aid\":\"A0000000031010\",\"application_label\":\"VISA CREDITO\",\"brand\":\"visa\",\"cvm\":\"no_cvm\",\"entry_mode\":\"contactless\",\"funding\":\"credit\",\"last4\":\"0119\",\"type\":\"card\"},\"payment_intent_id\":\"pi_01JBK3Z9Y8X7W6V5T4S3R2Q1P0\",\"receipt_id\":\"rcpt_01JBK3Z9Y8X7W6V5T4S3R2Q1P0\",\"settlement_date\":\"2026-10-29\",\"v\":1}",
-  "sig": "a805775146ef636f5783b6b32d8ba89a2c82d9ec9563ac5329e76fc2499672782ebccbf08c0cec7d3333786420cb9aaa9bcbc6ea1a47c72544761e061792a845"
+  "content": "{\"amount\":{\"currency\":\"BRL\",\"exponent\":2,\"value\":12990},\"authorization\":{\"approved_at\":\"2026-10-29T17:42:10Z\",\"code\":\"B7K2Q9\",\"rrn\":\"630217004211\",\"stan\":\"004211\",\"terminal_id\":\"TP000418\"},\"fiscal_note\":\"Comprovante de pagamento. Não é documento fiscal.\",\"installments\":{\"count\":1,\"type\":\"none\"},\"merchant\":{\"address\":\"Rua Augusta 1500, São Paulo - SP\",\"cnpj\":\"12.345.678/0001-95\",\"id\":\"mer_01JB8Z2K5D6F7G8H9J0K1M2N3P\",\"name\":\"Café Aurora\",\"nip05\":\"cafe-aurora@api.goonerspay.example\"},\"method\":{\"aid\":\"A0000000031010\",\"application_label\":\"VISA CREDITO\",\"brand\":\"visa\",\"cvm\":\"no_cvm\",\"entry_mode\":\"contactless\",\"funding\":\"credit\",\"last4\":\"0119\",\"type\":\"card\"},\"payment_intent_id\":\"pi_01JBK3Z9Y8X7W6V5T4S3R2Q1P0\",\"receipt_id\":\"rcpt_01JBK3Z9Y8X7W6V5T4S3R2Q1P0\",\"settlement_date\":\"2026-10-29\",\"v\":1}",
+  "sig": "e96abe46fcd9e57b6542aed7a15a32880a2aaefe5971d68200771d66fe70069593701889a6ae0430d7b02b1bd0f1671bff44e80da9fa93f9c000e5d3349b454f"
 }
 ```
 
@@ -167,16 +167,16 @@ A receipt never changes: it says what happened at the counter. When money of the
 
 ```json
 {
-  "id": "b41534591191987727a04f4cb1366bdeeb1e25e9a54693b7612a4fffb1efe986",
+  "id": "df1a0389ba9a3832fd8e80b8afe5f13b91842f53a3dfce2e43d248213fc04e6f",
   "pubkey": "efdc9ee499d020d1fd772e619bf637377a9384624aaf4830e3b2740f84ff15f6",
   "created_at": 1793302930,
   "kind": 7712,
   "tags": [
     ["merchant", "f8a0ec16b67563d55336c381b5703960ef8b379c1e1a6ad2824efd26f1cfbfb0"],
-    ["e", "b7ca94f3f94a6ab17c0812e0110636c8b55617a08271e188579296e4e26ac9f0", "wss://relay.goonerspay.example", "receipt"]
+    ["e", "f7f891e21ba91ff57a5c2aced701474df8c770dfec66c21830721480318fc772", "wss://relay.goonerspay.example", "receipt"]
   ],
   "content": "{\"adjustment_id\":\"adj_01JBMQ0A9S8D7F6G5H4J3K2M1P\",\"amount\":{\"currency\":\"BRL\",\"exponent\":2,\"value\":10000},\"payment_intent_id\":\"pi_01JBK8V6B5N4M3Q2W1E0R9T8Y7\",\"processed_at\":\"2026-10-29T19:42:10Z\",\"reason\":\"requested_by_customer\",\"refund_id\":\"re_01JBMQ0A9S8D7F6G5H4J3K2M1N\",\"type\":\"refund\",\"v\":1}",
-  "sig": "f1974a6875e19c41156da67eb3148785078d8ee3a932651f9d4ca2262b3add8f2ce4a5681f2bdfae2f1867acbb3ac26ce7359c86837c35cd80afb0856a568f0b"
+  "sig": "bcbd6581b3e7eb84c9fc4851929de94520f9a7aa578ea19290bb176130daf3569f9c8ae1fb130f70f2245d554de877431a9bab19428804eda7652acdd4a66d1c"
 }
 ```
 
@@ -268,6 +268,45 @@ Rules:
 The platform acts only on the root it holds, so it ignores the old root from the moment of the change, whatever date its events carry. One exception: a terminal's journal may still name the old root in entries written before the phone heard of the change. The device signs those, not the root.
 
 This is the honest limit of "sovereign identity" in a regulated business. The merchant controls its credentials and can carry its signed history anywhere. The legal relationship stays with a KYB'd entity, which the platform must be able to freeze, recover and rebind.
+
+### 4.5 A shop's public name, links and profile
+
+What a shop says to everybody. All of it is optional: a shop that makes no link and publishes no profile has no name here and signs nothing public but its device list. The API is in [02 §4.8](02-api-reference.md#48-payment-links) and [02 §8.11](02-api-reference.md#811-what-a-shop-shows-of-itself).
+
+**The name.** `cafe-aurora` begins the addresses of the shop's links. While its profile is out it is a Nostr address too (NIP-05): `/.well-known/nostr.json?name=cafe-aurora` on the platform's host answers with the root key, and the receipts of new sales name `cafe-aurora@<host>`. Asked without a name, the file lists the platform's own keys and no shop, so nobody can copy the list of merchants from it.
+
+**What is signed:**
+
+| | 37710, a link | 7710, a link that is paid once | 17711, the profile |
+|---|---|---|---|
+| Signed by | The phone's key | The phone's key | The root key, on the owner's phone |
+| Tags | `d` (the end of its address), `title`, `price` (`"9.90"`, as in NIP-99), `merchant` (the root key); `expiration` when it ends | `merchant`, `expiration` | `v`, and a `relay` for each that carries the receipts |
+| Content | `amount`, `checkout_url`, `methods`, `title` | `amount`, `checkout_url`, `description`, `expires_at`, `methods`, `request_id` (the link's ID) | `display_name`, `nip05`, `cnpj`, `city`, `methods`, and who signs the receipts |
+| Where | The relays, and the link's address with `/event` behind it | Only the latter: what one customer owes is nobody else's business | The relays |
+
+A real link, signed by the phone *Caixa 1* of [§4.2](#42-device-authorization):
+
+```json
+{
+  "id": "43af1fcc7fb90dfbc2304796b7d2a7c03e4df6527b0f428c97d57300e313bcb1",
+  "pubkey": "6a22e43cc9bdbefad7f47cfa31d2b4daa4a1762445b644305b8d9a90fb7edfe2",
+  "created_at": 1793209330,
+  "kind": 37710,
+  "tags": [
+    ["d", "cappuccino"],
+    ["title", "Cappuccino"],
+    ["price", "9.90", "BRL"],
+    ["merchant", "f8a0ec16b67563d55336c381b5703960ef8b379c1e1a6ad2824efd26f1cfbfb0"]
+  ],
+  "content": "{\"amount\":{\"currency\":\"BRL\",\"exponent\":2,\"value\":990},\"checkout_url\":\"https://pay.goonerspay.example/l/cafe-aurora/cappuccino\",\"methods\":[\"pix\"],\"title\":\"Cappuccino\",\"v\":1}",
+  "sig": "104d0e26145b2793cc5c1acd3d96e39b95a98d5f9ec03f78161cfce87b6263ed58f34b48b13ef4f00ce1a8806e23a6c2c5c02a5a6acecba44f263e763db4d28a"
+}
+```
+
+- **The platform takes only what it would have written itself.** It works out the event from the link, or from what it knows of the shop, and compares kind, tags and content; the event must be from the last ten minutes and signed by the session's own phone, or by the root key. So nobody can use a shop's key to promise a price its page does not ask, or a name and a CNPJ it does not have.
+- **What a reader checks.** The signature; that the root key's device list (kind 17710) names the phone that signed; and, when the shop has a profile, that NIP-05 answers its address with that root key. The amount and the receiver of the money come from the page in any case, never from the event.
+- **When something changes.** A new version of the profile, or of a link after the shop took another name, replaces the one before on the relays (NIP-01). Closing a link leaves its event there: whoever follows it finds a page that says so and takes no money. The platform asks no relay to delete anything (NIP-09), because no relay has to.
+- **When a name is taken away** ([runbook §4.22](../integration/operations-runbook.md#422-a-public-name-that-passes-for-somebody-else)), what was signed under it leads nowhere, and `published.current` and the links say that they want a new signature.
 
 ---
 
@@ -394,7 +433,7 @@ The example day has four receipts and a log padded to 8 leaves (production pads 
 
 ```json
 {
-  "id": "eb063e4518a53c88802bf53c18528e8caa983d858162defe57e8b1d7ad07de3c",
+  "id": "ce972f9491a2268228a90111758fc70caf0df897d57c2a20b436021bbb6b4f69",
   "pubkey": "34decc3681764daa5132ca5fac8052d0db91b4d9bef3b5dfa7fa001bcadf9f89",
   "created_at": 1793325600,
   "kind": 7715,
@@ -403,8 +442,8 @@ The example day has four receipts and a log padded to 8 leaves (production pads 
     ["date", "2026-10-29"],
     ["e", "6e6de4463518d8806d3787cbd89991db6c45d9eb26e4781600111e9f7c831f47", "wss://relay.goonerspay.example", "prev"]
   ],
-  "content": "{\"date\":\"2026-10-29\",\"log\":\"goonerspay-settlement-v1\",\"padding\":\"dummy leaves to a multiple of 8 (production: 4096)\",\"prev\":\"6e6de4463518d8806d3787cbd89991db6c45d9eb26e4781600111e9f7c831f47\",\"root\":\"b24afc52bb20430f5d0773bb12facd5ee78294cbc5b64302de3d74c97f8511df\",\"tree_size\":8,\"v\":1}",
-  "sig": "9903de718ffe9438ab7463fa4396f6f1220f564df36b99f15591181e25fdcaffb5e3c0df7d9fc36987430fa0da5e6624c6313caa7190d2ab3972aa2d54b16833"
+  "content": "{\"date\":\"2026-10-29\",\"log\":\"goonerspay-settlement-v1\",\"padding\":\"dummy leaves to a multiple of 8 (production: 4096)\",\"prev\":\"6e6de4463518d8806d3787cbd89991db6c45d9eb26e4781600111e9f7c831f47\",\"root\":\"8041bc764fe60daad1eb50c27fe2367a8a24fd7478d88ce0c6b064f3d0713ee5\",\"tree_size\":8,\"v\":1}",
+  "sig": "f2fc2d315ef6c999a26cd98e4cd4ac0125249e4f7203a58465246d07f780eb6cab774ae48e59741280a9468c2efde9e6384ef9514567d3dd42eaa780c21eb1de"
 }
 ```
 
@@ -412,25 +451,25 @@ Proof that receipt `ff0385…8ee2` is in the statement, and that the statement i
 
 ```json
 {
-  "receipt_event_id": "ff03851857ec49e831e63ce49a5b0ccb445983b0353c74e2a9a0f1df7ec68ee2",
+  "receipt_event_id": "18c003bb828009aa68df274084fb0bcca8de200d8b6c3908fa4bf2aeed447bd8",
   "statement_inclusion": {
     "leaf_index": 0,
     "tree_size": 4,
     "audit_path": [
-      "308c2b57d5ff75c8bf1849d919e89ba1a46f7132d3c243a0c12d1f7db3cbbd82",
-      "01ed95bad1f07050998fd6ea8d45305e67c432ff94d9903de11f9db7679aa681"
+      "879609922a1efeee501561a1089633d69051e17de80fdbe92328d060c68fdddc",
+      "c1905e041b740bcd54e20405de88279b7741a809d6b24aa39cf912266e4ba61f"
     ],
-    "root": "463dc56ba1bc78981866a4d2547a795344fd12098e0183df733f040034fa3b7f"
+    "root": "6fb0c3b023b9d8f4b8cecd9c529ba34aee4103b9ebb88711ffd74d4f9eb8e9fe"
   },
   "transparency_inclusion": {
     "leaf_index": 2,
     "tree_size": 8,
     "audit_path": [
-      "05a70f10e2a8fc6603244b649ed4214cc67323627cfb38a33ec92f24afc067fc",
-      "3d43f25db17bbdffff91fc6933da03edb86e89dc5a7ddaea3d29c40daf2ec330",
+      "334dbeca655f15009e2f80a644348699d3820640d684c92d22fb47640f3c41e1",
+      "62724ab6d9e7820ec3692090fb00a047f5214a1998b03455f0b7e7a703b27426",
       "b03715f2093cc2a4ecec42a18e7e15dbbbe21949878595988274dc429800d022"
     ],
-    "root": "b24afc52bb20430f5d0773bb12facd5ee78294cbc5b64302de3d74c97f8511df"
+    "root": "8041bc764fe60daad1eb50c27fe2367a8a24fd7478d88ce0c6b064f3d0713ee5"
   }
 }
 ```
@@ -528,7 +567,7 @@ strfry is chosen because it is a mature C++ relay with LMDB storage, built-in ne
 | Accepted kinds | Top level: 0 (the platform inbox key's own profile), 1059, 21059, 10002, 10050, 7710, 7715, 7716, 17710, 17711, 37710. Kinds 13, 14 and 7711–7714 are accepted only *inside* gift wraps; published bare, they are rejected so private data cannot leak by mistake |
 | Writes | From the platform's own network (`RELAYS`): any accepted kind. A gift wrap is signed by a one-time key, so its author cannot tell the platform from anyone else; a relay outside that network can ask who is writing (NIP-42), and the platform logs in with its inbox key. On the public address (`RELAYS_PUBLIC`): authorized merchant devices may write 7710, 37710, 17710/17711 (root) and 1059/21059 addressed to platform or merchant keys. Anyone else: rejected |
 | Reads of 1059 / 21059 | Only by a NIP-42-authenticated client whose pubkey equals the wrap's `p` tag. The claim page authenticates *as* the claim key |
-| Public reads | 7715, 7716, 17710, 17711, 37710, 7710 (public requests) |
+| Public reads | 7715, 7716, 17710, 17711, 37710, and a 7710 a shop chooses to publish itself (the platform sends none) |
 | Limits | 64 KiB per event; per-pubkey rate limits; per-IP connection limits; NIP-13 proof of work required for unauthenticated publishing to the public mirror |
 | Retention on relays | 1059 receipt wraps: 13 months (claim wraps 90 days). Statements: 13 months. 7715 roots: forever. 7716 heads: until they expire, after 31 days. Archive: 10 years, which covers Brazilian financial-record retention with margin |
 
@@ -585,7 +624,8 @@ sequenceDiagram
 | Relay reads receipts | NIP-44 v2 encryption, gift wrap (random author key, messages to merchants carry a random date of the last 2 days, per NIP-59; receipts use real time because they must arrive in seconds) |
 | Relay learns who pays whom | Claim keys are one-time. Merchant wraps go to the root key, which is public anyway. Customers' own npubs appear only if the customer opts in |
 | Forged receipts or statements | BIP-340 signatures by keys pinned in the app and published via NIP-05. Signing keys live only inside an attested Nitro Enclave, sealed by KMS under an enclave-measurement policy ([04 §4.2](04-serverless-backend.md#42-key-management)) |
-| Replay of payment requests | Unique IDs; NIP-40 `expiration`; the platform accepts each `request_id` once |
+| Replay of payment requests | A link that is paid once has one open charge at a time and takes one payment, whoever opens it; NIP-40 `expiration` |
+| A shop that passes for another | The page and the profile show the trade name, CNPJ and city the platform checked, never what the event says. Names that pass for the platform or a bank cannot be had, a name never goes to a second shop, and operations can take one away (§4.5) |
 | Relay censorship or outage | Three providers plus merchant-chosen relays. The ledger and HTTPS APIs as fallback |
 | Device clone | Fork detection in the journal chain (§7.1), after which the phone neither sells by card nor sends money; attestation; one session for each device key: a copy that logs in puts the phone out within a minute |
 | Stolen phone, unlocked | Money leaves only with a step-up: the device key signs that very request behind a finger, a face or the screen lock (§4.3). Any other phone, the partner or operations stops it at once (§4.2) |

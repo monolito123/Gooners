@@ -253,6 +253,8 @@ type Config struct {
 	// FormerTransparencyKeys (hex) signed the roots and heads from before the key was changed.
 	FormerTransparencyKeys []string
 	ClaimBase              string
+	// LinkBase is where payment links begin (docs/02 §4.8): /l on a public host of the platform.
+	LinkBase string
 
 	BootstrapTenant  string
 	BootstrapCapital int64
@@ -553,6 +555,9 @@ func Read() (*Config, error) {
 	c.TrustProxy = os.Getenv("TRUST_PROXY") == "true"
 	c.PublicURL = os.Getenv("PUBLIC_API_URL")
 	c.TerminalPublicURL = os.Getenv("PUBLIC_TERMINAL_URL")
+	if c.LinkBase = strings.TrimRight(os.Getenv("PAYMENT_LINK_BASE"), "/"); c.LinkBase == "" && c.PublicURL != "" {
+		c.LinkBase = strings.TrimRight(c.PublicURL, "/") + "/l"
+	}
 	if v := os.Getenv("MAX_PAYMENT_AMOUNT"); v != "" {
 		if c.MaxPaymentAmount, err = strconv.ParseInt(v, 10, 64); err != nil || c.MaxPaymentAmount <= 0 {
 			return nil, fmt.Errorf("config: MAX_PAYMENT_AMOUNT must be a positive number of centavos")
@@ -608,6 +613,9 @@ func (c *Config) Validate() error {
 	}
 	if strict && !strings.HasPrefix(c.PublicURL, "https://") {
 		return errors.New("config: PUBLIC_API_URL (https) is required outside the sandbox: app logins and DPoP proofs sign the exact URL")
+	}
+	if u, err := url.Parse(c.LinkBase); c.LinkBase != "" && (err != nil || u.Host == "" || u.Path != "/l" || u.RawQuery != "" || u.Fragment != "" || u.Scheme != "https" && (strict || u.Scheme != "http")) {
+		return errors.New("config: PAYMENT_LINK_BASE is https://<a public host of the platform>/l, where payment links begin")
 	}
 	// In every environment: a half-configured PSP connection fails at start, not at the first sale.
 	if c.PixBaseURL != "" && (c.PixTLS == nil || c.PixClientID == "" || c.PixKey == "") {

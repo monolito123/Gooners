@@ -311,7 +311,7 @@ func (p *Publisher) send(ctx context.Context, url string, events []*nostr.Event,
 			}
 		case asked:
 			delete(waiting, id)
-			if ok {
+			if ok || strings.HasPrefix(reason, "replaced:") { // it has a newer version already (NIP-01)
 				report(i, nil)
 				break
 			}

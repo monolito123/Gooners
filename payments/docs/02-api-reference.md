@@ -599,7 +599,7 @@ Sent by the MPoC SDK inside the merchant app to `terminal.goonerspay.example` ov
   "cvm": "no_cvm",
   "issuer_response": { "arpc_and_scripts": "910A1A2B3C4D5E6F70800000" },
   "receipt": {
-    "nostr_event_id": "ff03851857ec49e831e63ce49a5b0ccb445983b0353c74e2a9a0f1df7ec68ee2",
+    "nostr_event_id": "18c003bb828009aa68df274084fb0bcca8de200d8b6c3908fa4bf2aeed447bd8",
     "claim_qr": "https://r.goonerspay.example/c#k=ada9e69e2445b65e0739afcfe36455f0f2157c9c6edf9fbd3250f48f5408d163"
   },
   "settlement": { "mode": "instant", "merchant_discount": 414, "advance_fee": 0, "net_available": 12576, "settles_on": "2026-11-28" }
@@ -737,6 +737,57 @@ Every refund, same-day cancellation, MED return, chargeback and won chargeback i
 
 The CVC is used for one verification and never stored (PCI DSS v4.0.1 requirement 3.3.1.2).
 
+### 4.8 Payment links
+
+An address the shop sends to a customer, or prints. Who opens it sees the shop, what is paid for and the amount, and pays with Pix. Nobody signs in, and nothing has to be installed.
+
+`POST /v1/payment-links` makes one (`payments:write`, or a phone of the merchant's):
+
+```json
+{
+  "merchant_id": "mer_01JB8Z2K5D6F7G8H9J0K1M2N3P",
+  "title": "Assinatura de dezembro",
+  "amount": 4500
+}
+```
+
+```json
+{
+  "id": "plink_01JBK9V2X4Z6B8D0F2H4K6M8P0",
+  "object": "payment_link",
+  "merchant_id": "mer_01JB8Z2K5D6F7G8H9J0K1M2N3P",
+  "status": "open",
+  "url": "https://pay.goonerspay.example/l/cafe-aurora/assinatura-de-dezembro",
+  "title": "Assinatura de dezembro",
+  "amount": 4500,
+  "currency": "BRL",
+  "single_use": false,
+  "payments": { "count": 0, "amount": 0 },
+  "created_by": "device:dev_01JB9C4D5E6F7G8H9J0K1M2N3P",
+  "created_at": "2026-10-29T17:41:33Z"
+}
+```
+
+There are two kinds:
+
+| | A link | `"single_use": true` |
+|---|--------|----------------------|
+| Stands for | Something with a price | What one customer owes |
+| Is paid | By any number of customers, each with a charge of their own | Once: whoever opens it gets the same charge |
+| Its address | Made from the title (`…/assinatura-de-dezembro`, then `-2`) | Ten random characters, so that nobody finds it by trying |
+| Ends | When it is closed, or at `expires_at` | After seven days, or at `expires_at` |
+
+- **`status`** is `open`, `paid` (one that is paid once), `expired` or `closed`. `payments` adds up what was paid; money that went back later is not taken off.
+- **Each payment is a payment intent** with `payment_link_id`, `channel` `pix` and the link's title as its `description`. It ends, is refunded and has a receipt like any other Pix charge ([§4.4](#44-pix)), and its code can be paid for 30 minutes. You get `payment_intent.captured`, and `payment_link.paid` with the link's `id`, the `payment_intent_id` and the `amount`. The merchant gets a message too ([§8.8](#88-put-v1merchantsidnostr-notices)).
+- **Closing.** `POST /v1/payment-links/{id}/close` ends a link. Who already has a code may still pay it. The open charge of a link that is paid once is taken back at the bank; if the customer had just paid it, the answer is `409` and the link is `paid`.
+- **A price cannot be changed.** A customer may be looking at it. Close the link and make another.
+- **At most 300 customers pay one link at a time,** and one address of the internet begins few payments (`429` on the page, which then says to try again in a minute). So nobody can fill a link by pressing its button.
+- `GET /v1/payment-links` lists them ([§8.7](#87-lists)), `GET /v1/payment-links/{id}` is one.
+
+**The page.** `/l/{shop}/{link}` on the platform, in Portuguese, under the address in `PAYMENT_LINK_BASE`. Reading it opens no charge, because programs that show a preview of an address read it too; the button *Pagar com Pix* does. It shows what the shop itself made public: its trade name, CNPJ and city. It names who appears as the receiver in the customer's bank, warns that it never asks for a password, tells search engines to leave it out, and links to the signed receipt once the payment arrives. What it asks for (`POST …/payments`, `GET …/payments/{id}`) is not part of this API: a customer's payment can be read by who has its ID and nobody else.
+
+**Signed by a phone.** `PUT /v1/payment-links/{id}/event` takes the link as an event the phone's own key signed: kind 37710 for a link, which goes to the relays so that Nostr apps can show it, and kind 7710 for one that is paid once, which is on no relay ([03 §4.5](03-nostr-layer.md#45-a-shops-public-name-links-and-profile)). Either is at the link's address with `/event` behind it. A link works without it.
+
 ---
 
 ## 5. Disputes
@@ -775,7 +826,7 @@ The CVC is used for one verification and never stored (PCI DSS v4.0.1 requiremen
     },
     "device": { "platform": "android", "model": "Pixel 9", "integrity": { "verdict": "verified", "method": "android_key_attestation", "security_level": "strongbox" }, "risk_level": "low" },
     "journal": [{ "type": "auth_result", "at": "2026-10-29T17:42:11Z", "event_id": "a14d60ce8cf49c2c466a55a184869f29ef6954e6383144abe702bbec4c74e02b" }],
-    "nostr_receipt": { "event_id": "ff03851857ec49e831e63ce49a5b0ccb445983b0353c74e2a9a0f1df7ec68ee2", "sent_at": "2026-10-29T17:42:11Z", "opened_at": "2026-10-29T17:42:35Z" },
+    "nostr_receipt": { "event_id": "18c003bb828009aa68df274084fb0bcca8de200d8b6c3908fa4bf2aeed447bd8", "sent_at": "2026-10-29T17:42:11Z", "opened_at": "2026-10-29T17:42:35Z" },
     "earlier_sales": { "count": 3, "first_at": "2026-09-02T12:10:44Z", "last_at": "2026-10-21T18:03:09Z" }
   },
   "recommendation": "represent",
@@ -1335,6 +1386,7 @@ Every list answers `{ "object": "list", "data": [...], "has_more": true, "next_c
 |------|---------|
 | `GET /v1/payment-intents` | `merchant_id` (an app session sees its own merchant's only), `status`, `method` (`credit`, `debit`, `prepaid`, `card`, `pix`, `crypto`), `txid` (of a Pix charge, or of a static code), `from` and `to` (Brasília days the payment was created) |
 | `GET /v1/merchants` | `status` |
+| `GET /v1/payment-links` | `merchant_id` (an app session sees its own merchant's only), `status` |
 | `GET /v1/accounts/{id}/entries` | the cursor is the last entry's `id` (`jr_….2`: its journal and place in it) |
 | `GET /v1/webhook-endpoints` | none; never shows secrets. `DELETE /v1/webhook-endpoints/{id}` stops an endpoint for good: it stays listed, `disabled`, with its history |
 | `GET /v1/disputes`, `/v1/risk/reviews`, `/v1/settlements`, `/v1/compliance/cases`, `/v1/compliance/screenings`, `/v1/travel-rule/messages` | as their sections say |
@@ -1446,6 +1498,48 @@ Sales go on. It ends when the root key signs a list without the phone, or brings
 
 **Coming back.** A stopped phone does not bring itself back, not even the owner's with its root key: whoever stole it could. It comes back as a new phone comes in, with a newer list that names it, sent from another phone of the merchant's or with your key ([§8.3](#83-post-v1merchantsiddevices)), or with a new enrollment code ([§8.2](#82-enrolling-a-phone)). It keeps its ID and its terminal.
 
+### 8.11 What a shop shows of itself
+
+`GET /v1/merchants/{id}/public-profile` (`merchants:write`, or the merchant's own app session):
+
+```json
+{
+  "object": "public_profile",
+  "merchant_id": "mer_01JB8Z2K5D6F7G8H9J0K1M2N3P",
+  "name": "cafe-aurora",
+  "links_url": "https://pay.goonerspay.example/l/cafe-aurora",
+  "profile": {
+    "v": 1,
+    "display_name": "Café Aurora",
+    "nip05": "cafe-aurora@api.goonerspay.example",
+    "cnpj": "12.345.678/0001-95",
+    "city": "São Paulo",
+    "methods": ["card_present", "pix", "payment_link"],
+    "receipts": {
+      "relays": ["wss://relay.goonerspay.example", "wss://relay2.goonerspay.example"],
+      "signer": "efdc9ee499d020d1fd772e619bf637377a9384624aaf4830e3b2740f84ff15f6"
+    }
+  },
+  "published": {
+    "event_id": "8999e87464d7b73ac7e4b00bcc48628a2a805e29549b37070d64d111284850e1",
+    "at": "2026-10-29T12:12:20Z",
+    "current": true
+  }
+}
+```
+
+**The public name** begins the addresses of the shop's payment links. The first link gives it one, made from the trade name (`cafe-aurora`, or `cafe-aurora-2` when another shop has that). `PUT` with a name of 3 to 30 small letters, digits and hyphens changes it:
+
+```json
+{ "name": "aurora-centro" }
+```
+
+- Addresses made with an earlier name go on working, printed ones too. That is why no other shop ever gets a name somebody had, and why a shop has at most five; it can go back to one of its own.
+- `409` says that the name is taken. A name customers would take for the platform's or a bank's answers `422`.
+- Operations can take away a name that passes for somebody else ([runbook §4.22](../integration/operations-runbook.md#422-a-public-name-that-passes-for-somebody-else)). Its addresses stop at once, and the shop's links go on under a name such as `loja-7k2m`.
+
+**The profile** is for customers who use Nostr. `profile` is exactly what the platform knows to be so. The owner's phone signs it with the root key, as the content of a kind 17711 event with the tags of [03 §4.5](03-nostr-layer.md#45-a-shops-public-name-links-and-profile), and sends it as `PUT` with `{ "event": { … } }`. It goes to the relays, and from then on `/.well-known/nostr.json?name=cafe-aurora` answers with the root key, so any Nostr app can check that the address is the shop's. `published.current` turns false when something in it changes, such as the name: sign it again. `DELETE` stops answering for the address (`204`); the name and the links stay.
+
 ## 9. Settlements and proofs
 
 `GET /v1/settlements/{id}`:
@@ -1464,11 +1558,11 @@ Sales go on. It ends when the root key signs a list without the phone, or brings
   "net": 38857,
   "transaction_count": 4,
   "statement": {
-    "nostr_event_id": "145febedae15bde34a2cb47ad1de473ee0e410605fb14ee9d5b3fe9fe5723f50",
-    "merkle_root": "463dc56ba1bc78981866a4d2547a795344fd12098e0183df733f040034fa3b7f",
+    "nostr_event_id": "21d9678ba31f3f0100b0290c3f139d62696d9c0dce4d5552a8797c263e7de847",
+    "merkle_root": "6fb0c3b023b9d8f4b8cecd9c529ba34aee4103b9ebb88711ffd74d4f9eb8e9fe",
     "leaf_count": 4
   },
-  "transparency": { "log_date": "2026-10-29", "root_event_id": "eb063e4518a53c88802bf53c18528e8caa983d858162defe57e8b1d7ad07de3c" }
+  "transparency": { "log_date": "2026-10-29", "root_event_id": "ce972f9491a2268228a90111758fc70caf0df897d57c2a20b436021bbb6b4f69" }
 }
 ```
 
@@ -1482,25 +1576,25 @@ A merchant's day is closed after 01:00 in Brasília: the platform builds every m
 
 ```json
 {
-  "receipt_event_id": "ff03851857ec49e831e63ce49a5b0ccb445983b0353c74e2a9a0f1df7ec68ee2",
+  "receipt_event_id": "18c003bb828009aa68df274084fb0bcca8de200d8b6c3908fa4bf2aeed447bd8",
   "statement_inclusion": {
     "leaf_index": 0,
     "tree_size": 4,
     "audit_path": [
-      "308c2b57d5ff75c8bf1849d919e89ba1a46f7132d3c243a0c12d1f7db3cbbd82",
-      "01ed95bad1f07050998fd6ea8d45305e67c432ff94d9903de11f9db7679aa681"
+      "879609922a1efeee501561a1089633d69051e17de80fdbe92328d060c68fdddc",
+      "c1905e041b740bcd54e20405de88279b7741a809d6b24aa39cf912266e4ba61f"
     ],
-    "root": "463dc56ba1bc78981866a4d2547a795344fd12098e0183df733f040034fa3b7f"
+    "root": "6fb0c3b023b9d8f4b8cecd9c529ba34aee4103b9ebb88711ffd74d4f9eb8e9fe"
   },
   "transparency_inclusion": {
     "leaf_index": 2,
     "tree_size": 8,
     "audit_path": [
-      "05a70f10e2a8fc6603244b649ed4214cc67323627cfb38a33ec92f24afc067fc",
-      "3d43f25db17bbdffff91fc6933da03edb86e89dc5a7ddaea3d29c40daf2ec330",
+      "334dbeca655f15009e2f80a644348699d3820640d684c92d22fb47640f3c41e1",
+      "62724ab6d9e7820ec3692090fb00a047f5214a1998b03455f0b7e7a703b27426",
       "b03715f2093cc2a4ecec42a18e7e15dbbbe21949878595988274dc429800d022"
     ],
-    "root": "b24afc52bb20430f5d0773bb12facd5ee78294cbc5b64302de3d74c97f8511df"
+    "root": "8041bc764fe60daad1eb50c27fe2367a8a24fd7478d88ce0c6b064f3d0713ee5"
   }
 }
 ```
@@ -1564,8 +1658,9 @@ Receivers must reject timestamps more than 5 minutes old, compare signatures in 
 | Event | When |
 |-------|------|
 | `payment_intent.requires_action` | 3DS challenge, Pix QR shown |
-| `payment_intent.authorized` / `.captured` / `.failed` / `.canceled` | State transitions (§4.1). `.captured` is also the first you hear of a Pix to a static code (§4.4). `.canceled` carries the `reason`, when there is one: the caller's, `expired` or `compliance` |
+| `payment_intent.authorized` / `.captured` / `.failed` / `.canceled` | State transitions (§4.1). `.captured` is also the first you hear of a Pix to a static code (§4.4), and of a payment through a link (`payment_link_id`, §4.8). `.canceled` carries the `reason`, when there is one: the caller's, `expired` or `compliance` |
 | `payment_intent.late_payment` | A Pix arrived after its payment had ended, and goes back to the payer: `amount`, `end_to_end_id` and `cause` (`canceled`, `paid_twice`) (§4.4) |
+| `payment_link.paid` | A customer paid a link (§4.8): its `id`, the `payment_intent_id` and the `amount`. Each payment of a link sends one |
 | `refund.succeeded` / `.failed` | Refund outcome |
 | `dispute.opened` / `.won` / `.lost` | A chargeback arrived; how it ended ([01 §7](01-acquiring-engine.md#7-disputes-and-chargebacks)). `.opened` carries the `status`: `represented` when the platform has already answered it, because the money had gone back |
 | `dispute.evidence_due_soon` | Half, and later four fifths, of the time to answer a dispute have passed (§5) |
@@ -2022,6 +2117,10 @@ An invalid payload or an address that is not the platform's answers `{"status": 
 | POST | `/v1/payment-intents/{id}/confirm` | api | `payments:write` | Key | 3DS, Pix, crypto |
 | POST | `/v1/payment-intents/{id}/capture` | api | `payments:write` | Key | |
 | POST | `/v1/payment-intents/{id}/cancel` | api | `payments:write` | Key | Reversal |
+| POST · GET | `/v1/payment-links` | api | `payments:write` · `payments:read`, or the merchant's session | Key · Yes | An address where a customer pays ([§4.8](#48-payment-links)) |
+| GET | `/v1/payment-links/{id}` | api | `payments:read` or the merchant's session | Yes | With what was paid through it |
+| POST | `/v1/payment-links/{id}/close` | api | `payments:write` or the merchant's session | Key | |
+| PUT | `/v1/payment-links/{id}/event` | api | the merchant's session | Yes | The link signed by the phone: kind 37710 or 7710 |
 | POST | `/v1/terminal/authorizations` | terminal | terminal cert | STAN | CDE |
 | POST | `/v1/refunds` | api | `refunds:write` or an app session | Key | App sessions refund their own merchant's sales |
 | GET | `/v1/refunds/{id}` | api | `payments:read` | Yes | |
@@ -2045,6 +2144,7 @@ An invalid payload or an address that is not the platform's answers `{"status": 
 | POST · GET | `/v1/merchants` | api | `merchants:write` | Key · Yes | Create; list, newest first |
 | GET | `/v1/merchants/{id}` | api | `merchants:write` or the merchant's session | Yes | |
 | PUT · DELETE | `/v1/merchants/{id}/nostr-notices` | api | `merchants:write` | Yes | Tells the merchant what happens, at its own Nostr address ([§8.8](#88-put-v1merchantsidnostr-notices)) |
+| GET · PUT · DELETE | `/v1/merchants/{id}/public-profile` | api | `merchants:write` or the merchant's session | Yes | Its public name, and the profile its root key signed ([§8.11](#811-what-a-shop-shows-of-itself)) |
 | POST | `/v1/merchants/{id}/devices` | api | `merchants:write` or the owner's session | Key | Root-signed kind 17710 |
 | GET | `/v1/merchants/{id}/devices` | api | `merchants:write` or the merchant's session | Yes | Its phones, and who stopped the others |
 | POST | `/v1/merchants/{id}/devices/{device}/revoke` | api | `merchants:write`, or the merchant's session with a `Step-Up` | Key | Stops a lost phone at once ([§8.10](#810-stopping-a-phone)) |
@@ -2057,7 +2157,7 @@ An invalid payload or an address that is not the platform's answers `{"status": 
 | POST | `/v1/terminals/{id}/revoke` | api | `merchants:write` | Key | Audited |
 | GET | `/v1/settlements` · `/{id}` · `/{id}/statement` · `/{id}/proofs/{receipt_event_id}` | api | `settlements:read` | Yes | App sessions see their own merchant |
 | GET | `/v1/transparency/{date}` | api | none (public) | Yes | The day's kind 7715 root |
-| GET | `/.well-known/nostr.json` | api | none (public, any origin) | Yes | NIP-05: the receipts, transparency and inbox keys and the relays; the receipt claim page (`/c`) checks receipts against it |
+| GET | `/.well-known/nostr.json` | api | none (public, any origin) | Yes | NIP-05: the receipts, transparency and inbox keys and the relays, and by its name a shop whose profile is out; the receipt claim page (`/c`) checks receipts against it |
 | POST · GET | `/v1/terminal/journal` | api | app session | Yes | The device's kind 7714 journal; answers `missing` ranges and forks |
 | GET | `/v1/payment-intents/{id}/receipt` | api | `payments:read` or the merchant's session | Yes | The signed receipt (kind 7711) and what changed the sale since (kind 7712) |
 | GET | `/v1/payment-intents/{id}/journal` | api | `payments:read` | Yes | The devices' signed entries about a payment |

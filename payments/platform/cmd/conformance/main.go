@@ -294,6 +294,42 @@ func main() {
 
 	v["journal"] = map[string]any{"device_role": "merchant-device-android", "root_role": "merchant-root", "entries": chain}
 
+	// What a shop signs for everybody (docs/03 §4.5), made of what the API says: a phone signs its payment
+	// links, the root key its profile.
+	platform := testKey("platform-receipts")
+	var links, profiles []map[string]any
+	for i, l := range []payments.PaymentLink{
+		{ID: "plink_01JBK9V2X4Z6B8D0F2H4K6M8P0", Title: "Cappuccino", Amount: 990, URL: "cappuccino"},
+		{ID: "plink_01JBK9W4Y6A8C0E2G4J6M8P0R2", Title: "Encomenda: bolo de aniversário", Amount: 12990, URL: "k7m2q9x4tz", SingleUse: true, ExpiresAt: "2026-11-05T17:42:10Z"},
+		{ID: "plink_01JBK9X5Z7B9D1F3H5K7M9P1R3", Title: `Festa "junina" \ 2ª edição`, Amount: 123456789, URL: "festa-junina-2-edicao-2", ExpiresAt: "2027-07-01T02:59:59Z"},
+		{ID: "plink_01JBK9Y6A8C0E2G4J6M8P0R2T4", Title: "Bala", Amount: 5, URL: "bala"},
+	} {
+		l.Object, l.MerchantID, l.Status, l.Currency = "payment_link", "mer_01JB8Z2K5D6F7G8H9J0K1M2N3P", "open", "BRL"
+		l.URL, l.CreatedBy, l.CreatedAt = "https://pay.goonerspay.example/l/cafe-aurora/"+l.URL, "device:dev_01JB8ZC3E4F5G6H7J8K9M0N1P2", "2026-10-29T12:12:20Z"
+		ev, err := l.Unsigned(root.PubHex)
+		must(err)
+		ev.CreatedAt = 1793275940
+		var a [32]byte
+		copy(a[:], det(fmt.Sprintf("payment-link/%d", i)))
+		must(ev.Sign(device, &a))
+		links = append(links, map[string]any{"link": l, "aux": hex.EncodeToString(a[:]), "event": ev})
+	}
+	for i, p := range []payments.ProfileContent{
+		{DisplayName: "Café Aurora", NIP05: "cafe-aurora@api.goonerspay.example", CNPJ: "12.345.678/0001-95", City: "São Paulo", Methods: []string{"card_present", "pix", "payment_link"},
+			Receipts: payments.ProfileReceipts{Relays: []string{"wss://relay.goonerspay.example", "wss://relay2.goonerspay.example"}}},
+		{DisplayName: `Zé "do" Pão`, NIP05: "loja-x7k2@api.goonerspay.example", Methods: []string{}, Receipts: payments.ProfileReceipts{Relays: []string{}}},
+	} {
+		p.V, p.Receipts.Signer = 1, platform.PubHex
+		ev, err := p.Unsigned()
+		must(err)
+		ev.CreatedAt = 1793275940
+		var a [32]byte
+		copy(a[:], det(fmt.Sprintf("profile/%d", i)))
+		must(ev.Sign(root, &a))
+		profiles = append(profiles, map[string]any{"profile": p, "aux": hex.EncodeToString(a[:]), "event": ev})
+	}
+	v["public_events"] = map[string]any{"device_role": "merchant-device-android", "root_role": "merchant-root", "links": links, "profiles": profiles}
+
 	// The on-device fraud model (docs/07 §3): its weights and scores, which the platform
 	// recomputes from the signal codes.
 	all := make([]string, 0, len(risk.DeviceWeights))

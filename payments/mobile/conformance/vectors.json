@@ -797,6 +797,271 @@
       "words": "todo domingo às 12:15, o que passar de R$ 200,00 vai para a chave Pix CNPJ 00.000.000/E08G-12, se der pelo menos R$ 100,00"
     }
   ],
+  "public_events": {
+    "device_role": "merchant-device-android",
+    "links": [
+      {
+        "aux": "63dac1f8e9cb578b63eeec35b836f0f71a0c2d5ed0b5a98185b67ee3f5e9ecbb",
+        "event": {
+          "id": "cab27abd0042a10b98013d3353f0a0e7d4a6e9968dd31b56e36f399f3fe39e30",
+          "pubkey": "6a22e43cc9bdbefad7f47cfa31d2b4daa4a1762445b644305b8d9a90fb7edfe2",
+          "created_at": 1793275940,
+          "kind": 37710,
+          "tags": [
+            [
+              "d",
+              "cappuccino"
+            ],
+            [
+              "title",
+              "Cappuccino"
+            ],
+            [
+              "price",
+              "9.90",
+              "BRL"
+            ],
+            [
+              "merchant",
+              "f8a0ec16b67563d55336c381b5703960ef8b379c1e1a6ad2824efd26f1cfbfb0"
+            ]
+          ],
+          "content": "{\"amount\":{\"currency\":\"BRL\",\"exponent\":2,\"value\":990},\"checkout_url\":\"https://pay.goonerspay.example/l/cafe-aurora/cappuccino\",\"methods\":[\"pix\"],\"title\":\"Cappuccino\",\"v\":1}",
+          "sig": "95c030ca39e32cde53590e3876318c639ed08fa1399b1b71f65bb49de214d58e299d56efd72c7b63d8b11b4433b58d473ad8ce437977e98e9679fd10055011c2"
+        },
+        "link": {
+          "id": "plink_01JBK9V2X4Z6B8D0F2H4K6M8P0",
+          "object": "payment_link",
+          "merchant_id": "mer_01JB8Z2K5D6F7G8H9J0K1M2N3P",
+          "status": "open",
+          "url": "https://pay.goonerspay.example/l/cafe-aurora/cappuccino",
+          "title": "Cappuccino",
+          "amount": 990,
+          "currency": "BRL",
+          "single_use": false,
+          "payments": {
+            "count": 0,
+            "amount": 0
+          },
+          "created_by": "device:dev_01JB8ZC3E4F5G6H7J8K9M0N1P2",
+          "created_at": "2026-10-29T12:12:20Z"
+        }
+      },
+      {
+        "aux": "1d30c838df3df0dbc436578a6c2cef43b74ae3fbfd2ab54e267b3da86869632a",
+        "event": {
+          "id": "1308d4f49a8d565910f14ba2c07be490ec0da1d78e1aa724e02273e9b807f90e",
+          "pubkey": "6a22e43cc9bdbefad7f47cfa31d2b4daa4a1762445b644305b8d9a90fb7edfe2",
+          "created_at": 1793275940,
+          "kind": 7710,
+          "tags": [
+            [
+              "merchant",
+              "f8a0ec16b67563d55336c381b5703960ef8b379c1e1a6ad2824efd26f1cfbfb0"
+            ],
+            [
+              "expiration",
+              "1793900530"
+            ]
+          ],
+          "content": "{\"amount\":{\"currency\":\"BRL\",\"exponent\":2,\"value\":12990},\"checkout_url\":\"https://pay.goonerspay.example/l/cafe-aurora/k7m2q9x4tz\",\"description\":\"Encomenda: bolo de aniversário\",\"expires_at\":\"2026-11-05T17:42:10Z\",\"methods\":[\"pix\"],\"request_id\":\"plink_01JBK9W4Y6A8C0E2G4J6M8P0R2\",\"v\":1}",
+          "sig": "d2ab82af1f0a7b52eb0c54d8344e3ba89c39d39ba4d1b6754150ccbfe060928d78913a1dd8fc8c78ff9b1a7a84a510a1da41dcafa7fd518906f1c09ba9b2bf6b"
+        },
+        "link": {
+          "id": "plink_01JBK9W4Y6A8C0E2G4J6M8P0R2",
+          "object": "payment_link",
+          "merchant_id": "mer_01JB8Z2K5D6F7G8H9J0K1M2N3P",
+          "status": "open",
+          "url": "https://pay.goonerspay.example/l/cafe-aurora/k7m2q9x4tz",
+          "title": "Encomenda: bolo de aniversário",
+          "amount": 12990,
+          "currency": "BRL",
+          "single_use": true,
+          "expires_at": "2026-11-05T17:42:10Z",
+          "payments": {
+            "count": 0,
+            "amount": 0
+          },
+          "created_by": "device:dev_01JB8ZC3E4F5G6H7J8K9M0N1P2",
+          "created_at": "2026-10-29T12:12:20Z"
+        }
+      },
+      {
+        "aux": "55c5d0bc0fd47c47d452b0842f501d8006a88ba205a2103d268eddb443bf06fd",
+        "event": {
+          "id": "e89a9358ef3dd8b30444c828583e0bbbfcdcb51c003b0cf776cbe39511580855",
+          "pubkey": "6a22e43cc9bdbefad7f47cfa31d2b4daa4a1762445b644305b8d9a90fb7edfe2",
+          "created_at": 1793275940,
+          "kind": 37710,
+          "tags": [
+            [
+              "d",
+              "festa-junina-2-edicao-2"
+            ],
+            [
+              "title",
+              "Festa \"junina\" \\ 2ª edição"
+            ],
+            [
+              "price",
+              "1234567.89",
+              "BRL"
+            ],
+            [
+              "merchant",
+              "f8a0ec16b67563d55336c381b5703960ef8b379c1e1a6ad2824efd26f1cfbfb0"
+            ],
+            [
+              "expiration",
+              "1814410799"
+            ]
+          ],
+          "content": "{\"amount\":{\"currency\":\"BRL\",\"exponent\":2,\"value\":123456789},\"checkout_url\":\"https://pay.goonerspay.example/l/cafe-aurora/festa-junina-2-edicao-2\",\"methods\":[\"pix\"],\"title\":\"Festa \\\"junina\\\" \\\\ 2ª edição\",\"v\":1}",
+          "sig": "30dbfe67c559fa679811c641a3a31a8bb80cc503f27a5498c7c2cd6ff073fed551a80a0fb623bdbcea689006e9b0d572d037aa99021ceefc0a228c09fc0c15c9"
+        },
+        "link": {
+          "id": "plink_01JBK9X5Z7B9D1F3H5K7M9P1R3",
+          "object": "payment_link",
+          "merchant_id": "mer_01JB8Z2K5D6F7G8H9J0K1M2N3P",
+          "status": "open",
+          "url": "https://pay.goonerspay.example/l/cafe-aurora/festa-junina-2-edicao-2",
+          "title": "Festa \"junina\" \\ 2ª edição",
+          "amount": 123456789,
+          "currency": "BRL",
+          "single_use": false,
+          "expires_at": "2027-07-01T02:59:59Z",
+          "payments": {
+            "count": 0,
+            "amount": 0
+          },
+          "created_by": "device:dev_01JB8ZC3E4F5G6H7J8K9M0N1P2",
+          "created_at": "2026-10-29T12:12:20Z"
+        }
+      },
+      {
+        "aux": "e2a46b82a05485c225b21b7ac7930dd3c1f439d518a3bd44d396ab04666a1d56",
+        "event": {
+          "id": "066ba7e93f406576a54ea8fd0a9e428bcd77ca1624217599a28c6cfa12c03198",
+          "pubkey": "6a22e43cc9bdbefad7f47cfa31d2b4daa4a1762445b644305b8d9a90fb7edfe2",
+          "created_at": 1793275940,
+          "kind": 37710,
+          "tags": [
+            [
+              "d",
+              "bala"
+            ],
+            [
+              "title",
+              "Bala"
+            ],
+            [
+              "price",
+              "0.05",
+              "BRL"
+            ],
+            [
+              "merchant",
+              "f8a0ec16b67563d55336c381b5703960ef8b379c1e1a6ad2824efd26f1cfbfb0"
+            ]
+          ],
+          "content": "{\"amount\":{\"currency\":\"BRL\",\"exponent\":2,\"value\":5},\"checkout_url\":\"https://pay.goonerspay.example/l/cafe-aurora/bala\",\"methods\":[\"pix\"],\"title\":\"Bala\",\"v\":1}",
+          "sig": "6b8662c4986ff54865b2cad22d390ab2513abb2fbdfcbebda07891cde8547cdc227e7001a521c384bb54a09377690a1695e35cb642a1b1ced00dbcfa4f48e290"
+        },
+        "link": {
+          "id": "plink_01JBK9Y6A8C0E2G4J6M8P0R2T4",
+          "object": "payment_link",
+          "merchant_id": "mer_01JB8Z2K5D6F7G8H9J0K1M2N3P",
+          "status": "open",
+          "url": "https://pay.goonerspay.example/l/cafe-aurora/bala",
+          "title": "Bala",
+          "amount": 5,
+          "currency": "BRL",
+          "single_use": false,
+          "payments": {
+            "count": 0,
+            "amount": 0
+          },
+          "created_by": "device:dev_01JB8ZC3E4F5G6H7J8K9M0N1P2",
+          "created_at": "2026-10-29T12:12:20Z"
+        }
+      }
+    ],
+    "profiles": [
+      {
+        "aux": "bf8f2df8d5408d06440e878739a96451220519fd6ff3ebe70ac3f5803f56f07d",
+        "event": {
+          "id": "8999e87464d7b73ac7e4b00bcc48628a2a805e29549b37070d64d111284850e1",
+          "pubkey": "f8a0ec16b67563d55336c381b5703960ef8b379c1e1a6ad2824efd26f1cfbfb0",
+          "created_at": 1793275940,
+          "kind": 17711,
+          "tags": [
+            [
+              "v",
+              "1"
+            ],
+            [
+              "relay",
+              "wss://relay.goonerspay.example"
+            ],
+            [
+              "relay",
+              "wss://relay2.goonerspay.example"
+            ]
+          ],
+          "content": "{\"city\":\"São Paulo\",\"cnpj\":\"12.345.678/0001-95\",\"display_name\":\"Café Aurora\",\"methods\":[\"card_present\",\"pix\",\"payment_link\"],\"nip05\":\"cafe-aurora@api.goonerspay.example\",\"receipts\":{\"relays\":[\"wss://relay.goonerspay.example\",\"wss://relay2.goonerspay.example\"],\"signer\":\"efdc9ee499d020d1fd772e619bf637377a9384624aaf4830e3b2740f84ff15f6\"},\"v\":1}",
+          "sig": "fb45065a141a58b82443aec65a92de95caf2e733b0c8120ee55d83150f486702a3d24918e9a5c581109dc9d5b9ba1ac25127dbd972ad66f9077bc74cffcace1f"
+        },
+        "profile": {
+          "v": 1,
+          "display_name": "Café Aurora",
+          "nip05": "cafe-aurora@api.goonerspay.example",
+          "cnpj": "12.345.678/0001-95",
+          "city": "São Paulo",
+          "methods": [
+            "card_present",
+            "pix",
+            "payment_link"
+          ],
+          "receipts": {
+            "relays": [
+              "wss://relay.goonerspay.example",
+              "wss://relay2.goonerspay.example"
+            ],
+            "signer": "efdc9ee499d020d1fd772e619bf637377a9384624aaf4830e3b2740f84ff15f6"
+          }
+        }
+      },
+      {
+        "aux": "2c58c2f3cbfe3b5d77141de9d587d666956f70e0c3bae7bd0ae8791136c35bf0",
+        "event": {
+          "id": "198c29a859e57e7f4f224d0d5e34942e8485fe7020e1cbce8eb4c8d3dd5e010b",
+          "pubkey": "f8a0ec16b67563d55336c381b5703960ef8b379c1e1a6ad2824efd26f1cfbfb0",
+          "created_at": 1793275940,
+          "kind": 17711,
+          "tags": [
+            [
+              "v",
+              "1"
+            ]
+          ],
+          "content": "{\"city\":\"\",\"display_name\":\"Zé \\\"do\\\" Pão\",\"methods\":[],\"nip05\":\"loja-x7k2@api.goonerspay.example\",\"receipts\":{\"relays\":[],\"signer\":\"efdc9ee499d020d1fd772e619bf637377a9384624aaf4830e3b2740f84ff15f6\"},\"v\":1}",
+          "sig": "239341f223ba64519eaab50303350549ff6e6e9667f7b63934912bd9084c46eabad6e7ec6e12050e67ff8ffee937af1bf97aaad54371bc6ce5b5876fa2af1812"
+        },
+        "profile": {
+          "v": 1,
+          "display_name": "Zé \"do\" Pão",
+          "nip05": "loja-x7k2@api.goonerspay.example",
+          "city": "",
+          "methods": [],
+          "receipts": {
+            "relays": [],
+            "signer": "efdc9ee499d020d1fd772e619bf637377a9384624aaf4830e3b2740f84ff15f6"
+          }
+        }
+      }
+    ],
+    "root_role": "merchant-root"
+  },
   "spki_pins": [
     {
       "bits": 256,
