@@ -1,7 +1,9 @@
 name: goonersPAY platform (Go)
 
 on:
+  # Só no ramo principal: num PR já roda o pull_request, e com os dois cada envio rodava tudo em dobro.
   push:
+    branches: [main, claude/gooners-interactive-website-xszyfd]
     paths: ['payments/platform/**', 'payments/nostr/examples/**', 'payments/mobile/conformance/**', 'payments/docs/02-api-reference.md', 'payments/api/openapi.yaml', 'payments/tools/check-responses.mjs', 'payments/tools/sbom.mjs', '.github/workflows/payments-platform.yml']
   pull_request:
     paths: ['payments/platform/**', 'payments/nostr/examples/**', 'payments/mobile/conformance/**', 'payments/docs/02-api-reference.md', 'payments/api/openapi.yaml', 'payments/tools/check-responses.mjs', 'payments/tools/sbom.mjs', '.github/workflows/payments-platform.yml']

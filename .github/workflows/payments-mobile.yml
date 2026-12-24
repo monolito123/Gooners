@@ -1,7 +1,9 @@
 name: goonersPAY mobile (Android, iOS)
 
 on:
+  # Só no ramo principal: num PR já roda o pull_request, e com os dois cada envio rodava tudo em dobro.
   push:
+    branches: [main, claude/gooners-interactive-website-xszyfd]
     paths: ['payments/mobile/**', 'payments/platform/**', 'payments/nostr/examples/**', 'payments/design/**', 'payments/docs/02-api-reference.md', 'payments/tools/sbom.mjs', '.github/workflows/payments-mobile.yml']
   pull_request:
     paths: ['payments/mobile/**', 'payments/platform/**', 'payments/nostr/examples/**', 'payments/design/**', 'payments/docs/02-api-reference.md', 'payments/tools/sbom.mjs', '.github/workflows/payments-mobile.yml']
@@ -45,7 +47,11 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      # O Maven Central limita os endereços que pedem demais, e os do CI estão entre eles. Sem isto,
+      # só o ramo principal guarda o que baixou, e cada execução de um PR começa do zero.
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+        with:
+          cache-read-only: false
 
       - name: Wrapper do Gradle íntegro
         uses: gradle/actions/wrapper-validation@ed408507eac070d1f99cc633dbcf757c94c7933a # v4

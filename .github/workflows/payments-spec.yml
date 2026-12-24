@@ -1,7 +1,9 @@
 name: goonersPAY spec (verificação)
 
 on:
+  # Só no ramo principal: num PR já roda o pull_request, e com os dois cada envio rodava tudo em dobro.
   push:
+    branches: [main, claude/gooners-interactive-website-xszyfd]
     paths: ['payments/**', '.github/workflows/payments-spec.yml']
   pull_request:
     paths: ['payments/**', '.github/workflows/payments-spec.yml']
