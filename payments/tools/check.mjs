@@ -616,6 +616,30 @@ if (existsSync(vecFile) && webDirs.length) {
     && verify('sha256', Buffer.from((await web.signatureBase(sent, own.id, s.created)).base), { key: createPublicKey(web.pem(spki)), dsaEncoding: 'ieee-p1363' }, value(h)), "a browser's key signs, and its public half exports as PEM");
 }
 
+// ---------------------------------------------------------------- 6h. What the builds download
+// Each build stops at a file that is not the recorded one (05 §4.1). Here: that nothing is left out of the records.
+const workflowDir = join(root, '..', '.github', 'workflows');
+if (existsSync(workflowDir) && existsSync(join(root, 'mobile'))) {
+  section('6h. What the builds download');
+  const text = (...path) => readFileSync(join(root, ...path), 'utf8');
+  const borrowed = readdirSync(workflowDir).filter((f) => f.startsWith('payments-')).flatMap((f) => [...readFileSync(join(workflowDir, f), 'utf8').matchAll(/uses: (.+)$/gm)].map((m) => `${f}: ${m[1]}`));
+  const loose = borrowed.filter((u) => !/@[0-9a-f]{40} # v\d/.test(u));
+  check(borrowed.length > 0 && !loose.length, `the ${borrowed.length} steps CI borrows are pinned to commits` + loose.map((u) => '\n' + u).join(''));
+  const images = [...text('platform', 'Dockerfile').matchAll(/^FROM (\S+)/gm)].map((m) => m[1]).filter((i) => /[/:]/.test(i));
+  check(images.length === 2 && images.every((i) => /:[^@]+@sha256:[0-9a-f]{64}$/.test(i)), "the platform's base images are pinned by digest");
+  const pins = JSON.parse(text('mobile', 'ios', 'Package.resolved')).pins;
+  const packages = [...text('mobile', 'ios', 'Package.swift').matchAll(/\.package\(url: "([^"]+)", (\w+): "([^"]+)"\)/g)];
+  check(packages.length > 0 && packages.every(([, url, how, version]) => how === 'exact' && pins.some((p) => p.location === url && p.state.version === version)) && pins.every((p) => /^[0-9a-f]{40}$/.test(p.state.revision)),
+    'every Swift package is an exact version, recorded with its commit');
+  const toml = text('mobile', 'android', 'gradle', 'libs.versions.toml');
+  const versions = Object.fromEntries([...toml.matchAll(/^(\w+) = "([^"]+)"$/gm)].map((m) => [m[1], m[2]]));
+  const hashes = text('mobile', 'android', 'gradle', 'verification-metadata.xml');
+  const libraries = [...toml.matchAll(/module = "([^:"]+):([^"]+)", version\.ref = "(\w+)"/g)].map(([, group, name, ref]) => `<component group="${group}" name="${name}" version="${versions[ref]}">`);
+  const unrecorded = libraries.filter((l) => !hashes.includes(l));
+  check(libraries.length > 0 && !unrecorded.length && hashes.includes('<verify-metadata>true</verify-metadata>') && [...hashes.matchAll(/<artifact name="[^"]+">\s*(\S+)/g)].every((m) => m[1] === '<sha256'),
+    `the ${libraries.length} Android libraries we name have their hashes recorded` + unrecorded.map((l) => '\n' + l).join(''));
+}
+
 // ---------------------------------------------------------------- 6d. Web console formats and charts
 // format.js holds the console's amount parsers and its sales chart model: the same rules and
 // cases as Money.parseReais and Today in the Kotlin and Swift cores (TodayTest, TodayTests).

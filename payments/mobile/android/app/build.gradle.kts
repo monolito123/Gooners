@@ -1,3 +1,7 @@
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+import org.gradle.api.artifacts.result.ResolvedComponentResult
+import org.gradle.api.artifacts.result.ResolvedDependencyResult
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -74,4 +78,43 @@ dependencies {
     implementation(libs.zxing.core)
     implementation(libs.zxing.embedded) // the owner's phone reads a new phone's npub QR
     implementation(libs.play.integrity) // a Play Integrity token with each card sale
+}
+
+/**
+ * What the release app is made of (docs/05 §4.1): one line per module, the app first, each followed by
+ * the modules it uses. payments/tools/sbom.mjs turns it into the release's component list.
+ */
+abstract class ReleaseComponents : DefaultTask() {
+    @get:Input abstract val app: Property<String>
+    @get:Input abstract val root: Property<ResolvedComponentResult>
+    @get:OutputFile abstract val list: RegularFileProperty
+
+    @TaskAction
+    fun write() {
+        val uses = linkedMapOf(app.get() to sortedSetOf<String>())
+        val seen = hashSetOf(root.get())
+        val next = ArrayDeque(seen)
+        while (next.isNotEmpty()) {
+            val module = next.removeFirst()
+            val into = uses.getOrPut(name(module)) { sortedSetOf() } // :core is part of the app, not a component of its own
+            for (used in module.dependencies.filterIsInstance<ResolvedDependencyResult>().filter { !it.isConstraint }.map { it.selected }) {
+                if (name(used) != name(module)) into += name(used)
+                if (seen.add(used)) next += used
+            }
+        }
+        list.get().asFile.writeText(uses.entries.joinToString("") { (module, needs) -> (listOf(module) + needs).joinToString(" ") + "\n" })
+    }
+
+    private fun name(c: ResolvedComponentResult) = (c.id as? ModuleComponentIdentifier)?.run { "$group:$module:$version" } ?: app.get()
+}
+
+androidComponents {
+    onVariants(selector().withBuildType("release")) { variant ->
+        tasks.register<ReleaseComponents>("releaseComponents") {
+            description = "Writes down the modules the release app is made of."
+            app = "${android.defaultConfig.applicationId}:${android.defaultConfig.versionName}"
+            root = variant.runtimeConfiguration.incoming.resolutionResult.rootComponent
+            list = layout.buildDirectory.file("outputs/components.txt")
+        }
+    }
 }

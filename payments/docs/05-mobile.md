@@ -633,5 +633,36 @@ The App Attest key does not survive deleting the app, though iOS keeps the keych
 | Staged rollout | 1% → 5% → 20% → 100%, gated on crash-free sessions ≥ 99.8% and authorization success | Phased release (7 days), same gates |
 | Kill switch | By app build and card SDK version: no card sales, or update to go on ([§2.4](#24-attestation-and-device-integrity)) | Same |
 | Privacy | No analytics SDKs inside checkout. Crash reports scrubbed of amounts and IDs. No advertising IDs | Privacy manifest declared. Same scrubbing |
-| Supply chain | Dependency verification (Gradle verification metadata), SBOM per release | SwiftPM pinned revisions, SBOM per release |
+| Supply chain | Every library checked against its recorded hash, a list of components (SBOM) per release ([§4.1](#41-what-a-release-is-made-of)) | Packages pinned to their commits, a list of components (SBOM) per release |
 | Store compliance | Play's Financial Services policy declarations | App Store guidelines for payments; the Tap to Pay entitlement |
+
+### 4.1 What a release is made of
+
+**A build takes what was recorded, or stops.** Somebody who gets a changed library into a repository, or moves a version to other code, does not get it into a release:
+
+| What the builds download | Held to | Recorded in |
+|--------------------------|---------|-------------|
+| Android libraries and build plugins, with their descriptions | The SHA-256 of every file | `mobile/android/gradle/verification-metadata.xml` |
+| Gradle | The SHA-256 of the distribution; CI checks the wrapper's own file | `gradle-wrapper.properties` |
+| Swift packages | The commit of each version. The app's Xcode project gets the same record when it is generated | `mobile/ios/Package.resolved` |
+| Go modules of the platform | `go.sum`, which Go compares with its public log of checksums | `platform/go.sum` |
+| The platform's base images | Their digests | `platform/Dockerfile` |
+| Steps CI borrows, and XcodeGen | The commit of each; the SHA-256 of the download | `.github/workflows/payments-*.yml` |
+
+The tools of this specification have their own record (`tools/package-lock.json`). None of them goes into a release.
+
+**Changing an Android library.** Change its version in `gradle/libs.versions.toml`, then let Gradle record what it downloads:
+
+```bash
+cd payments/mobile/android
+./gradlew --write-verification-metadata sha256 :core:test :app:assembleDebug :app:assembleRelease :app:lintDebug
+git diff gradle/verification-metadata.xml   # only what you expected? Then delete the old versions' entries
+```
+
+Gradle records `aapt2`, the one build tool that differs between systems, only for the system it runs on. When the Android Gradle plugin changes, add the hashes of the other two from Google's repository.
+
+**Every build says what is in it.** `tools/sbom.mjs` writes a list in the CycloneDX format for the platform's image, the Android app and the iPhone app. It asks the builds, not the files that say what was wanted: Go's record inside each binary, the modules Gradle put into the release, the packages Swift resolved. Each component has its version, its hash and the components that use it. The same commit gives the same list. CI keeps them with the build (`components-platform`, `components-android`, `components-ios`): store each release's lists beside the release.
+
+**Known vulnerabilities stop a build.** `govulncheck` follows the platform's code to the functions it really calls. For the apps, `tools/sbom.mjs vulnerable` sends the names and versions of their components to [osv.dev](https://osv.dev), and nothing else. It answers for old lists too, so one command says whether a release already in the stores is affected ([runbook §4.21](../integration/operations-runbook.md#421-a-vulnerability-in-a-component)).
+
+The release image holds two programs, `platform` and `signer`. The simulators are only in the sandbox's image.

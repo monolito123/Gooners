@@ -2,6 +2,8 @@
 #   docker compose up --build
 #   docker compose exec platform platform apikey -tenant 00000000-0000-4000-8000-000000000001
 # The keys below are DEVELOPMENT keys for the sandbox only.
+x-sandbox: &sandbox { context: ., target: sandbox }
+
 services:
   postgres:
     image: postgres:16.10
@@ -14,16 +16,16 @@ services:
       retries: 30
 
   pki:
-    build: .
+    build: *sandbox
     entrypoint: ["/usr/local/bin/devpki", "-out", "/pki"]
     volumes: ["pki:/pki"]
 
   schemesim:
-    build: .
+    build: *sandbox
     entrypoint: ["/usr/local/bin/schemesim", "-listen", ":8583", "-late-delay", "3s"]
 
   pixsim:
-    build: .
+    build: *sandbox
     depends_on:
       pki: { condition: service_completed_successfully }
     entrypoint:
@@ -42,12 +44,12 @@ services:
   # The sandbox's Nostr relay: receipts are published to it, and the claim page a sale's QR
   # opens (http://localhost:8080/c#k=…) reads them from it as the claim key (NIP-42).
   relaysim:
-    build: .
+    build: *sandbox
     entrypoint: ["/usr/local/bin/relaysim", "-listen", ":7447"]
     ports: ["7447:7447"]
 
   platform:
-    build: .
+    build: *sandbox
     depends_on:
       postgres: { condition: service_healthy }
       pki: { condition: service_completed_successfully }

@@ -56,6 +56,8 @@ go test -race ./...         # unit, integration and end-to-end tests; starts a t
 docker compose up --build   # sandbox stack on http://localhost:8080
 ```
 
+`docker build .` makes the release image: `platform` and `signer`, without the simulators, on a base image pinned by digest. `node ../tools/sbom.mjs platform Dockerfile <binaries>` lists what is in it ([05 §4.1](../docs/05-mobile.md#41-what-a-release-is-made-of)).
+
 With PostgreSQL installed and no Docker, `DATABASE_URL=postgres://… go run ./cmd/smoke` builds every binary, starts them as separate processes with a fresh dev PKI, and drives a tap, a decline, a Pix payment over the PSP's mTLS webhook, and a payout. It then checks the ledger. With `-serve FILE` it keeps the whole stack running after the checks and writes the API URL, a partner API key, a merchant and the sandbox's card key to `FILE`, for the mobile apps' integration tests ([`../mobile`](../mobile)).
 
 Talking to the sandbox:

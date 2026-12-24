@@ -472,6 +472,22 @@ It answers how many copies are on their way; the running platform sends them. A 
 
 **One copy that never arrives** while others do: `last_error` in the table `nostr_deliveries` says what the relays answered. For a merchant's messages (role `notice`), the relays are the ones its partner named: ask the partner to name others.
 
+### 4.21 A vulnerability in a component
+
+It comes as a build that fails (`govulncheck`, or the apps' check against osv.dev), or as news about a library.
+
+1. **Is it in a release?** Ask the lists kept with the releases ([05 §4.1](../docs/05-mobile.md#41-what-a-release-is-made-of)), not today's code:
+
+```bash
+node payments/tools/sbom.mjs vulnerable releases/*/goonerspay-android.cdx.json   # everything osv.dev knows about them
+grep -l '"name": "okhttp-android"' releases/*/*.cdx.json                        # which releases have one library
+```
+
+2. **Is the code used?** For the platform, `make vuln` names the function and the path to it. For the apps, read the advisory. A flaw in code nobody calls waits for the next release.
+3. **Fix it.** Update the component and its record, and release. Nothing in production is patched by hand.
+4. **The phones.** Once the fixed app is in the stores, stop the versions before it if the flaw reaches card data, keys or money ([§4.16](#416-stopping-a-compromised-version)): first card sales, then the whole version.
+5. Write down what was affected, from when to when. If personal or card data may have been read, tell the sponsor and the data-protection officer the same day: both have deadlines of their own.
+
 ## 5. Reconciliation exceptions
 
 The back-office (*Conciliação*) and `platform recon-exceptions` list the open ones. Close each with what was done (*Marcar como resolvida*, or `recon-resolve`); moving money (`recon-allocate`) stays in the command:
