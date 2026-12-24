@@ -89,6 +89,9 @@ func (s *Service) SetMerchantStatus(ctx context.Context, tenantID, merchantID, t
 			if _, err := tx.Exec(ctx, `UPDATE terminals SET status = 'revoked', revoked_at = now(), revoked_reason = 'merchant closed' WHERE tenant_id = $1 AND merchant_id = $2 AND status IN ('active', 'frozen')`, tenantID, m.ID); err != nil {
 				return err
 			}
+			if _, err := s.endSchedules(ctx, tx, `merchant_id = $3`, ScheduleMerchantClosed, "", m.ID); err != nil {
+				return err
+			}
 		}
 		if err := audit(ctx, tx, tenantID, actor, "merchant.status", m.ID, map[string]string{"from": from, "to": to, "reason": reason}); err != nil {
 			return err

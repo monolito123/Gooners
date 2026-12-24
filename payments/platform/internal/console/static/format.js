@@ -34,6 +34,17 @@ export function parseShares(s) {
   return n >= 1 && n <= 1_000_000 ? n : null;
 }
 
+/** A CPF or CNPJ as the API takes it: no punctuation, a CNPJ's letters in capitals. */
+export const taxId = (s) => s.replace(/[^0-9a-z]/gi, '').toUpperCase();
+
+/** A Pix key as the API takes it, from what people type: a phone without its country is a Brazilian one. */
+export function typedKey(type, s) {
+  if (type === 'cpf' || type === 'cnpj') return taxId(s);
+  if (type !== 'phone') return s.trim();
+  const digits = s.replace(/\D/g, '');
+  return digits && (s.trim().startsWith('+') || digits.length > 11 ? '+' : '+55') + digits;
+}
+
 // ---------------------------------------------------------------- the sales charts
 // The same functions as Today in the Kotlin and Swift cores, with the same test cases
 // (payments/tools/check.mjs): one chart model for a day by hour and a period by day.
@@ -56,6 +67,36 @@ const STOPPED_BY = { root_key: 'retirado pelo dono', device: 'parado por outro a
 /** A phone's state as a word, a chip tone and, for one that no longer sells, who stopped it. */
 export const phoneState = (d) => (d.status === 'active' ? ['Vende', 'ok', '']
   : ['Parado', '', d.revoked_by === 'device' && d.revoked_by_device === d.id ? 'saiu pelo próprio app' : STOPPED_BY[d.revoked_by] || '']);
+
+const brl = (c) => (c / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+const WEEKLY = ['toda segunda-feira', 'toda terça-feira', 'toda quarta-feira', 'toda quinta-feira', 'toda sexta-feira', 'todo sábado', 'todo domingo'];
+
+/** What a standing payout does (docs/02 §7.3), in the sentence the platform and both apps write too. */
+export function standingWords({ frequency, weekday, day, time, keep, minimum, destination: { key_type: type, key } }) {
+  const when = frequency === 'weekly' ? WEEKLY[weekday - 1] : frequency === 'monthly' ? `todo mês, no dia ${day}${day > 28 ? ' (ou no último dia do mês)' : ''},` : 'todo dia';
+  const to = type === 'cnpj' ? key.replace(/^(..)(...)(...)(....)(..)$/, 'CNPJ $1.$2.$3/$4-$5') : type === 'cpf' ? key.replace(/^(...)(...)(...)(..)$/, 'CPF $1.$2.$3-$4')
+    : type === 'phone' ? 'do telefone ' + key : key;
+  return `${when} às ${time}, ${keep ? `o que passar de ${brl(keep)}` : 'todo o saldo disponível'} vai para a chave Pix ${to}${minimum > 100 ? `, se der pelo menos ${brl(minimum)}` : ''}`;
+}
+
+const SKIPPED = {
+  below_minimum: 'o saldo não dava para um saque',
+  payouts_frozen: 'as saídas de dinheiro da loja estavam paradas',
+  merchant_not_active: 'a loja estava com restrições',
+};
+/** What became of a standing payout's last date. */
+export function standingRun({ at, result, reason, amount }, when) {
+  if (result === 'skipped') return `Em ${when(at)}, nada saiu: ${SKIPPED[reason] || reason}.`;
+  return `Em ${when(at)}, o saque de ${brl(amount)} ${result === 'paid' ? 'caiu na conta.' : result === 'processing' ? 'saiu, e falta a resposta do banco.' : 'não foi feito, e o valor voltou para o saldo.'}`;
+}
+
+const ENDED = {
+  device_revoked: 'o celular que o programou não fala mais pela loja. Programe de novo, se ainda quiser.',
+  destination_refused: 'o banco não aceitou os últimos três. Confira a chave Pix e programe de novo.',
+  merchant_closed: 'a loja foi encerrada.',
+};
+/** Why a standing payout ended, when nobody asked for it; '' when somebody did. */
+export const standingEnd = (p) => (ENDED[p?.ended_reason] ? `O saque programado parou: ${ENDED[p.ended_reason]}` : '');
 
 /** Whole-percent shares adding up to exactly 100 (largest remainder), in the order given. */
 export function shares(parts) {

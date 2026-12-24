@@ -44,6 +44,7 @@ type Payout struct {
 	Rail          string `json:"rail"`
 	EndToEndID    string `json:"end_to_end_id,omitempty"`
 	QuoteID       string `json:"quote_id"`
+	ScheduleID    string `json:"schedule_id,omitempty"` // the standing payout it is one of
 	FailureReason string `json:"failure_reason,omitempty"`
 	FailureDetail string `json:"failure_detail,omitempty"` // in the bank's words
 	CreatedAt     string `json:"created_at"`
@@ -59,9 +60,9 @@ func (s *Service) GetPayout(ctx context.Context, tenantID, id string) (*Payout, 
 	p := &Payout{ID: id, Object: "payout", Currency: s.cfg.Currency, Rail: "pix", tenant: tenantID}
 	var to []byte
 	var ended *time.Time
-	err := s.pool.QueryRow(ctx, `SELECT p.merchant_id, p.quote_id, p.amount, p.status, COALESCE(p.e2e_id, ''), COALESCE(p.reason, ''), COALESCE(p.detail, ''), p.created_at, p.ended_at, q.destination
+	err := s.pool.QueryRow(ctx, `SELECT p.merchant_id, p.quote_id, COALESCE(p.schedule_id, ''), p.amount, p.status, COALESCE(p.e2e_id, ''), COALESCE(p.reason, ''), COALESCE(p.detail, ''), p.created_at, p.ended_at, q.destination
 		FROM payouts p JOIN payout_quotes q ON q.id = p.quote_id WHERE p.tenant_id = $1 AND p.id = $2`, tenantID, id).
-		Scan(&p.MerchantID, &p.QuoteID, &p.Amount, &p.Status, &p.EndToEndID, &p.FailureReason, &p.FailureDetail, &p.askedAt, &ended, &to)
+		Scan(&p.MerchantID, &p.QuoteID, &p.ScheduleID, &p.Amount, &p.Status, &p.EndToEndID, &p.FailureReason, &p.FailureDetail, &p.askedAt, &ended, &to)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -165,15 +166,25 @@ func (s *Service) ExecutePayout(ctx context.Context, tenantID, quoteID string, b
 			return nil, err
 		}
 	}
-	// The wallet is debited together with the payout's row: from here on it is paid or given back.
-	id, net := ids.New("po"), amount-fees
-	_, err = s.postAlso(ctx, tenantID, "payout:"+id, "payout_send", id, ledger.PayoutSend(merchantID, net, 0), func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `INSERT INTO payouts (id, tenant_id, merchant_id, quote_id, amount, status, created_at) VALUES ($1, $2, $3, $4, $5, 'processing', $6)`,
-			id, tenantID, merchantID, quoteID, net, s.cfg.Now()); err != nil {
-			return err
-		}
-		return audit(ctx, tx, tenantID, by.Actor, "payout.order", id, by.detail(map[string]any{"merchant_id": merchantID, "amount": net}))
+	return s.pay(ctx, tenantID, merchantID, amount-fees, func(ctx context.Context, tx pgx.Tx, id string) error {
+		return s.keepPayout(ctx, tx, id, tenantID, merchantID, quoteID, "", amount-fees, by)
 	})
+}
+
+// keepPayout writes down a payout, and who ordered it.
+func (s *Service) keepPayout(ctx context.Context, tx pgx.Tx, id, tenantID, merchantID, quoteID, scheduleID string, net int64, by Order) error {
+	if _, err := tx.Exec(ctx, `INSERT INTO payouts (id, tenant_id, merchant_id, quote_id, schedule_id, amount, status, created_at) VALUES ($1, $2, $3, $4, NULLIF($5, ''), $6, 'processing', $7)`,
+		id, tenantID, merchantID, quoteID, scheduleID, net, s.cfg.Now()); err != nil {
+		return err
+	}
+	return audit(ctx, tx, tenantID, by.Actor, "payout.order", id, by.detail(map[string]any{"merchant_id": merchantID, "amount": net}))
+}
+
+// pay debits the wallet together with what keep writes, the payout's row for one: from there on it
+// is paid or given back. Then it has the bank pay it.
+func (s *Service) pay(ctx context.Context, tenantID, merchantID string, net int64, keep func(ctx context.Context, tx pgx.Tx, id string) error) (*Payout, error) {
+	id := ids.New("po")
+	_, err := s.postAlso(ctx, tenantID, "payout:"+id, "payout_send", id, ledger.PayoutSend(merchantID, net, 0), func(ctx context.Context, tx pgx.Tx) error { return keep(ctx, tx, id) })
 	if err != nil {
 		return nil, err
 	}
@@ -219,9 +230,13 @@ func (s *Service) concludePayout(ctx context.Context, p *Payout, res pixout.Resu
 // returns p as it is then, which another answer may have decided first.
 func (s *Service) endPayout(ctx context.Context, p *Payout, status string, res pixout.Result, reason string) (*Payout, error) {
 	key, typ, lines := "payout-done:"+p.ID, "payout_confirm", outflowConfirmed(p.Amount)
-	data, text := map[string]any{"id": p.ID, "merchant_id": p.MerchantID, "amount": p.Amount}, "o saque de "+reais(p.Amount)+" caiu na conta."
+	data, what := map[string]any{"id": p.ID, "merchant_id": p.MerchantID, "amount": p.Amount}, "o saque de "+reais(p.Amount)
+	if p.ScheduleID != "" {
+		data["schedule_id"], what = p.ScheduleID, "o saque programado de "+reais(p.Amount)
+	}
+	text := what + " caiu na conta."
 	if status == PayoutFailed {
-		text = "o saque de " + reais(p.Amount) + " não deu certo, e o valor voltou para o seu saldo."
+		text = what + " não deu certo, e o valor voltou para o seu saldo."
 		key, typ, lines = "payout-failed:"+p.ID, "payout_returned", ledger.PayoutReturned(p.MerchantID, p.Amount)
 		data["reason"] = reason
 	}
@@ -239,7 +254,10 @@ func (s *Service) endPayout(ctx context.Context, p *Payout, status string, res p
 		if tag.RowsAffected() == 0 {
 			return errEnded
 		}
-		return s.tell(ctx, tx, p.tenant, p.MerchantID, "payout."+status, data, text)
+		if err := s.tell(ctx, tx, p.tenant, p.MerchantID, "payout."+status, data, text); err != nil || p.ScheduleID == "" {
+			return err
+		}
+		return s.scheduleOutcome(ctx, tx, p.ScheduleID, reason)
 	})
 	if err != nil && !errors.Is(err, errEnded) {
 		return nil, err

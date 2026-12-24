@@ -82,6 +82,7 @@ An API key is a secret that travels with every request, and such secrets leak: i
 | Request | Why |
 |---------|-----|
 | `POST /v1/payouts`, `POST /v1/crypto/withdrawals`, `POST /v1/international/payouts` | The money leaves the platform |
+| `POST /v1/payout-schedules` | It says where the money goes from then on |
 | `POST /v1/transfers` | It goes to another merchant |
 | `POST /v1/merchants/{id}/enrollment-codes` | The code lets in a phone, which can send money too |
 
@@ -135,7 +136,7 @@ The ID is the key's fingerprint, so both sides compute it. Before operations reg
 
 A refused request did nothing, and its answer is not kept under the `Idempotency-Key`. Sign a retry anew, with the same key and a new `created`: it gets the first answer again ([§1.4](#14-idempotency)). So does a copy of a signed request that somebody else sends, which moves nothing a second time.
 
-**What stays.** The audit trail keeps, with each payout, withdrawal, payment abroad, transfer and enrollment code, who ordered it, the text that was signed and the signature. The text has the body's digest and not the body, which can name people: keep your requests if you may have to show later what you ordered. For a phone it keeps the signed confirmation ([§3.2](#32-post-v1authnostr-merchant-apps)).
+**What stays.** The audit trail keeps, with each payout, standing payout, withdrawal, payment abroad, transfer and enrollment code, who ordered it, the text that was signed and the signature. The text has the body's digest and not the body, which can name people: keep your requests if you may have to show later what you ordered. For a phone it keeps the signed confirmation ([§3.2](#32-post-v1authnostr-merchant-apps)).
 
 The web console signs too, with a key it makes in the browser (*Chaves de assinatura*). Nobody can read its private half, not even the page. The browser forgets it when the site's data are erased; then make another and have it registered.
 
@@ -282,7 +283,7 @@ Every later request carries `Authorization: DPoP <session_token>` and a `DPoP` h
 
 The server checks, in order: the event signature; `kind == 27235`; `created_at` within ±60 s; the `u` and `method` tags against the request; the `payload` hash against the body; that the event ID has not been seen before (a 120 s replay cache); and that the signing key is in the merchant's current device authorization list ([03 §4.2](03-nostr-layer.md#42-device-authorization)).
 
-**Somebody at the phone.** A session proves which phone is asking, not that anybody is there: a phone snatched while it was unlocked has one. So whatever sends money out of the merchant (`POST /v1/payouts`, `/v1/crypto/withdrawals` and `/v1/international/payouts`), and stopping another phone, also carries `Step-Up`: a NIP-98 event over this very request, as at login, with one more tag that names its `Idempotency-Key`. The device key signs it, and the phone unwraps that key only behind a finger, a face or the screen lock.
+**Somebody at the phone.** A session proves which phone is asking, not that anybody is there: a phone snatched while it was unlocked has one. So whatever sends money out of the merchant (`POST /v1/payouts`, `/v1/payout-schedules`, `/v1/crypto/withdrawals` and `/v1/international/payouts`), and stopping another phone, also carries `Step-Up`: a NIP-98 event over this very request, as at login, with one more tag that names its `Idempotency-Key`. The device key signs it, and the phone unwraps that key only behind a finger, a face or the screen lock.
 
 ```http
 POST /v1/payouts HTTP/2
@@ -1037,6 +1038,51 @@ A partner's server signs it ([§1.7](#17-signed-requests)); a phone sends a `Ste
 
 The answer is `paid`, or `failed` with the amount back in the balance, a `failure_reason` and, when the bank gives one, its own explanation in `failure_detail`: usually the destination key. When the bank does not answer in time it is `processing`. **Do not pay again**: the platform asks the bank every minute, and `GET /v1/payouts/{id}` or the webhook `payout.paid` or `payout.failed` says how it ended. A payout the bank never received is sent again for 25 minutes, with its ID as the idempotency key, so it is paid once. After that, or when the merchant may no longer move money out, the amount goes back to the balance (`not_received`, `canceled`).
 
+### 7.3 `POST /v1/payout-schedules`
+
+A standing payout: every day, week or month, all that the merchant's balance has above an amount goes to one Pix key. Like a payout, it is signed by a partner's server ([§1.7](#17-signed-requests)) or confirmed at the phone with a `Step-Up` ([§3.2](#32-post-v1authnostr-merchant-apps)).
+
+```json
+{
+  "account_id": "acc_01JB9SE77ER000000000000001",
+  "frequency": "weekly",
+  "weekday": 5,
+  "time": "18:00",
+  "keep": 50000,
+  "minimum": 10000,
+  "destination": { "type": "pix", "key_type": "cnpj", "key": "12345678000195" }
+}
+```
+
+```json
+{
+  "id": "psch_01JBK7M9N0P1Q2R3S4T5V6W7X8",
+  "object": "payout_schedule",
+  "merchant_id": "mer_01JB8Z2K5D6F7G8H9J0K1M2N3P",
+  "status": "active",
+  "frequency": "weekly",
+  "weekday": 5,
+  "time": "18:00",
+  "keep": 50000,
+  "minimum": 10000,
+  "currency": "BRL",
+  "destination": { "type": "pix", "key_type": "cnpj", "key": "12345678000195" },
+  "next_payout_at": "2026-10-30T21:00:00Z",
+  "created_by": "device:dev_01JB9T2M4N5P6Q7R8S9T0V1W2X",
+  "created_at": "2026-10-29T17:52:40Z"
+}
+```
+
+- **When.** `daily`; `weekly` with a `weekday`, 1 (Monday) to 7; or `monthly` with a `day`, 1 to 31, which in a shorter month is its last one. `time` is Brasília's. The payout goes out within minutes of it, on weekends and holidays too, as Pix does.
+- **How much.** Everything available above `keep`, which is 0 unless you say otherwise. Leave something for refunds, which take their money from the balance. Less than `minimum` (R$ 1,00) waits for the next date. No sale is advanced for it, so there is no fee.
+- **Once a date.** Each date sends one payout, an ordinary one with the `schedule_id`: `payout.paid` or `payout.failed` tells how it ended, and after a failure the money waits in the balance for the next date. Dates that passed while the platform was down are not made up: the next payout takes all there is.
+- **When nothing goes out.** `last_run` says why: `below_minimum`; `payouts_frozen`, while the merchant's money waits for its owner ([§8.10](#810-stopping-a-phone)) or for a new root key; `merchant_not_active`, while it is restricted.
+- **One per merchant.** A new one takes the place of the one before (`replaced`).
+- **It ends** with `POST /v1/payout-schedules/{id}/cancel`, which needs neither signature nor `Step-Up`: the money stays where it is. The platform ends it by itself when the bank refuses three payouts in a row (`destination_refused`); when the phone that set it up is stopped, or its key may have been copied (`device_revoked`), since whoever had it may have chosen the key; and when the merchant closes.
+- **The merchant is told** when it is set up, with the date, the amount kept and the key in full, and when it ends (`payout_schedule.created`, `payout_schedule.ended`).
+
+`GET /v1/payout-schedules` lists them, the newest first and the ended ones too: a merchant's with `merchant_id` or from its own phones, and all of yours without it. After a key of yours leaks, that is the list to read: what its holder set up goes on paying until you cancel it.
+
 ---
 
 ## 8. Merchants, devices and terminals
@@ -1522,7 +1568,8 @@ Receivers must reject timestamps more than 5 minutes old, compare signatures in 
 | `dispute.opened` / `.won` / `.lost` | A chargeback arrived; how it ended ([01 §7](01-acquiring-engine.md#7-disputes-and-chargebacks)). `.opened` carries the `status`: `represented` when the platform has already answered it, because the money had gone back |
 | `dispute.evidence_due_soon` | Half, and later four fifths, of the time to answer a dispute have passed (§5) |
 | `dispute.represented` | The merchant gave a dispute up, or its time ran out, and the platform contests what the customer had already got back (§5) |
-| `payout.paid` / `.failed` | What became of a payout (§7.2): `end_to_end_id`; or `reason`, with the amount in the balance again |
+| `payout.paid` / `.failed` | What became of a payout (§7.2): `end_to_end_id`; or `reason`, with the amount in the balance again. One of a standing payout carries its `schedule_id` |
+| `payout_schedule.created` / `.ended` | A standing payout was set up (`frequency`, `next_payout_at`, and the one it `replaces`), or ended for a `reason` (§7.3). If neither you nor your merchant set it up, cancel it at once |
 | `settlement.published` | Daily statement signed and published to Nostr |
 | `payment_method.updated` | Network token lifecycle update (new expiry, reissued card) |
 | `merchant.kyb.approved` / `.rejected` / `.action_required` | Onboarding: the merchant cleared KYB, was refused, or is in review with findings the partner can fix (`findings` as in the merchant's `kyb`) |
@@ -1991,6 +2038,8 @@ An invalid payload or an address that is not the platform's answers `{"status": 
 | POST | `/v1/payouts/quotes` | api | `payouts:write` | Key | |
 | POST | `/v1/payouts` | api | `payouts:write` | Key | Signed ([§1.7](#17-signed-requests)) |
 | GET | `/v1/payouts/{id}` | api | `accounts:read` | Yes | What became of it |
+| POST · GET | `/v1/payout-schedules` | api | `payouts:write` · `accounts:read` | Key · Yes | Standing payouts ([§7.3](#73-post-v1payout-schedules)). Setting one up is signed ([§1.7](#17-signed-requests)) |
+| POST | `/v1/payout-schedules/{id}/cancel` | api | `payouts:write` | Key | Ends one; the money stays |
 | POST · GET | `/v1/merchants` | api | `merchants:write` | Key · Yes | Create; list, newest first |
 | GET | `/v1/merchants/{id}` | api | `merchants:write` or the merchant's session | Yes | |
 | PUT · DELETE | `/v1/merchants/{id}/nostr-notices` | api | `merchants:write` | Yes | Tells the merchant what happens, at its own Nostr address ([§8.8](#88-put-v1merchantsidnostr-notices)) |

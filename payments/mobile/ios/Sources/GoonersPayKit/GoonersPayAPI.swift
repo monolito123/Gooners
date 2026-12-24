@@ -485,6 +485,22 @@ public final class GoonersPayAPI: Sendable {
         /// What became of a payout.
         public func payoutNow(_ id: String) async throws -> Payout { try await call("GET", "/v1/payouts/\(id)") }
 
+        /// The merchant's standing payout, or the last one it had; nil when it never had one.
+        public func standingPayout() async throws -> PayoutSchedule? {
+            let l: PayoutSchedules = try await call("GET", "/v1/payout-schedules?limit=1")
+            return l.data.first
+        }
+
+        /// Has the balance paid out by itself from now on, once somebody confirmed it on the phone. It takes the place of the one before.
+        public func schedulePayouts(_ terms: PayoutTerms) async throws -> PayoutSchedule {
+            var terms = terms
+            terms.accountId = session.accountId
+            return try await once("/v1/payout-schedules", body: encode(terms), present: true)
+        }
+
+        /// Ends a standing payout. The money stays in the balance, so nobody has to confirm it.
+        public func stopStandingPayout(_ id: String) async throws -> PayoutSchedule { try await once("/v1/payout-schedules/\(id)/cancel") }
+
         public func uploadJournal(_ entries: [NostrEvent]) async throws -> JournalStatus {
             try await call("POST", "/v1/terminal/journal", body: encode(JournalUpload(entries: entries)))
         }

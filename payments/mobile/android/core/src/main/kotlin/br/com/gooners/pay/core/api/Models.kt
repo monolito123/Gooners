@@ -1,10 +1,13 @@
 package br.com.gooners.pay.core.api
 
+import br.com.gooners.pay.core.Money
 import br.com.gooners.pay.core.auth.Jwk
 import br.com.gooners.pay.core.nostr.Event
+import br.com.gooners.pay.core.wording.Wording
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
+import java.util.Locale
 
 // The subset of payments/api/openapi.yaml the merchant app uses.
 
@@ -308,7 +311,19 @@ data class Entry(
 data class Entries(val data: List<Entry>, @SerialName("has_more") val hasMore: Boolean = false)
 
 @Serializable
-data class PixDestination(val type: String = "pix", @SerialName("key_type") val keyType: String, val key: String)
+data class PixDestination(val type: String = "pix", @SerialName("key_type") val keyType: String, val key: String) {
+    companion object {
+        /** A key as people type it: a CPF or CNPJ with its punctuation, a Brazilian phone without +55. */
+        fun typed(type: String, key: String): PixDestination {
+            val digits = key.filter { it in '0'..'9' }
+            return PixDestination(keyType = type, key = when (type) {
+                "cpf", "cnpj" -> key.uppercase().filter { it in '0'..'9' || it in 'A'..'Z' }
+                "phone" -> if (digits.isEmpty()) "" else (if (key.trim().startsWith("+") || digits.length > 11) "+" else "+55") + digits
+                else -> key.trim()
+            })
+        }
+    }
+}
 
 @Serializable
 data class QuoteRequest(
@@ -348,6 +363,64 @@ data class Payout(
     /** What the bank said about one it refused, in its own words. */
     @SerialName("failure_detail") val failureDetail: String? = null,
 )
+
+/** What a standing payout does (docs/02 §7.3): on each of its dates, all that the balance has above [keep] goes to one Pix key. */
+@Serializable
+data class PayoutTerms(
+    /** daily, weekly or monthly. */
+    val frequency: String,
+    /** Weekly: 1 is Monday, 7 Sunday. */
+    val weekday: Int? = null,
+    /** Monthly: a day of the month, or the last one of a shorter month. */
+    val day: Int? = null,
+    /** HH:MM, in Brasília. */
+    val time: String,
+    val keep: Long = 0,
+    val minimum: Long = LEAST,
+    val destination: PixDestination,
+    @SerialName("account_id") val accountId: String? = null,
+) {
+    companion object {
+        /** The least a standing payout sends unless it says otherwise. */
+        const val LEAST = 100L
+
+        /** What somebody filled in, as the platform takes it. Throws with the words for what is missing. */
+        fun typed(frequency: String, weekday: Int, day: String, hour: Int, minute: Int, keep: String, keyType: String, key: String, minimum: Long = LEAST): PayoutTerms {
+            val stays = if (keep.isBlank()) 0 else requireNotNull(Money.parseReais(keep)) { Wording.NOT_REAIS }.centavos
+            val on = if (frequency == "monthly") requireNotNull(day.trim().toIntOrNull()?.takeIf { it in 1..31 }) { Wording.NOT_A_DAY } else null
+            val to = PixDestination.typed(keyType, key)
+            require(to.key.isNotEmpty()) { Wording.NO_KEY }
+            return PayoutTerms(frequency, weekday.takeIf { frequency == "weekly" }, on, String.format(Locale.ROOT, "%02d:%02d", hour, minute), stays, minimum, to)
+        }
+    }
+}
+
+/** A merchant's standing payout, as the platform keeps it. */
+@Serializable
+data class PayoutSchedule(
+    val id: String,
+    val status: String,
+    val frequency: String,
+    val weekday: Int? = null,
+    val day: Int? = null,
+    val time: String,
+    val keep: Long = 0,
+    val minimum: Long = PayoutTerms.LEAST,
+    val destination: PixDestination,
+    @SerialName("next_payout_at") val nextPayoutAt: String? = null,
+    @SerialName("last_run") val lastRun: PayoutRun? = null,
+    @SerialName("ended_reason") val endedReason: String? = null,
+) {
+    val active: Boolean get() = status == "active"
+    val terms: PayoutTerms get() = PayoutTerms(frequency, weekday, day, time, keep, minimum, destination)
+}
+
+/** What became of a standing payout's last date: the payout's status, or skipped and the reason. */
+@Serializable
+data class PayoutRun(val at: String, val result: String, val reason: String? = null, val amount: Long = 0)
+
+@Serializable
+data class PayoutSchedules(val data: List<PayoutSchedule>)
 
 @Serializable
 data class JournalUpload(val entries: List<Event>)

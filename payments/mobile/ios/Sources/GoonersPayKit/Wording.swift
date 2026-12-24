@@ -386,6 +386,63 @@ public enum Wording {
         }
     }
 
+    private static let weekly = ["toda segunda-feira", "toda terça-feira", "toda quarta-feira", "toda quinta-feira", "toda sexta-feira", "todo sábado", "todo domingo"]
+
+    /// What a standing payout does (docs/02 §7.3), in the sentence the platform writes to the merchant too.
+    public static func standing(_ t: PayoutTerms) -> String {
+        let on = switch t.frequency {
+        case "weekly": weekly[(t.weekday ?? 1) - 1]
+        case "monthly": "todo mês, no dia \(t.day ?? 0)\((t.day ?? 0) > 28 ? " (ou no último dia do mês)" : ""),"
+        default: "todo dia"
+        }
+        let key = t.destination.key
+        let to = switch t.destination.keyType {
+        case "cnpj": key.replacingOccurrences(of: "^(..)(...)(...)(....)(..)$", with: "CNPJ $1.$2.$3/$4-$5", options: .regularExpression)
+        case "cpf": key.replacingOccurrences(of: "^(...)(...)(...)(..)$", with: "CPF $1.$2.$3-$4", options: .regularExpression)
+        case "phone": "do telefone \(key)"
+        default: key
+        }
+        return "\(on) às \(t.time), \(t.keep > 0 ? "o que passar de \(Money(t.keep).format())" : "todo o saldo disponível") vai para a chave Pix \(to)"
+            + (t.minimum > PayoutTerms.least ? ", se der pelo menos \(Money(t.minimum).format())" : "")
+    }
+
+    private static let skipped: [String: String] = [
+        "below_minimum": "o saldo não dava para um saque",
+        "payouts_frozen": "as saídas de dinheiro da loja estavam paradas",
+        "merchant_not_active": "a loja estava com restrições",
+    ]
+
+    /// What became of a standing payout's last date.
+    public static func standingRun(_ r: PayoutRun, zone: TimeZone = .current) -> String {
+        if r.result == "skipped" { return "Em \(moment(r.at, zone)), nada saiu: \(skipped[r.reason ?? ""] ?? r.reason ?? "")." }
+        let what = switch r.result {
+        case "paid": "caiu na conta."
+        case "processing": "saiu, e falta a resposta do banco."
+        default: "não foi feito, e o valor voltou para o saldo."
+        }
+        return "Em \(moment(r.at, zone)), o saque de \(Money(r.amount ?? 0).format()) " + what
+    }
+
+    private static let ended: [String: String] = [
+        "device_revoked": "o celular que o programou não fala mais pela loja. Programe de novo, se ainda quiser.",
+        "destination_refused": "o banco não aceitou os últimos três. Confira a chave Pix e programe de novo.",
+        "merchant_closed": "a loja foi encerrada.",
+    ]
+
+    /// Why a standing payout ended, when nobody asked for it; nil when somebody did, or it goes on.
+    public static func standingEnd(_ p: PayoutSchedule?) -> String? { ended[p?.endedReason ?? ""].map { "O saque programado parou: \($0)" } }
+
+    public static func standingNext(_ p: PayoutSchedule, zone: TimeZone = .current) -> String { "Próximo: \(moment(p.nextPayoutAt ?? "", zone))." }
+
+    /// What a standing payout is, before there is one; and what is asked before it is set up or stopped.
+    public static let standingIntro = "No dia e na hora escolhidos, o que estiver disponível sai sozinho por Pix. Nada é antecipado, então não há tarifa."
+    public static let standingLasts = "Vale até alguém parar ou trocar."
+    public static let standingStop = "Parar o saque programado? O dinheiro fica no saldo."
+
+    public static let notReais = "Digite o valor em reais, por exemplo 150,00."
+    public static let notADay = "Digite o dia do mês, de 1 a 31."
+    public static let noKey = "Digite a chave Pix."
+
     /// Money waits: another phone of the shop was stopped (docs/02 §8.10), or the merchant's root key changed or is being replaced (docs/03 §4.4).
     private static func frozen(_ detail: String, _ zone: TimeZone) -> String {
         guard let r = detail.range(of: #"until \d\S+Z"#, options: .regularExpression) else {
@@ -423,6 +480,7 @@ public enum Wording {
         default: break
         }
         if status == 409, d.contains("already revoked") { return "Este aparelho já estava parado." }
+        if status == 409, d.contains("payout has already ended") { return "Este saque programado já tinha parado." }
         if d.contains("payouts are frozen") { return frozen(d, zone) }
         if status == 409, d.contains("root key") {
             return "A chave da loja está sendo trocada. Até lá, só entram aparelhos com o código que o suporte entrega ao dono."
@@ -446,6 +504,7 @@ public enum Wording {
         if d.contains("already used") { return "Este pedido já foi feito. Confira o extrato em Dinheiro antes de repetir." }
         if d.contains("still in progress") { return "Este pedido ainda está em andamento. Espere um instante e confira." }
         switch status {
+        case 422 where d.contains("destination.key "): return "A chave Pix não confere com o tipo escolhido. Nada saiu. Confira o tipo e a chave."
         case 422: return "Algo no pedido não confere: \(d)"
         case 409: return "Não foi possível agora: \(d)"
         case 503: return "Um parceiro não respondeu. Tente de novo em instantes: o mesmo pedido não é feito duas vezes."

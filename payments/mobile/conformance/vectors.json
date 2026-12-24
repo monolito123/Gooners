@@ -631,6 +631,172 @@
     "method": "POST",
     "url": "https://api.goonerspay.example/v1/auth/nostr"
   },
+  "payout_schedules": [
+    {
+      "schedule": {
+        "destination": {
+          "type": "pix",
+          "key_type": "email",
+          "key": "loja@example.com"
+        },
+        "frequency": "daily",
+        "keep": 0,
+        "minimum": 100,
+        "time": "18:00"
+      },
+      "words": "todo dia às 18:00, todo o saldo disponível vai para a chave Pix loja@example.com"
+    },
+    {
+      "schedule": {
+        "day": 5,
+        "destination": {
+          "type": "pix",
+          "key_type": "cpf",
+          "key": "52998224725"
+        },
+        "frequency": "monthly",
+        "keep": 123456789,
+        "minimum": 100,
+        "time": "07:30"
+      },
+      "words": "todo mês, no dia 5, às 07:30, o que passar de R$ 1.234.567,89 vai para a chave Pix CPF 529.982.247-25"
+    },
+    {
+      "schedule": {
+        "day": 28,
+        "destination": {
+          "type": "pix",
+          "key_type": "phone",
+          "key": "+5511987654321"
+        },
+        "frequency": "monthly",
+        "keep": 1,
+        "minimum": 1,
+        "time": "00:00"
+      },
+      "words": "todo mês, no dia 28, às 00:00, o que passar de R$ 0,01 vai para a chave Pix do telefone +5511987654321"
+    },
+    {
+      "schedule": {
+        "day": 31,
+        "destination": {
+          "type": "pix",
+          "key_type": "evp",
+          "key": "123e4567-e89b-42d3-a456-426614174000"
+        },
+        "frequency": "monthly",
+        "keep": 0,
+        "minimum": 5000,
+        "time": "23:59"
+      },
+      "words": "todo mês, no dia 31 (ou no último dia do mês), às 23:59, todo o saldo disponível vai para a chave Pix 123e4567-e89b-42d3-a456-426614174000, se der pelo menos R$ 50,00"
+    },
+    {
+      "schedule": {
+        "destination": {
+          "type": "pix",
+          "key_type": "cnpj",
+          "key": "00000000E08G12"
+        },
+        "frequency": "weekly",
+        "keep": 20000,
+        "minimum": 10000,
+        "time": "12:15",
+        "weekday": 1
+      },
+      "words": "toda segunda-feira às 12:15, o que passar de R$ 200,00 vai para a chave Pix CNPJ 00.000.000/E08G-12, se der pelo menos R$ 100,00"
+    },
+    {
+      "schedule": {
+        "destination": {
+          "type": "pix",
+          "key_type": "cnpj",
+          "key": "00000000E08G12"
+        },
+        "frequency": "weekly",
+        "keep": 20000,
+        "minimum": 10000,
+        "time": "12:15",
+        "weekday": 2
+      },
+      "words": "toda terça-feira às 12:15, o que passar de R$ 200,00 vai para a chave Pix CNPJ 00.000.000/E08G-12, se der pelo menos R$ 100,00"
+    },
+    {
+      "schedule": {
+        "destination": {
+          "type": "pix",
+          "key_type": "cnpj",
+          "key": "00000000E08G12"
+        },
+        "frequency": "weekly",
+        "keep": 20000,
+        "minimum": 10000,
+        "time": "12:15",
+        "weekday": 3
+      },
+      "words": "toda quarta-feira às 12:15, o que passar de R$ 200,00 vai para a chave Pix CNPJ 00.000.000/E08G-12, se der pelo menos R$ 100,00"
+    },
+    {
+      "schedule": {
+        "destination": {
+          "type": "pix",
+          "key_type": "cnpj",
+          "key": "00000000E08G12"
+        },
+        "frequency": "weekly",
+        "keep": 20000,
+        "minimum": 10000,
+        "time": "12:15",
+        "weekday": 4
+      },
+      "words": "toda quinta-feira às 12:15, o que passar de R$ 200,00 vai para a chave Pix CNPJ 00.000.000/E08G-12, se der pelo menos R$ 100,00"
+    },
+    {
+      "schedule": {
+        "destination": {
+          "type": "pix",
+          "key_type": "cnpj",
+          "key": "00000000E08G12"
+        },
+        "frequency": "weekly",
+        "keep": 20000,
+        "minimum": 10000,
+        "time": "12:15",
+        "weekday": 5
+      },
+      "words": "toda sexta-feira às 12:15, o que passar de R$ 200,00 vai para a chave Pix CNPJ 00.000.000/E08G-12, se der pelo menos R$ 100,00"
+    },
+    {
+      "schedule": {
+        "destination": {
+          "type": "pix",
+          "key_type": "cnpj",
+          "key": "00000000E08G12"
+        },
+        "frequency": "weekly",
+        "keep": 20000,
+        "minimum": 10000,
+        "time": "12:15",
+        "weekday": 6
+      },
+      "words": "todo sábado às 12:15, o que passar de R$ 200,00 vai para a chave Pix CNPJ 00.000.000/E08G-12, se der pelo menos R$ 100,00"
+    },
+    {
+      "schedule": {
+        "destination": {
+          "type": "pix",
+          "key_type": "cnpj",
+          "key": "00000000E08G12"
+        },
+        "frequency": "weekly",
+        "keep": 20000,
+        "minimum": 10000,
+        "time": "12:15",
+        "weekday": 7
+      },
+      "words": "todo domingo às 12:15, o que passar de R$ 200,00 vai para a chave Pix CNPJ 00.000.000/E08G-12, se der pelo menos R$ 100,00"
+    }
+  ],
   "spki_pins": [
     {
       "bits": 256,

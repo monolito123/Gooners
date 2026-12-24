@@ -78,8 +78,8 @@ type openRow struct{ tenant, id string }
 
 // resume runs do for each row that claim returns (its tenant and ID), and reports how many ended.
 // One that fails does not hold up the others.
-func (s *Service) resume(ctx context.Context, claim string, do func(context.Context, openRow) (bool, error)) (int, error) {
-	rows, err := s.pool.Query(ctx, claim)
+func (s *Service) resume(ctx context.Context, claim string, do func(context.Context, openRow) (bool, error), args ...any) (int, error) {
+	rows, err := s.pool.Query(ctx, claim, args...)
 	if err != nil {
 		return 0, err
 	}

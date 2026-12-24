@@ -38,6 +38,8 @@ var noticeTypes = []struct{ event, about string }{
 	{"refund.failed", "estornos que não deram certo"},
 	{"payout.paid", "saques"},
 	{"payout.failed", "saques"},
+	{"payout_schedule.created", "saques"},
+	{eventScheduleEnded, "saques"},
 	{"dispute.opened", "contestações"},
 	{"dispute.evidence_due_soon", "contestações"},
 	{"dispute.represented", "contestações"},

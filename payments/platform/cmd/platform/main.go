@@ -29,6 +29,8 @@
 //	platform kyb -tenant UUID -merchant ID                       (a merchant's full KYB result)
 //	platform kyb-recheck -tenant UUID -merchant ID -reason R -actor A
 //	platform device-revoke -tenant UUID -device dev_… -reason R -actor A   (a merchant's lost or stolen phone)
+//	platform payout-schedules -tenant UUID [-merchant ID]        (the standing payouts of a partner's merchants, or all one merchant had)
+//	platform payout-schedule-stop -tenant UUID -id psch_… -reason R -actor A
 //	platform terminal-revoke -tenant UUID -terminal ID -reason R -actor A
 //	platform apikey-list -tenant UUID
 //	platform apikey-revoke -tenant UUID -id ak_… -reason R -actor A
@@ -118,7 +120,7 @@ var log = slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: sl
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: platform serve|migrate|apikey|integrations|login|whoami|verify-ledger|release-due|settle|close-day|merchant-status|merchant-risk|merchant-tier|downgrades|downgrade-clear|root-rebinds|root-rebind|root-rebind-decide|root-rebind-code|app-versions|app-block|app-unblock|device-revoke|terminal-revoke|apikey-list|apikey-revoke|oauth-client|signing-key|signing-key-list|signing-key-revoke|kyb|kyb-recheck|disputes-import|disputes-list|dispute-show|dispute-filed|write-off|recon-card|recon-pix|recon-exceptions|recon-resolve|recon-allocate|recon-custody|nostr-republish|outcomes|outcome-decide|deposit-decide|credit-decide|pix-decide|decripto|decripto-filed|compliance-cases|compliance-decide|audit-verify|audit-accept")
+		fmt.Fprintln(os.Stderr, "usage: platform serve|migrate|apikey|integrations|login|whoami|verify-ledger|release-due|settle|close-day|merchant-status|merchant-risk|merchant-tier|downgrades|downgrade-clear|root-rebinds|root-rebind|root-rebind-decide|root-rebind-code|app-versions|app-block|app-unblock|device-revoke|payout-schedules|payout-schedule-stop|terminal-revoke|apikey-list|apikey-revoke|oauth-client|signing-key|signing-key-list|signing-key-revoke|kyb|kyb-recheck|disputes-import|disputes-list|dispute-show|dispute-filed|write-off|recon-card|recon-pix|recon-exceptions|recon-resolve|recon-allocate|recon-custody|nostr-republish|outcomes|outcome-decide|deposit-decide|credit-decide|pix-decide|decripto|decripto-filed|compliance-cases|compliance-decide|audit-verify|audit-accept")
 		os.Exit(2)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

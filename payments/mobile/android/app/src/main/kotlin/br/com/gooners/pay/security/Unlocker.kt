@@ -15,6 +15,7 @@ class UnlockCancelled : Exception("Autenticação cancelada")
 enum class UnlockReason(val title: String, val why: String) {
     KEYS("Desbloquear goonersPAY", "Confirme que é você para continuar vendendo"),
     PAYOUT("Confirmar saque", "Confirme que é você para enviar o dinheiro"),
+    SCHEDULE("Programar o saque", "Confirme que é você para o saldo passar a sair sozinho"),
     CONVERSION("Confirmar conversão", "Confirme que é você para trocar o dinheiro"),
     ORDER("Confirmar ordem na B3", "Confirme que é você para comprar ou vender"),
     STOP("Parar o aparelho", "Confirme que é você para parar o outro aparelho"),

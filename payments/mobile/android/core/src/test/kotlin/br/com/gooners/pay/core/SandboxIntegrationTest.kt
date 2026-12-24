@@ -5,6 +5,7 @@ import br.com.gooners.pay.core.api.AppVersion
 import br.com.gooners.pay.core.api.CertificateRequest
 import br.com.gooners.pay.core.api.DeviceCreate
 import br.com.gooners.pay.core.api.GoonersPayApi
+import br.com.gooners.pay.core.api.PayoutTerms
 import br.com.gooners.pay.core.api.PixDestination
 import br.com.gooners.pay.core.api.SuitabilityAnswers
 import br.com.gooners.pay.core.api.TerminalLink
@@ -43,6 +44,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -459,6 +461,19 @@ class SandboxIntegrationTest {
         assertEquals("paid", payout.status)
         assertEquals(payout, authed.payoutNow(payout.id))
         assertTrue(authed.entries(5).data.isNotEmpty())
+
+        // The balance goes out by itself, to a key somebody mistyped first, until somebody stops it (docs/02 §7.3).
+        assertNull(authed.standingPayout())
+        fun monthly(key: String) = PayoutTerms.typed("monthly", 1, "31", 18, 0, "10", "phone", key)
+        val typo = runCatching { authed.schedulePayouts(monthly("987654")) }.exceptionOrNull() as ApiException
+        assertTrue(Wording.calm(typo.status, typo.problem?.detail).startsWith("A chave Pix não confere"))
+        val standing = authed.schedulePayouts(monthly("(11) 98765-4321"))
+        assertEquals(monthly("+5511987654321"), standing.terms)
+        assertTrue(standing.active && Wording.standingNext(standing, java.time.ZoneId.of("America/Sao_Paulo")).endsWith(" às 18:00."))
+        assertEquals(standing, authed.standingPayout())
+        val ended = authed.stopStandingPayout(standing.id)
+        assertTrue(!ended.active && ended == authed.standingPayout())
+
         // Statements: the session sees only its own merchant's (today's closes after 01:00 tomorrow).
         assertTrue(authed.settlements().data.all { it.merchantId == authed.session.merchantId })
 

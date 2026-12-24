@@ -2136,6 +2136,130 @@
             },
             "description": "A payout, and what became of it"
           }
+        },
+        {
+          "name": "Have a merchant's balance paid out by itself, every day, week or month",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Api-Version",
+                "value": "2026-10-01"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/payout-schedules",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "payout-schedules"
+              ]
+            },
+            "description": "Have a merchant's balance paid out by itself, every day, week or month\n\nOn each of its dates, all that the balance has above keep goes to one Pix key, unless that is\nless than minimum. Only what is available is sent: nothing is advanced, so it costs nothing.\nA merchant has one standing payout, and a new one takes its place. The merchant is told, as\nthis says where all its money goes from then on (docs/02 §7.3).\n",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"account_id\": \"acc_01JB9SE77ER000000000000001\",\n  \"frequency\": \"weekly\",\n  \"weekday\": 5,\n  \"time\": \"18:00\",\n  \"keep\": 50000,\n  \"minimum\": 10000,\n  \"destination\": {\n    \"type\": \"pix\",\n    \"key_type\": \"cnpj\",\n    \"key\": \"12345678000195\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Standing payouts, the newest first (accounts:read, or the merchant's own app session)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Api-Version",
+                "value": "2026-10-01"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/payout-schedules",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "payout-schedules"
+              ],
+              "query": [
+                {
+                  "key": "merchant_id",
+                  "value": "",
+                  "disabled": true,
+                  "description": "One merchant's. Without it, a partner's key sees all of the partner's."
+                },
+                {
+                  "key": "status",
+                  "value": "",
+                  "disabled": true,
+                  "description": ""
+                },
+                {
+                  "key": "limit",
+                  "value": "",
+                  "disabled": true,
+                  "description": ""
+                },
+                {
+                  "key": "starting_after",
+                  "value": "",
+                  "disabled": true,
+                  "description": ""
+                }
+              ]
+            },
+            "description": "Standing payouts, the newest first (accounts:read, or the merchant's own app session)\n\nThe ended ones stay in the list, with why they ended."
+          }
+        },
+        {
+          "name": "End a standing payout",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Api-Version",
+                "value": "2026-10-01"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/payout-schedules/:id/cancel",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "payout-schedules",
+                ":id",
+                "cancel"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": ""
+                }
+              ]
+            },
+            "description": "End a standing payout\n\nThe money stays in the balance, so this needs no signature and any phone of the merchant may\ndo it. The merchant is told. 409 when it has already ended.\n"
+          }
         }
       ]
     },

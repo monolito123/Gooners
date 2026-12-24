@@ -8,7 +8,7 @@ import (
 )
 
 var (
-	pixPhone = regexp.MustCompile(`^\+[1-9][0-9]{7,14}$`)
+	pixPhone = regexp.MustCompile(`^\+(?:55[1-9]{2}[0-9]{8,9}|(?:[1-46-9][0-9]|5[0-46-9])[0-9]{6,13})$`) // +55: an area code, then eight or nine digits
 	pixEmail = regexp.MustCompile(`^[a-z0-9.!#$%&'*+/=?^_{|}~-]+@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$`)
 	pixEVP   = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 )

@@ -16,7 +16,7 @@ Who ran it comes from the company's identity provider. Run `platform login` once
 
 | When | What | How |
 |------|------|-----|
-| Every minute | Payments, cancellations and refunds a stopped server left halfway (§4.17), Pix whose notification never came (§4.8), Pix charges nobody paid in time and Pix no sale was waiting for (§4.18), crypto deposits and the sale of crypto payments, payouts, trades and transfers whose outcome nobody told (§4.19), scheduled receivable releases, receipts the signer owes, dispute deadlines and their two reminders (§4.6), recovery of what merchants owe (from their wallets, then their reserves), reserves past their 90 days | `platform serve`. One replica runs them at a time (lease in `job_leases`) |
+| Every minute | Payments, cancellations and refunds a stopped server left halfway (§4.17), Pix whose notification never came (§4.8), Pix charges nobody paid in time and Pix no sale was waiting for (§4.18), crypto deposits and the sale of crypto payments, payouts, trades and transfers whose outcome nobody told (§4.19), scheduled receivable releases, standing payouts whose time has come, receipts the signer owes, dispute deadlines and their two reminders (§4.6), recovery of what merchants owe (from their wallets, then their reserves), reserves past their 90 days | `platform serve`. One replica runs them at a time (lease in `job_leases`) |
 | Every hour | The audit trail: its new rows to write-once storage, and its head signed and published (§6) | Automatic. `platform audit-verify` compares the trail with what was published; so does the job, every night |
 | 06:00 | Pix reconciliation of the previous day against `GET /pix`, and a look at every Pix of the last 100 days with a return, for returns nobody told the platform about | Automatic. Re-run the first with `platform recon-pix -tenant … -date YYYY-MM-DD` |
 | When the sponsor's settlement report arrives | Card settlement reconciliation | `platform recon-card -tenant … -report <report id> -date … -file report.csv` |
@@ -182,7 +182,7 @@ platform write-off -tenant T -merchant mer_… -reason "closed 2026-08; collecti
 platform device-revoke -tenant T -device dev_01JB9C4D5E6F7G8H9J0K1M2N3P -reason "reported stolen, ticket 512" -actor ana@goonerspay.example
 ```
 
-It stops selling, refunding and sending money at that moment, and enrollment codes it made are void. Then look at what left the merchant's account since it was lost: a payout sent before that is not undone.
+It stops selling, refunding and sending money at that moment, enrollment codes it made are void, and a standing payout it had set up ends. Then look at what left the merchant's account since it was lost: a payout sent before that is not undone.
 
 - **Payouts wait** when another phone of the shop stopped it, until the owner confirms on their own phone, and for 24 hours at most. The merchant's page says so (*Saídas de dinheiro paradas*). Do not shorten it for a caller: it is there in case the phone that did the stopping is the stolen one. When the partner or operations stops a phone, nothing waits.
 - **It turned up.** The owner gives it back in *Aparelhos* (*Devolver*) or adds it again. If it is the owner's own phone, it comes back with a new enrollment code, made on another phone of the shop or by the partner, and keeps the root key.
@@ -220,6 +220,15 @@ platform signing-key-revoke -tenant T -id sig_3457… -reason "server replaced" 
 ```
 
 A partner that replaces its key has the new one registered first, and the old one revoked once its servers sign with the new one. A private key that leaked is revoked at once, although the partner then sends no money until the next one is registered. A revoked key never comes back: the partner makes another pair.
+
+**After a signing key leaked**, look for standing payouts too. One set up with it goes on paying by itself, to whatever Pix key it names, whether or not the signing key still works. List them, look at the ones set up since the leak (`created_by` is the API key that asked), and have the partner check those with each merchant. The partner cancels a wrong one; so can you, here or on the merchant's page in the back-office (*Saque programado*, *Parar*):
+
+```bash
+platform payout-schedules -tenant T                              # the active ones of every merchant; -merchant ID for all that one had
+platform payout-schedule-stop -tenant T -id psch_01JBK7M9N0P1Q2R3S4T5V6W7X8 -reason "the merchant does not know the Pix key" -actor ana@goonerspay.example
+```
+
+A merchant who calls about one it did not ask for is the same case. It got a message, with the key, the moment the payout was set up.
 
 A leaked webhook secret is rotated by the partner, or by operations with the partner's key, with no overlap: `POST /v1/webhook-endpoints/{id}/rotate-secret {"overlap_hours": 0}`; a planned rotation keeps the default 24 hours, during which deliveries carry both signatures.
 

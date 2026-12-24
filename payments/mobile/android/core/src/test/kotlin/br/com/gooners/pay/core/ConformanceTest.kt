@@ -1,5 +1,6 @@
 package br.com.gooners.pay.core
 
+import br.com.gooners.pay.core.api.PayoutTerms
 import br.com.gooners.pay.core.api.PixCode
 import br.com.gooners.pay.core.auth.DeviceList
 import br.com.gooners.pay.core.auth.Jwk
@@ -13,6 +14,7 @@ import br.com.gooners.pay.core.nostr.NostrKeys
 import br.com.gooners.pay.core.pix.BrCode
 import br.com.gooners.pay.core.sandbox.DevCard
 import br.com.gooners.pay.core.sandbox.DevFormat
+import br.com.gooners.pay.core.wording.Wording
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.boolean
@@ -183,6 +185,13 @@ class ConformanceTest {
         assertTrue(txids.all { Regex("GPA43WG9TM7C[0-9A-Z]{10}").matches(it) })
         assertEquals(200, txids.toSet().size)
         assertTrue(runCatching { BrCode.static(shop, "x".repeat(96), 0) }.isFailure) // too long for its field: no code rather than a broken one
+    }
+
+    /** A standing payout is described in the sentence the platform writes to the merchant. */
+    @Test fun standingPayoutsReadAlike() {
+        val cases = v["payout_schedules"]!!.jsonArray.map { it.jsonObject }
+        assertTrue(cases.size >= 11)
+        for (x in cases) assertEquals(x.s("words"), Wording.standing(json.decodeFromJsonElement(PayoutTerms.serializer(), x["schedule"]!!)))
     }
 
     @Test fun money() {

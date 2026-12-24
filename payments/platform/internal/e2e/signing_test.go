@@ -156,6 +156,7 @@ func TestAPartnersServerSignsWhatSendsMoneyOut(t *testing.T) {
 		"/v1/crypto/withdrawals":                          map[string]any{"merchant_id": merchant, "asset": "BTC", "network": "bitcoin", "address": "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq", "amount": "0.00001"},
 		"/v1/international/payouts":                       map[string]any{"merchant_id": merchant, "currency": "USD", "amount": "1.00", "beneficiary": map[string]any{"name": "Acme Inc", "type": "business", "country": "US", "routing_number": "026009593", "account_number": "12345678"}},
 		"/v1/transfers":                                   map[string]any{"from_account": account, "to_account": otherAccount, "amount": 100},
+		"/v1/payout-schedules":                            map[string]any{"account_id": account, "frequency": "daily", "time": "18:00", "destination": map[string]any{"type": "pix", "key_type": "email", "key": "loja@example.com"}},
 		"/v1/merchants/" + merchant + "/enrollment-codes": nil,
 	} {
 		c, out := plain.post(path, body)

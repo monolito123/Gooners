@@ -181,6 +181,88 @@ final class ShopPhonesTests: XCTestCase {
         XCTAssertNil(shop.asked("/v1/merchants/mer_1/devices/dev_1/revoke")[0].headers["Step-Up"])
     }
 
+    private static func standing(_ more: String = "") -> String {
+        #"{"id":"psch_1","object":"payout_schedule","merchant_id":"mer_1","status":"active","frequency":"weekly","weekday":5,"time":"18:00","keep":20000,"minimum":100,"currency":"BRL","#
+            + #""destination":{"type":"pix","key_type":"cnpj","key":"00000000E08G12"},"next_payout_at":"2026-12-25T21:00:00Z","created_by":"device:dev_1","created_at":"2026-12-24T15:00:00Z"\#(more)}"#
+    }
+
+    /// A standing payout: somebody confirms it, once even when the answer is lost, and anybody stops it.
+    func testAStandingPayoutIsConfirmedAndStoppingOneIsNot() async throws {
+        let (shop, a) = try open()
+        let path = "/v1/payout-schedules"
+        shop.on("GET \(path)", #"{"data":[],"has_more":false,"next_cursor":null}"#)
+        let none = try await a.standingPayout()
+        XCTAssertNil(none)
+        let terms = try PayoutTerms.typed(frequency: "weekly", weekday: 5, day: "", hour: 18, minute: 0, keep: "200", keyType: "cnpj", key: "00.000.000/e08g-12")
+        shop.on("POST \(path)") { $0 == 2 ? .lost : .ok(Self.standing()) } // the first request there was the GET
+        let lost = await failure { _ = try await a.schedulePayouts(terms) }
+        XCTAssertTrue(lost is URLError)
+        let set = try await a.schedulePayouts(terms)
+        XCTAssertTrue(set.active && set.terms == terms && set.lastRun == nil)
+        _ = try await a.schedulePayouts(terms) // answered: the next one is another
+        let sent = Array(shop.asked(path).dropFirst())
+        for r in sent { try confirmed(r, shop) }
+        XCTAssertTrue(sent[0].key == sent[1].key && sent[1].key != sent[2].key)
+        XCTAssertEqual(String(decoding: sent[0].body, as: UTF8.self),
+                       #"{"account_id":"acc_1","destination":{"key":"00000000E08G12","key_type":"cnpj","type":"pix"},"frequency":"weekly","keep":20000,"minimum":100,"time":"18:00","weekday":5}"#)
+
+        shop.on("GET \(path)", #"{"data":[\#(Self.standing(#","last_run":{"at":"2026-12-18T21:00:00Z","result":"skipped","reason":"below_minimum"}"#))],"has_more":true,"next_cursor":"x"}"#)
+        let now = try await a.standingPayout()
+        XCTAssertEqual(now?.lastRun, PayoutRun(at: "2026-12-18T21:00:00Z", result: "skipped", reason: "below_minimum"))
+        XCTAssertEqual(shop.asked(path).last?.url, "https://api.example/v1/payout-schedules?limit=1")
+        shop.on("POST \(path)/psch_1/cancel", Self.standing(#","ended_at":"2026-12-24T16:00:00Z","ended_reason":"canceled""#).replacingOccurrences(of: "active", with: "ended"))
+        let ended = try await a.stopStandingPayout("psch_1")
+        XCTAssertTrue(!ended.active && Wording.standingEnd(ended) == nil) // somebody asked for it
+        XCTAssertNil(shop.asked("\(path)/psch_1/cancel")[0].headers["Step-Up"])
+    }
+
+    func testWhatSomebodyTypesForAStandingPayout() throws {
+        func typed(_ frequency: String = "monthly", day: String = " 31 ", keep: String = " ", type: String = "email", key: String = " loja@example.com ") throws -> PayoutTerms {
+            try PayoutTerms.typed(frequency: frequency, weekday: 5, day: day, hour: 7, minute: 5, keep: keep, keyType: type, key: key)
+        }
+        XCTAssertEqual(try typed(), PayoutTerms(frequency: "monthly", day: 31, time: "07:05", keep: 0, minimum: 100, destination: PixDestination(keyType: "email", key: "loja@example.com")))
+        XCTAssertEqual(try typed("weekly", keep: "1.500,50", type: "cpf", key: "529.982.247-25"),
+                       PayoutTerms(frequency: "weekly", weekday: 5, time: "07:05", keep: 150_050, minimum: 100, destination: PixDestination(keyType: "cpf", key: "52998224725")))
+        XCTAssertEqual(try PayoutTerms.typed(frequency: "daily", weekday: 5, day: "x", hour: 7, minute: 5, keep: "0", keyType: "phone", key: "+5511999990000", minimum: 5_000),
+                       PayoutTerms(frequency: "daily", time: "07:05", keep: 0, minimum: 5_000, destination: PixDestination(keyType: "phone", key: "+5511999990000"))) // a minimum the partner's system set stays
+        func why(_ ask: () throws -> PayoutTerms, _ words: String, line: UInt = #line) {
+            XCTAssertThrowsError(try ask(), line: line) { XCTAssertEqual($0 as? NotTyped, NotTyped(message: words), line: line) }
+        }
+        for day in ["", "0", "32", "5.5"] { why({ try typed(day: day) }, Wording.notADay) }
+        why({ try typed(keep: "duzentos") }, Wording.notReais)
+        for (type, key) in [("email", "  "), ("cpf", "--")] { why({ try typed(type: type, key: key) }, Wording.noKey) }
+    }
+
+    /// The same cases as the web console's typedKey (tools/check.mjs).
+    func testAPixKeyIsReadAsPeopleTypeIt() {
+        for (type, typed, key) in [("cpf", "529.982.247-25", "52998224725"), ("cnpj", "00.000.000/e08g-12", "00000000E08G12"), ("email", " Loja@example.com ", "Loja@example.com"),
+                                   ("phone", "(11) 98765-4321", "+5511987654321"), ("phone", "11 3333-4444", "+551133334444"), ("phone", "55 11 98765-4321", "+5511987654321"),
+                                   ("phone", "+1 212 555-0100", "+12125550100"), ("phone", " ", "")] {
+            XCTAssertEqual(PixDestination.typed(type, typed), PixDestination(keyType: type, key: key))
+        }
+        XCTAssertEqual(Wording.calm(status: 422, detail: "invalid request: destination.key is not a valid CPF"), "A chave Pix não confere com o tipo escolhido. Nada saiu. Confira o tipo e a chave.")
+        XCTAssertEqual(Wording.calm(status: 409, detail: "conflict: this standing payout has already ended", code: "conflict"), "Este saque programado já tinha parado.")
+    }
+
+    func testWhatBecameOfAStandingPayout() {
+        func said(_ result: String, _ reason: String? = nil) -> String {
+            Wording.standingRun(PayoutRun(at: "2026-12-18T21:00:00Z", result: result, reason: reason, amount: 150_000), zone: brt).replacingOccurrences(of: "\u{a0}", with: " ")
+        }
+        XCTAssertEqual(said("paid"), "Em 18/12 às 18:00, o saque de R$ 1.500,00 caiu na conta.")
+        XCTAssertEqual(said("processing"), "Em 18/12 às 18:00, o saque de R$ 1.500,00 saiu, e falta a resposta do banco.")
+        XCTAssertEqual(said("failed"), "Em 18/12 às 18:00, o saque de R$ 1.500,00 não foi feito, e o valor voltou para o saldo.")
+        XCTAssertEqual(said("skipped", "payouts_frozen"), "Em 18/12 às 18:00, nada saiu: as saídas de dinheiro da loja estavam paradas.")
+        var p = PayoutSchedule(id: "psch_1", status: "active", frequency: "daily", time: "18:00", keep: 0, minimum: 100, destination: PixDestination(keyType: "email", key: "a@b.c"),
+                               nextPayoutAt: "2026-12-24T21:00:00Z")
+        XCTAssertEqual(Wording.standingNext(p, zone: brt), "Próximo: 24/12 às 18:00.")
+        XCTAssertNil(Wording.standingEnd(p))
+        XCTAssertNil(Wording.standingEnd(nil))
+        p.endedReason = "replaced"
+        XCTAssertNil(Wording.standingEnd(p))
+        p.endedReason = "destination_refused"
+        XCTAssertTrue(Wording.standingEnd(p)!.hasPrefix("O saque programado parou: o banco não aceitou os últimos três."))
+    }
+
     private let brt = TimeZone(identifier: "America/Sao_Paulo")!
     private let keys = (0..<6).map { _ in NostrKeys.generate() }
     private func d(_ i: Int, _ label: String? = nil, _ status: String = "active", by: String? = nil, device: String? = nil, listed: Bool = true,

@@ -8,9 +8,9 @@ Every feature the specification describes, one row each: whether it exists, and 
 
 | State | Features | What it means |
 |-------|---------:|---------------|
-| **Built** | 49 | The code exists and tests exercise it. In the sandbox it runs against simulators; the last column says what the real thing needs |
+| **Built** | 50 | The code exists and tests exercise it. In the sandbox it runs against simulators; the last column says what the real thing needs |
 | **Partly** | 2 | Part of it works. The last column names the rest |
-| **To build** | 13 | Specified, no code yet, and nobody outside the project is needed |
+| **To build** | 12 | Specified, no code yet, and nobody outside the project is needed |
 | **Waiting** | 8 | It cannot be finished here: a contract, a licence, hardware, a certificate or real data has to come first |
 | **Later** | 7 | Planned for Phases 2 and 3 of the [roadmap](08-roadmap-risks.md#1-phases) |
 | **Total** | 79 | |
@@ -19,7 +19,7 @@ A row is a feature, not an amount of work: "Built" counts the ledger and a sound
 
 Two other measures:
 
-- **The API.** The contract has 93 operations. 90 are built and exercised by tests; 3 are marked planned (two for stored cards, one for sub-ledger accounts).
+- **The API.** The contract has 96 operations. 93 are built and exercised by tests; 3 are marked planned (two for stored cards, one for sub-ledger accounts).
 - **Connections to the outside world.** Of the 35 [integration points](../integration/integration-points.md#1-at-a-glance), 21 are fully built, 7 partly, 4 speak a contract that needs a translator to the chosen provider, 2 are files people move, and 1 (online card payments) is missing.
 
 **Nothing here has touched real money.** No sponsor, bank, card network or store has been connected yet. Before a first real sale come the contracts and credentials in the last column, the deployment, the certification tests and an independent penetration test ([08 §2](08-roadmap-risks.md#2-certification-and-licensing), [security assessment §4](../integration/security-assessment.md#4-residual-risks-and-next-steps)).
@@ -73,7 +73,7 @@ Two other measures:
 | Accounts in dollars, euros and pounds; paying abroad | [09 §4](09-digital-assets-international-b3.md#4-accounts-abroad) | Built | A câmbio institution and a partnership with Wise: its ordinary API token cannot fund transfers from a Brazilian account ([09 §8](09-digital-assets-international-b3.md#8-operations-and-what-is-left)) |
 | Holding, converting and withdrawing crypto | [09 §3.3](09-digital-assets-international-b3.md#33-holdings-conversions-and-withdrawals) | Built | An authorized exchange account |
 | B3 shares: orders, positions, settlement | [09 §5](09-digital-assets-international-b3.md#5-b3) | Built | A broker, and a translator to its API |
-| Scheduled payouts | [00 §6.1](00-executive-summary.md#61-products) | To build | |
+| Scheduled payouts: the balance goes to one Pix key every day, week or month | [02 §7.3](02-api-reference.md#73-post-v1payout-schedules) | Built | The bank's payout API, as for every payout |
 | Funding optimizer: which money pays for each day's advances | [07 §1.5](07-enhancements.md#15-funding-optimizer) | To build | Useful once there is more than one source of funding |
 | Accounts for people who are not merchants (`/v1/accounts`) | [02 §6.1](02-api-reference.md#61-post-v1accounts) | To build | First a decision: how such a holder is identified and paid out |
 | Daily reconciliation with the central-bank account (CCME) | [04 §3.6](04-serverless-backend.md#36-safeguarding-reconciliation) | Waiting | The bank's statement format. The ledger already checks the balance it should have |

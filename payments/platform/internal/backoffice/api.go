@@ -81,6 +81,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	api("POST /ops/api/tenants/{tenant}/signing-keys/{id}/revoke", s.revokeSigningKey)
 	api("POST /ops/api/tenants/{tenant}/terminals/{id}/revoke", s.revokeTerminal)
 	api("POST /ops/api/tenants/{tenant}/devices/{id}/revoke", s.revokeDevice)
+	api("POST /ops/api/tenants/{tenant}/payout-schedules/{id}/cancel", s.cancelPayoutSchedule)
 }
 
 // decode reads a JSON body of at most 64 KiB. Only application/json is taken: a form another
@@ -227,8 +228,8 @@ func (s *Server) merchants(w http.ResponseWriter, r *http.Request, _ *operator) 
 }
 
 // merchant is a merchant with its full KYB result (the registry's data, every finding and the
-// screening: for operators only), what is advanced to it and why, its root key and phones, and
-// the statuses it may move to.
+// screening: for operators only), what is advanced to it and why, its newest standing payout, its
+// root key and phones, and the statuses it may move to.
 func (s *Server) merchant(w http.ResponseWriter, r *http.Request, _ *operator) {
 	ctx, tenant, id := r.Context(), r.PathValue("tenant"), r.PathValue("id")
 	m, err := s.svc.GetMerchant(ctx, tenant, id)
@@ -251,6 +252,13 @@ func (s *Server) merchant(w http.ResponseWriter, r *http.Request, _ *operator) {
 	if out["root"], err = s.svc.MerchantRootKey(ctx, tenant, id); err != nil {
 		s.fail(w, r, err)
 		return
+	}
+	switch l, _, err := s.svc.PayoutSchedules(ctx, tenant, id, "", "", 1); {
+	case err != nil:
+		s.fail(w, r, err)
+		return
+	case len(l) == 1:
+		out["payout_schedule"] = l[0]
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -631,6 +639,24 @@ func (s *Server) revokeTerminal(w http.ResponseWriter, r *http.Request, op *oper
 		return
 	}
 	writeJSON(w, http.StatusOK, t)
+}
+
+// cancelPayoutSchedule ends a standing payout that the merchant did not set up.
+func (s *Server) cancelPayoutSchedule(w http.ResponseWriter, r *http.Request, op *operator) {
+	var in struct{ Reason string }
+	if !decode(w, r, &in) {
+		return
+	}
+	why, ok := reason(w, r, "reason", in.Reason)
+	if !ok {
+		return
+	}
+	p, err := s.svc.CancelPayoutSchedule(r.Context(), r.PathValue("tenant"), r.PathValue("id"), why, op.Email)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
 }
 
 // revokeDevice stops a merchant's lost or stolen phone.

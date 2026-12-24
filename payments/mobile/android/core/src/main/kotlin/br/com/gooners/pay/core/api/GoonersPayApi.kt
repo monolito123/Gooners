@@ -369,6 +369,16 @@ class GoonersPayApi(
         /** What became of a payout. */
         suspend fun payoutNow(id: String): Payout = call("GET", "/v1/payouts/$id", null, Payout.serializer())
 
+        /** The merchant's standing payout, or the last one it had; null when it never had one. */
+        suspend fun standingPayout(): PayoutSchedule? = call("GET", "/v1/payout-schedules?limit=1", null, PayoutSchedules.serializer()).data.firstOrNull()
+
+        /** Has the balance paid out by itself from now on, once somebody confirmed it on the phone. It takes the place of the one before. */
+        suspend fun schedulePayouts(terms: PayoutTerms): PayoutSchedule =
+            once("/v1/payout-schedules", json.encodeToString(PayoutTerms.serializer(), terms.copy(accountId = session.accountId)), PayoutSchedule.serializer(), present = true)
+
+        /** Ends a standing payout. The money stays in the balance, so nobody has to confirm it. */
+        suspend fun stopStandingPayout(id: String): PayoutSchedule = once("/v1/payout-schedules/$id/cancel", null, PayoutSchedule.serializer())
+
         suspend fun uploadJournal(entries: List<Event>): JournalStatus =
             call("POST", "/v1/terminal/journal", json.encodeToString(JournalUpload.serializer(), JournalUpload(entries)), JournalStatus.serializer())
 

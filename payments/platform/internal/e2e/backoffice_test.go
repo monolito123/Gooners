@@ -412,6 +412,24 @@ func TestBackOffice(t *testing.T) {
 		t.Fatal(v)
 	}
 
+	// The merchant's balance goes out by itself every day, and it says it never asked for that (docs/02 §7.3).
+	_, ps := st.call("POST", "/v1/payout-schedules", map[string]any{"account_id": d["merchant"].(map[string]any)["account_id"], "frequency": "daily", "time": "18:00",
+		"destination": map[string]any{"type": "pix", "key_type": "email", "key": "somebody@example.com"}}, 201)
+	standing := func() map[string]any {
+		return do(ops, "GET", base+"/merchants/"+clean, nil, 200)["payout_schedule"].(map[string]any)
+	}
+	if p := standing(); p["id"] != ps["id"] || p["status"] != "active" || !strings.HasPrefix(str(p["created_by"]), "api:") {
+		t.Fatalf("the standing payout on the merchant's page: %v", p)
+	}
+	stop := "/payout-schedules/" + str(ps["id"]) + "/cancel"
+	do(ops, "POST", base+stop, map[string]any{"reason": " "}, 422)
+	do(ops, "POST", "/ops/api/tenants/"+tenantB+stop, map[string]any{"reason": "another partner's"}, 404)
+	do(ops, "POST", base+stop, map[string]any{"reason": "the merchant called: not theirs"}, 200)
+	do(ops, "POST", base+stop, map[string]any{"reason": "again"}, 409)
+	if p := standing(); p["ended_reason"] != "canceled" || !audited("ana@goonerspay.example", "payout_schedule.cancel", str(ps["id"])) {
+		t.Fatalf("stopped by an operator: %v", p)
+	}
+
 	// A lost root key (docs/03 §4.4): one operator asks, another approves, and the code goes to
 	// the legal representative.
 	owner, _ := nostr.GenerateKeys()

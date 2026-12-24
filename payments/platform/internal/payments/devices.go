@@ -344,6 +344,9 @@ func (s *Service) revokeDevices(ctx context.Context, tx pgx.Tx, tenantID, mercha
 		if _, err := tx.Exec(ctx, `UPDATE enrollment_codes SET used_at = now() WHERE merchant_id = $1 AND created_by = 'device:' || $2 AND used_at IS NULL`, merchantID, g.ID); err != nil {
 			return 0, err
 		}
+		if err := s.endSchedulesOf(ctx, tx, merchantID, g.ID); err != nil {
+			return 0, err
+		}
 		if g.Terminal != "" {
 			// Only an active terminal: one already revoked (lost, forked journal) or frozen
 			// by a risk review keeps its state, which re-adding the phone must not undo.

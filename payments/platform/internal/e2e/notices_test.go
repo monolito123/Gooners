@@ -87,7 +87,7 @@ func TestMessagesToTheMerchant(t *testing.T) {
 
 	_, set := st.call("PUT", path, map[string]any{"npub": owner.npub}, 200)
 	sender, _ := nostr.EncodeNpub(st.inboxKey.PubHex)
-	if events := set["events"].([]any); set["npub"] != owner.npub || set["from"] != sender || len(set["relays"].([]any)) != 0 || len(events) != 23 || slices.Contains(events, any("payment_intent.captured")) {
+	if events := set["events"].([]any); set["npub"] != owner.npub || set["from"] != sender || len(set["relays"].([]any)) != 0 || len(events) != 25 || slices.Contains(events, any("payment_intent.captured")) {
 		t.Fatalf("the settings: %v", set)
 	}
 	owner.gets([2]string{"", everything})

@@ -28,6 +28,8 @@ import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.SuggestionChipDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.TimeInput
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.ui.graphics.Path
@@ -44,7 +46,9 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.unit.IntOffset
 import br.com.gooners.pay.AssetsState
 import br.com.gooners.pay.MoneyState
+import br.com.gooners.pay.core.api.PayoutTerms
 import br.com.gooners.pay.core.api.PixCode
+import br.com.gooners.pay.core.api.PixDestination
 import br.com.gooners.pay.core.checkout.CheckoutController
 import br.com.gooners.pay.core.checkout.Connection
 import br.com.gooners.pay.core.checkout.KeypadSales
@@ -90,6 +94,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -894,6 +899,8 @@ private fun MoneyTab(vm: MainViewModel) {
             }
             TextButton(vm::refreshMoney, border = controlBorder) { Text("Atualizar") }
         }
+        // Only the owner's phone sets one up; any phone sees it and stops it.
+        if (m.standing?.active == true || vm.isOwner && m.standingKnown) item { StandingCard(vm, m, busy) }
         item {
             SectionTitle("Extratos diários")
             Hint("Assinados pela goonersPAY e conferidos neste aparelho contra a raiz pública do dia.")
@@ -944,6 +951,98 @@ private fun CashSales(sales: List<Journal.CashSale>, undo: (String) -> Unit) = S
     }
 }
 
+/** The shop's standing payout (docs/02 §7.3): what it does and what became of its last date. */
+@Composable
+private fun StandingCard(vm: MainViewModel, m: MoneyState, busy: Boolean) = SectionCard {
+    val p = m.standing
+    var editing by rememberSaveable(p?.id) { mutableStateOf(false) } // one that was set up closes its form
+    var asking by rememberSaveable(p?.id) { mutableStateOf(false) }
+    CardHeader("Saque programado")
+    if (p?.active == true) {
+        Text(sentence(Wording.standing(p.terms)))
+        Text(Wording.standingNext(p))
+    } else {
+        Wording.standingEnd(p)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        Hint(Wording.STANDING)
+    }
+    p?.takeIf { it.active || Wording.standingEnd(it) != null }?.lastRun?.let { Hint(Wording.standingRun(it)) }
+    when {
+        editing -> StandingForm(vm, p?.takeIf { it.active }?.terms, m.destination, busy) { editing = false }
+        asking -> {
+            Text(Wording.STANDING_STOP)
+            PrimaryButton("Parar", enabled = !busy) {
+                asking = false
+                vm.stopStandingPayout()
+            }
+            TextButton({ asking = false }, Modifier.fillMaxWidth(), border = controlBorder) { Text("Manter") }
+        }
+        p?.active == true -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (vm.isOwner) Box(Modifier.weight(1f)) { SecondaryButton("Mudar", enabled = !busy) { editing = true } }
+            Box(Modifier.weight(1f)) { SecondaryButton("Parar", enabled = !busy) { asking = true } }
+        }
+        else -> SecondaryButton("Programar", enabled = !busy) { editing = true }
+    }
+}
+
+private fun sentence(words: String) = words.replaceFirstChar { it.uppercase() } + "."
+
+/** When, how much stays and where it goes; then the whole in one sentence, and the owner's finger. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun StandingForm(vm: MainViewModel, now: PayoutTerms?, last: PixDestination?, busy: Boolean, close: () -> Unit) {
+    val to = now?.destination ?: last
+    var frequency by rememberSaveable { mutableStateOf(now?.frequency ?: "daily") }
+    var weekday by rememberSaveable { mutableIntStateOf(now?.weekday ?: 5) }
+    var day by rememberSaveable { mutableStateOf((now?.day ?: 1).toString()) }
+    val (hour, minute) = (now?.time ?: "18:00").split(':').map(String::toInt)
+    val time = rememberTimePickerState(hour, minute, is24Hour = true)
+    var keep by rememberSaveable { mutableStateOf(now?.keep?.takeIf { it > 0 }?.let { Money(it).decimal().replace('.', ',') }.orEmpty()) }
+    var keyType by rememberSaveable { mutableStateOf(to?.keyType ?: "cpf") }
+    var key by rememberSaveable { mutableStateOf(to?.key.orEmpty()) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    var terms by remember { mutableStateOf<PayoutTerms?>(null) }
+    terms?.let { t ->
+        Text(sentence(Wording.standing(t)), fontWeight = FontWeight.SemiBold)
+        Hint(Wording.STANDING_LASTS)
+        PrimaryButton("Confirmar", enabled = !busy) { vm.schedulePayouts(t) }
+        TextButton({ terms = null }, Modifier.fillMaxWidth(), border = controlBorder) { Text("Voltar") }
+        return
+    }
+    Choices(listOf("daily" to "Todo dia", "weekly" to "Toda semana", "monthly" to "Todo mês"), frequency) { frequency = it }
+    if (frequency == "weekly") {
+        Choices(listOf("Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado", "Domingo").mapIndexed { i, d -> i + 1 to d }, weekday) { weekday = it }
+    }
+    if (frequency == "monthly") {
+        OutlinedTextField(day, { day = it }, label = { Text("Dia do mês") }, singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
+    }
+    Hint("Hora de Brasília")
+    TimeInput(time)
+    OutlinedTextField(keep, { keep = it }, label = { Text("Deixar no saldo (ex.: 200,00)") }, singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.fillMaxWidth())
+    PixKeyFields(keyType, { keyType = it }, key) { key = it }
+    problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    PrimaryButton("Conferir", enabled = !busy) {
+        runCatching { PayoutTerms.typed(frequency, weekday, day, time.hour, time.minute, keep, keyType, key, now?.minimum ?: PayoutTerms.LEAST) }
+            .onSuccess { terms = it }.also { problem = it.exceptionOrNull()?.message }
+    }
+    TextButton(close, Modifier.fillMaxWidth(), border = controlBorder) { Text("Fechar") }
+}
+
+/** One of a few, in a row that scrolls when it is wider than the phone. */
+@Composable
+private fun <T> Choices(all: List<Pair<T, String>>, chosen: T, choose: (T) -> Unit) =
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        all.forEach { (v, l) -> ChoiceChip(chosen == v, { choose(v) }, label = { Text(l) }) }
+    }
+
+/** Where a payout goes. */
+@Composable
+private fun PixKeyFields(type: String, choose: (String) -> Unit, key: String, typed: (String) -> Unit) {
+    Choices(listOf("cpf" to "CPF", "cnpj" to "CNPJ", "email" to "E-mail", "phone" to "Telefone", "evp" to "Aleatória"), type, choose)
+    OutlinedTextField(key, typed, label = { Text("Chave Pix") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+}
+
 /** Prices before commitment: the fee and what arrives, then a biometric confirmation. */
 @Composable
 private fun PayoutCard(vm: MainViewModel, m: MoneyState, busy: Boolean, close: () -> Unit) {
@@ -957,12 +1056,7 @@ private fun PayoutCard(vm: MainViewModel, m: MoneyState, busy: Boolean, close: (
             if (q == null) {
                 OutlinedTextField(amount, { amount = it }, label = { Text("Valor (ex.: 150,00)") }, singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.fillMaxWidth())
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("cpf" to "CPF", "cnpj" to "CNPJ", "email" to "E-mail", "phone" to "Telefone", "evp" to "Aleatória").forEach { (v, l) ->
-                        ChoiceChip(keyType == v, { keyType = v }, label = { Text(l) })
-                    }
-                }
-                OutlinedTextField(key, { key = it }, label = { Text("Chave Pix") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                PixKeyFields(keyType, { keyType = it }, key) { key = it }
                 val parsed = Money.parseReais(amount)
                 PrimaryButton("Ver tarifa e valor final", enabled = !busy && parsed != null && parsed.centavos > 0 && key.isNotBlank()) {
                     vm.quotePayout(parsed!!, keyType, key)

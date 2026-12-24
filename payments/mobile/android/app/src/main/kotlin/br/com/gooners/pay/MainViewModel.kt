@@ -18,6 +18,8 @@ import br.com.gooners.pay.core.api.Enrollment
 import br.com.gooners.pay.core.api.Entry
 import br.com.gooners.pay.core.api.GoonersPayApi
 import br.com.gooners.pay.core.api.Payout
+import br.com.gooners.pay.core.api.PayoutSchedule
+import br.com.gooners.pay.core.api.PayoutTerms
 import br.com.gooners.pay.core.api.PixDestination
 import br.com.gooners.pay.core.api.Quote
 import br.com.gooners.pay.core.auth.DeviceList
@@ -87,6 +89,9 @@ data class MoneyState(
     val quote: Quote? = null,
     val destination: PixDestination? = null,
     val lastPayout: Payout? = null,
+    /** The standing payout, or the last one the shop had; [standingKnown] once the platform said, even that there was none. */
+    val standing: PayoutSchedule? = null,
+    val standingKnown: Boolean = false,
     val settlements: List<Settlement> = emptyList(),
     /** The statement open on screen, checked on the phone. */
     val statement: Statement? = null,
@@ -519,6 +524,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val entries = a.entries(20).data
         val settlements = a.settlements().data
         _money.update { withCash(it.copy(balance = balance, today = today, entries = entries, settlements = settlements)) }
+        refreshStanding(a)
         if (_money.value.period > 1) loadRange(a, _money.value.period)
     }
 
@@ -546,7 +552,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun quotePayout(amount: Money, keyType: String, key: String) = run {
         val a = authed()
-        val destination = PixDestination(keyType = keyType, key = key.trim())
+        val destination = PixDestination.typed(keyType, key)
         val quote = a.quote(amount.centavos, destination)
         _money.update { it.copy(quote = quote, destination = destination, lastPayout = null) }
     }
@@ -571,6 +577,29 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun stands(p: PayoutSchedule?) = _money.update { it.copy(standing = p, standingKnown = true) }
+
+    /** It stands alone, as what a shop has in assets: a platform without it still shows the money. */
+    private suspend fun refreshStanding(a: GoonersPayApi.Authed) = runCatching { a.standingPayout() }.onSuccess(::stands)
+
+    /** Has the balance go out by itself from now on, after a fresh biometric confirmation. */
+    fun schedulePayouts(terms: PayoutTerms) = run {
+        val a = authed()
+        unlocker.confirm(UnlockReason.SCHEDULE)
+        stands(a.schedulePayouts(terms))
+    }
+
+    fun stopStandingPayout() = run {
+        val p = _money.value.standing ?: return@run
+        val a = authed()
+        try {
+            stands(a.stopStandingPayout(p.id))
+        } catch (e: ApiException) {
+            if (e.status == 409) refreshStanding(a) // it had ended, or another took its place
+            throw e
+        }
+    }
+
     // ---- crypto and foreign currency ----
 
     fun refreshAssets() = run {
@@ -586,7 +615,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun quoteConversion(side: String, asset: String, amount: String) = run {
         val a = authed()
         val req = if (side == "buy") {
-            val brl = Money.parseReais(amount) ?: error("Digite o valor em reais, por exemplo 150,00.")
+            val brl = Money.parseReais(amount) ?: error(Wording.NOT_REAIS)
             ConversionRequest(side, asset, brlAmount = brl.centavos)
         } else {
             ConversionRequest(side, asset, amount = Money.parseUnits(amount) ?: error(Wording.NOT_UNITS))

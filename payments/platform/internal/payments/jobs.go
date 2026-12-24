@@ -87,6 +87,17 @@ func (s *Service) RunPeriodic(ctx context.Context, holder string) {
 	if !renew() {
 		return
 	}
+	// With what has just become available.
+	c, cancel := context.WithTimeout(ctx, upstreamPatience)
+	if n, err := s.RunPayoutSchedules(c, now); err != nil {
+		s.log.Error("standing payouts", "err", err)
+	} else if n > 0 {
+		s.log.Info("standing payouts sent", "count", n)
+	}
+	cancel()
+	if !renew() {
+		return
+	}
 	if n, err := s.SweepDisputes(ctx, now); err != nil {
 		s.log.Error("sweep disputes", "err", err)
 	} else if n > 0 {

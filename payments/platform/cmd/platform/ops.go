@@ -26,55 +26,57 @@ import (
 
 // opsCommands are the operator commands (see the package comment and the runbook).
 var opsCommands = map[string]func(context.Context, []string) error{
-	"merchant-status":     merchantStatus,
-	"merchant-risk":       merchantRisk,
-	"merchant-tier":       merchantTier,
-	"downgrades":          downgrades,
-	"downgrade-clear":     downgradeClear,
-	"root-rebinds":        rootRebinds,
-	"root-rebind":         rootRebind,
-	"root-rebind-decide":  rootRebindDecide,
-	"root-rebind-code":    rootRebindCode,
-	"app-versions":        appVersions,
-	"app-block":           appBlock,
-	"app-unblock":         appUnblock,
-	"terminal-revoke":     terminalRevoke,
-	"device-revoke":       deviceRevoke,
-	"apikey-list":         apikeyList,
-	"apikey-revoke":       apikeyRevoke,
-	"oauth-client":        oauthClient,
-	"oauth-client-list":   oauthClientList,
-	"oauth-client-revoke": oauthClientRevoke,
-	"signing-key":         signingKey,
-	"signing-key-list":    signingKeyList,
-	"signing-key-revoke":  signingKeyRevoke,
-	"disputes-import":     disputesImport,
-	"disputes-list":       disputesList,
-	"dispute-show":        disputeShow,
-	"dispute-filed":       disputeFiled,
-	"write-off":           writeOff,
-	"recon-card":          reconCard,
-	"recon-pix":           reconPix,
-	"recon-exceptions":    reconExceptions,
-	"recon-resolve":       reconResolve,
-	"recon-allocate":      reconAllocate,
-	"recon-custody":       reconCustody,
-	"nostr-republish":     nostrRepublish,
-	"outcomes":            outcomes,
-	"outcome-decide":      outcomeDecide,
-	"deposit-decide":      depositDecide,
-	"credit-decide":       creditDecide,
-	"pix-decide":          pixDecide,
-	"decripto":            deCripto,
-	"decripto-filed":      deCriptoFiled,
-	"compliance-cases":    complianceCases,
-	"audit-verify":        auditVerify,
-	"audit-accept":        auditAccept,
-	"compliance-decide":   complianceDecide,
-	"kyb":                 kybShow,
-	"kyb-recheck":         kybRecheck,
-	"login":               login,
-	"whoami":              whoami,
+	"merchant-status":      merchantStatus,
+	"merchant-risk":        merchantRisk,
+	"merchant-tier":        merchantTier,
+	"downgrades":           downgrades,
+	"downgrade-clear":      downgradeClear,
+	"root-rebinds":         rootRebinds,
+	"root-rebind":          rootRebind,
+	"root-rebind-decide":   rootRebindDecide,
+	"root-rebind-code":     rootRebindCode,
+	"app-versions":         appVersions,
+	"app-block":            appBlock,
+	"app-unblock":          appUnblock,
+	"terminal-revoke":      terminalRevoke,
+	"device-revoke":        deviceRevoke,
+	"payout-schedules":     payoutSchedules,
+	"payout-schedule-stop": payoutScheduleStop,
+	"apikey-list":          apikeyList,
+	"apikey-revoke":        apikeyRevoke,
+	"oauth-client":         oauthClient,
+	"oauth-client-list":    oauthClientList,
+	"oauth-client-revoke":  oauthClientRevoke,
+	"signing-key":          signingKey,
+	"signing-key-list":     signingKeyList,
+	"signing-key-revoke":   signingKeyRevoke,
+	"disputes-import":      disputesImport,
+	"disputes-list":        disputesList,
+	"dispute-show":         disputeShow,
+	"dispute-filed":        disputeFiled,
+	"write-off":            writeOff,
+	"recon-card":           reconCard,
+	"recon-pix":            reconPix,
+	"recon-exceptions":     reconExceptions,
+	"recon-resolve":        reconResolve,
+	"recon-allocate":       reconAllocate,
+	"recon-custody":        reconCustody,
+	"nostr-republish":      nostrRepublish,
+	"outcomes":             outcomes,
+	"outcome-decide":       outcomeDecide,
+	"deposit-decide":       depositDecide,
+	"credit-decide":        creditDecide,
+	"pix-decide":           pixDecide,
+	"decripto":             deCripto,
+	"decripto-filed":       deCriptoFiled,
+	"compliance-cases":     complianceCases,
+	"audit-verify":         auditVerify,
+	"audit-accept":         auditAccept,
+	"compliance-decide":    complianceDecide,
+	"kyb":                  kybShow,
+	"kyb-recheck":          kybRecheck,
+	"login":                login,
+	"whoami":               whoami,
 }
 
 type opsFlags struct {
@@ -439,6 +441,57 @@ func deviceRevoke(ctx context.Context, args []string) error {
 			return err
 		}
 		return printJSON(d)
+	})
+}
+
+// payoutSchedules lists a partner's standing payouts, who set each one up and where it sends: what
+// to read when one of its keys has leaked.
+func payoutSchedules(ctx context.Context, args []string) error {
+	var merchant string
+	o, err := newOps("payout-schedules", args, func(fs *flag.FlagSet) { fs.StringVar(&merchant, "merchant", "", "one merchant's, the ended ones too") })
+	if err != nil {
+		return err
+	}
+	status := "active"
+	if merchant != "" {
+		status = ""
+	}
+	return withService(ctx, func(svc *payments.Service) error {
+		for after := ""; ; {
+			l, more, err := svc.PayoutSchedules(ctx, *o.tenant, merchant, status, after, 100)
+			if err != nil {
+				return err
+			}
+			for _, p := range l {
+				if err := printJSON(p); err != nil {
+					return err
+				}
+				after = p.ID
+			}
+			if !more {
+				return nil
+			}
+		}
+	})
+}
+
+func payoutScheduleStop(ctx context.Context, args []string) error {
+	var id string
+	o, err := newOps("payout-schedule-stop", args, func(fs *flag.FlagSet) {
+		fs.StringVar(&id, "id", "", "standing payout ID (psch_…, from payout-schedules)")
+	})
+	if err != nil {
+		return err
+	}
+	if err := o.requireActor(ctx); err != nil {
+		return err
+	}
+	return withService(ctx, func(svc *payments.Service) error {
+		p, err := svc.CancelPayoutSchedule(ctx, *o.tenant, id, *o.reason, *o.actor)
+		if err != nil {
+			return err
+		}
+		return printJSON(p)
 	})
 }
 

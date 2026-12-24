@@ -518,6 +518,28 @@ final class SandboxIntegrationTests: XCTestCase {
         XCTAssertEqual(again, payout)
         let entries = try await authed.entries(limit: 5)
         XCTAssertFalse(entries.data.isEmpty)
+
+        // The balance goes out by itself, to a key somebody mistyped first, until somebody stops it (docs/02 §7.3).
+        let none = try await authed.standingPayout()
+        XCTAssertNil(none)
+        func monthly(_ key: String) throws -> PayoutTerms {
+            try PayoutTerms.typed(frequency: "monthly", weekday: 1, day: "31", hour: 18, minute: 0, keep: "10", keyType: "phone", key: key)
+        }
+        do {
+            _ = try await authed.schedulePayouts(monthly("987654"))
+            XCTFail("a key of six digits was taken")
+        } catch let e as APIError {
+            XCTAssertTrue(Wording.calm(status: e.status, detail: e.problem?.detail).hasPrefix("A chave Pix não confere"))
+        }
+        let standing = try await authed.schedulePayouts(monthly("(11) 98765-4321"))
+        XCTAssertEqual(standing.terms, try monthly("+5511987654321"))
+        XCTAssertTrue(standing.active && Wording.standingNext(standing, zone: TimeZone(identifier: "America/Sao_Paulo")!).hasSuffix(" às 18:00."))
+        let listed = try await authed.standingPayout()
+        XCTAssertEqual(listed, standing)
+        let stopped = try await authed.stopStandingPayout(standing.id)
+        let last = try await authed.standingPayout()
+        XCTAssertTrue(!stopped.active && last == stopped)
+
         // Statements: the session sees only its own merchant's (today's closes after 01:00 tomorrow).
         let settlements = try await authed.settlements()
         XCTAssertTrue(settlements.data.allSatisfy { $0.merchantId == merchantID })

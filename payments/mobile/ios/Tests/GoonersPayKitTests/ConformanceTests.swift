@@ -214,6 +214,16 @@ final class ConformanceTests: XCTestCase {
         XCTAssertThrowsError(try BrCode.code(for: shop, txid: String(repeating: "x", count: 96), centavos: 0)) // too long for its field: no code rather than a broken one
     }
 
+    /// A standing payout is described in the sentence the platform writes to the merchant.
+    func testStandingPayoutsReadAlike() throws {
+        struct Case: Decodable { var schedule: PayoutTerms; var words: String }
+        struct File: Decodable { var payoutSchedules: [Case] }
+        let data = try Data(contentsOf: Self.mobile.appendingPathComponent("conformance/vectors.json"))
+        let cases = try GoonersPayAPI.decoder.decode(File.self, from: data).payoutSchedules
+        XCTAssertGreaterThanOrEqual(cases.count, 11)
+        for x in cases { XCTAssertEqual(x.words, Wording.standing(x.schedule)) }
+    }
+
     func testSandboxCardFormat() throws {
         let x = v.devCard
         XCTAssertEqual(DevFormat.name, x.format)

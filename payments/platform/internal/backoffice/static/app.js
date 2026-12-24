@@ -5,7 +5,7 @@
 // Calm errors say what happened and what to do next (docs/06).
 import { icon } from './icons.js';
 import * as dispute from './evidence.js';
-import { phoneState } from './format.js';
+import { phoneState, standingEnd, standingRun, standingWords } from './format.js';
 
 // ---------------------------------------------------------------- state and API
 
@@ -374,6 +374,7 @@ views.merchant = async (id) => {
       } }, 'Mudar o nível do plano'))) : null));
   }
 
+  if (d.payout_schedule) out.push(standingCard(d.payout_schedule));
   if (d.root) out.push(rootCard(m, d.root));
 
   const next = d.next_statuses || [];
@@ -400,6 +401,20 @@ views.merchant = async (id) => {
   }
   return out;
 };
+
+/** The merchant's standing payout, for who calls because they did not set it up (runbook §4.4, §4.5). */
+function standingCard(p) {
+  const words = standingWords(p);
+  const active = p.status === 'active';
+  const why = reasonField('Motivo para parar (fica na trilha de auditoria)', 'o dono ligou do número do cadastro e não conhece a chave Pix');
+  return card('Saque programado', h('p', {}, badge(...(active ? ['Ativo', 'ok'] : ['Encerrado', ''])), ' ', words[0].toUpperCase() + words.slice(1) + '.'),
+    !active && standingEnd(p) ? h('p', {}, standingEnd(p)) : null, p.last_run ? muted(standingRun(p.last_run, when)) : null,
+    kv([['Próximo', p.next_payout_at && when(p.next_payout_at)], ['Programado por', mono(p.created_by)], ['Desde', when(p.created_at)], ['Encerrado em', p.ended_at && when(p.ended_at)], ['Identificador', mono(p.id)]]),
+    active ? h('div', { class: 'decision' }, why.field, h('div', { class: 'actions' }, h('button', { type: 'button', class: 'danger', onclick: async (e) => {
+      if (!needReason(why)) return;
+      if (await act(e.target, () => api('POST', tenantPath(`payout-schedules/${encodeURIComponent(p.id)}/cancel`), { reason: why.value() }))) rerender('Saque programado parado.', 'O dinheiro fica no saldo do lojista, e ele recebe um aviso.');
+    } }, 'Parar'))) : null);
+}
 
 /** A merchant's root key: the phones it authorizes, and replacing it when it is lost or stolen. */
 function rootCard(m, root) {

@@ -5,6 +5,10 @@ import br.com.gooners.pay.core.api.Clock
 import br.com.gooners.pay.core.api.Device
 import br.com.gooners.pay.core.api.Enrollment
 import br.com.gooners.pay.core.api.GoonersPayApi
+import br.com.gooners.pay.core.api.PayoutRun
+import br.com.gooners.pay.core.api.PayoutSchedule
+import br.com.gooners.pay.core.api.PayoutTerms
+import br.com.gooners.pay.core.api.PixDestination
 import br.com.gooners.pay.core.api.Session
 import br.com.gooners.pay.core.auth.DeviceList
 import br.com.gooners.pay.core.auth.ShopPhone
@@ -137,6 +141,74 @@ class ShopPhonesTest {
         answers["POST /v1/merchants/mer_1/devices/dev_1/revoke"] = { ok(phone("dev_1").replace("active", "revoked")) }
         a.leave()
         assertNull(asked("/v1/merchants/mer_1/devices/dev_1/revoke").single().headers["Step-Up"])
+    }
+
+    private fun standing(more: String = "") = """{"id":"psch_1","object":"payout_schedule","merchant_id":"mer_1","status":"active","frequency":"weekly","weekday":5,"time":"18:00",
+        "keep":20000,"minimum":100,"currency":"BRL","destination":{"type":"pix","key_type":"cnpj","key":"00000000E08G12"},"next_payout_at":"2026-12-25T21:00:00Z","created_by":"device:dev_1","created_at":"2026-12-24T15:00:00Z"$more}"""
+
+    /** A standing payout: somebody confirms it, once even when the answer is lost, and anybody stops it. */
+    @Test fun aStandingPayoutIsConfirmedAndStoppingOneIsNot() = runBlocking {
+        answers["GET /v1/payout-schedules"] = { ok("""{"data":[],"has_more":false,"next_cursor":null}""") }
+        assertNull(a.standingPayout())
+        val terms = PayoutTerms.typed("weekly", 5, "", 18, 0, "200", "cnpj", "00.000.000/e08g-12")
+        answers["POST /v1/payout-schedules"] = { MockResponse.Builder().onResponseStart(SocketEffect.CloseSocket()).build() }
+        assertTrue(runCatching { a.schedulePayouts(terms) }.exceptionOrNull() is IOException)
+        val first = asked("/v1/payout-schedules").last()
+        first.confirmed()
+        assertEquals("""{"frequency":"weekly","weekday":5,"time":"18:00","keep":20000,"minimum":100,"destination":{"type":"pix","key_type":"cnpj","key":"00000000E08G12"},"account_id":"acc_1"}""", first.body!!.utf8())
+        answers["POST /v1/payout-schedules"] = { ok(standing()) }
+        val set = a.schedulePayouts(terms)
+        assertTrue(set.active && set.terms == terms && set.lastRun == null)
+        val second = asked("/v1/payout-schedules").last()
+        second.confirmed()
+        assertEquals(first.key(), second.key())
+        a.schedulePayouts(terms) // answered: the next one is another
+        assertNotEquals(first.key(), asked("/v1/payout-schedules").last().key())
+
+        answers["GET /v1/payout-schedules"] = { ok("""{"data":[${standing(""","last_run":{"at":"2026-12-18T21:00:00Z","result":"skipped","reason":"below_minimum"}""")}],"has_more":true,"next_cursor":"x"}""") }
+        assertEquals(PayoutRun("2026-12-18T21:00:00Z", "skipped", "below_minimum"), a.standingPayout()!!.lastRun)
+        assertEquals("1", seen.last().url.queryParameter("limit"))
+        answers["POST /v1/payout-schedules/psch_1/cancel"] = { ok(standing(""","ended_at":"2026-12-24T16:00:00Z","ended_reason":"canceled"""").replace("active", "ended")) }
+        val ended = a.stopStandingPayout("psch_1")
+        assertTrue(!ended.active && Wording.standingEnd(ended) == null) // somebody asked for it
+        assertNull(asked("/v1/payout-schedules/psch_1/cancel").single().headers["Step-Up"])
+    }
+
+    @Test fun whatSomebodyTypesForAStandingPayout() {
+        fun typed(frequency: String = "monthly", day: String = " 31 ", keep: String = " ", type: String = "email", key: String = " loja@example.com ") =
+            PayoutTerms.typed(frequency, 5, day, 7, 5, keep, type, key)
+        assertEquals(PayoutTerms("monthly", null, 31, "07:05", 0, 100, PixDestination(keyType = "email", key = "loja@example.com")), typed())
+        assertEquals(PayoutTerms("weekly", 5, null, "07:05", 150_050, 100, PixDestination(keyType = "cpf", key = "52998224725")), typed("weekly", keep = "1.500,50", type = "cpf", key = "529.982.247-25"))
+        assertEquals(PayoutTerms("daily", null, null, "07:05", 0, 5_000, PixDestination(keyType = "phone", key = "+5511999990000")),
+            PayoutTerms.typed("daily", 5, "x", 7, 5, "0", "phone", "+5511999990000", minimum = 5_000)) // a minimum the partner's system set stays
+        fun why(ask: () -> Unit) = assertThrows(IllegalArgumentException::class.java) { ask() }.message
+        for (day in listOf("", "0", "32", "5.5")) assertEquals(Wording.NOT_A_DAY, why { typed(day = day) })
+        assertEquals(Wording.NOT_REAIS, why { typed(keep = "duzentos") })
+        for ((type, key) in listOf("email" to "  ", "cpf" to "--")) assertEquals(Wording.NO_KEY, why { typed(type = type, key = key) })
+    }
+
+    /** The same cases as the web console's typedKey (tools/check.mjs). */
+    @Test fun aPixKeyIsReadAsPeopleTypeIt() {
+        for ((type, typed, key) in listOf(listOf("cpf", "529.982.247-25", "52998224725"), listOf("cnpj", "00.000.000/e08g-12", "00000000E08G12"), listOf("email", " Loja@example.com ", "Loja@example.com"),
+            listOf("phone", "(11) 98765-4321", "+5511987654321"), listOf("phone", "11 3333-4444", "+551133334444"), listOf("phone", "55 11 98765-4321", "+5511987654321"),
+            listOf("phone", "+1 212 555-0100", "+12125550100"), listOf("phone", " ", ""))) {
+            assertEquals(PixDestination(keyType = type, key = key), PixDestination.typed(type, typed))
+        }
+        assertEquals("A chave Pix não confere com o tipo escolhido. Nada saiu. Confira o tipo e a chave.", Wording.calm(422, "invalid request: destination.key is not a valid CPF"))
+        assertEquals("Este saque programado já tinha parado.", Wording.calm(409, "conflict: this standing payout has already ended", code = "conflict"))
+    }
+
+    @Test fun whatBecameOfAStandingPayout() {
+        fun said(result: String, reason: String? = null) = Wording.standingRun(PayoutRun("2026-12-18T21:00:00Z", result, reason, 150_000), brt).replace('\u00a0', ' ')
+        assertEquals("Em 18/12 às 18:00, o saque de R$ 1.500,00 caiu na conta.", said("paid"))
+        assertEquals("Em 18/12 às 18:00, o saque de R$ 1.500,00 saiu, e falta a resposta do banco.", said("processing"))
+        assertEquals("Em 18/12 às 18:00, o saque de R$ 1.500,00 não foi feito, e o valor voltou para o saldo.", said("failed"))
+        assertEquals("Em 18/12 às 18:00, nada saiu: as saídas de dinheiro da loja estavam paradas.", said("skipped", "payouts_frozen"))
+        val p = PayoutSchedule("psch_1", "active", "daily", time = "18:00", destination = PixDestination(keyType = "email", key = "a@b.c"), nextPayoutAt = "2026-12-24T21:00:00Z")
+        assertEquals("Próximo: 24/12 às 18:00.", Wording.standingNext(p, brt))
+        fun ended(reason: String?) = Wording.standingEnd(p.copy(status = "ended", endedReason = reason))
+        assertTrue(ended("destination_refused")!!.startsWith("O saque programado parou: o banco não aceitou os últimos três."))
+        for (quiet in listOf(ended("replaced"), ended(null), Wording.standingEnd(p), Wording.standingEnd(null))) assertNull(quiet)
     }
 
     private val brt = ZoneId.of("America/Sao_Paulo")

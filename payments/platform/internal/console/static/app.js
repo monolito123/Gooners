@@ -8,7 +8,7 @@ import { icon } from './icons.js';
 import { salesChart, methodMix } from './chart.js';
 import * as dispute from './evidence.js';
 import * as signing from './signing.js';
-import { chartFamily, dayView, methodName, parseQuantity, parseReais, parseShares, periodView, phoneState, salesCount, statusOf } from './format.js';
+import { chartFamily, dayView, methodName, parseQuantity, parseReais, parseShares, periodView, phoneState, salesCount, standingEnd, standingRun, standingWords, statusOf, taxId, typedKey } from './format.js';
 
 // ---------------------------------------------------------------- state and API
 
@@ -42,7 +42,7 @@ class ApiError extends Error {
 const unanswered = new Map();
 
 // What sends money out goes signed by this browser's key, once the platform knows it (docs/02 §1.7).
-const SIGNED = /^\/v1\/(payouts|crypto\/withdrawals|international\/payouts|transfers|merchants\/[^/]+\/enrollment-codes)$/;
+const SIGNED = /^\/v1\/(payouts|payout-schedules|crypto\/withdrawals|international\/payouts|transfers|merchants\/[^/]+\/enrollment-codes)$/;
 async function signature(request) {
   if (!S.signer && signing.possible()) {
     const own = await signing.load().catch(() => null);
@@ -109,6 +109,7 @@ function explain(e) {
       if (e.body && e.body.code === 'payouts_frozen') return ['As saídas de dinheiro deste lojista estão paradas.', 'Nada saiu. ' + frozenWhy({ reason: / was stopped$/.test(d) ? 'device_stopped' : '', until: (/until (\S+Z)/.exec(d) || [])[1] })];
       if (e.body && e.body.code === 'cancel_window_closed') return ['Esta venda não pode mais ser cancelada.', 'O cancelamento só vale no dia da venda. Faça um estorno: o cliente recebe o dinheiro de volta do mesmo jeito.'];
       if (e.body && e.body.code === 'already_paid') return ['O cliente já tinha pago.', 'A venda está concluída. Se for o caso, faça um estorno.'];
+      if (/payout has already ended/.test(d)) return ['Este saque programado já tinha parado.', 'Nada mudou. Atualize a página para ver o que vale agora.'];
       if (/a dispute takes \d+ files/.test(d)) return ['Já são cinco documentos.', 'Apague um para juntar outro.'];
       if (e.body && e.body.code === 'idempotency_in_progress') return ['O pedido anterior ainda está sendo feito.', 'Espere um instante e tente de novo: ele não é feito duas vezes.'];
       return ['Não foi possível agora.', d];
@@ -119,6 +120,7 @@ function explain(e) {
       if (e.body && e.body.code === 'refund_failed') return ['O estorno foi recusado.', 'O cliente não recebeu nada, e o valor voltou para o saldo do lojista. Combine com o cliente outra forma de devolver.'];
       if (/ held, \d+ to sell/.test(d)) return ['O lojista não tem tantas na carteira.', 'Nada foi vendido. Confira as posições abaixo.'];
       if ((e.body && e.body.code === 'insufficient_funds') || /insufficient funds|holds less than/.test(d)) return ['Saldo insuficiente.', 'Nada foi cobrado. Use um valor menor ou receba antes.'];
+      if (/destination\.key /.test(d)) return ['A chave Pix não confere com o tipo escolhido.', 'Nada saiu. Confira o tipo e a chave.'];
       if (/a file is a PDF/.test(d)) return ['Este tipo de documento não serve.', 'Nada foi guardado. Mande um PDF, um JPEG ou um PNG.'];
       if (/the answer is empty/.test(d)) return ['A defesa está vazia.', 'Nada foi enviado. Explique a venda ou junte um documento.'];
       if (e.body && e.body.code === 'unlisted_instrument') return ['Não encontramos este código.', 'Nada foi pedido. Os códigos da B3 têm quatro letras ou números e a classe, como PETR4, B3SA3 ou BOVA11.'];
@@ -152,14 +154,12 @@ const card = (title, ...kids) => h('section', { class: 'card' }, title ? h('h2',
 const field = (label, input) => h('div', {}, h('label', { for: input.id }, label), input);
 let uid = 0;
 const input = (props) => h('input', { id: 'f' + ++uid, ...props });
-const select = (options, props) => h('select', { id: 'f' + ++uid, ...props }, options.map(([v, l]) => h('option', { value: v }, l)));
+const select = (options, { value, ...props } = {}) => h('select', { id: 'f' + ++uid, ...props }, options.map(([v, l]) => h('option', { value: v, selected: v === value }, l)));
 const kv = (pairs) => h('dl', { class: 'kv' }, pairs.filter(([, v]) => v !== undefined && v !== null && v !== '').map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]));
 const badge = (text, tone) => h('span', { class: 'badge ' + (tone || '') }, text);
 
 const brlFmt = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
 const brl = (c) => brlFmt.format((c || 0) / 100);
-// A CPF or CNPJ as the API takes it: no punctuation, a CNPJ's letters in capitals.
-const taxId = (s) => s.replace(/[^0-9a-z]/gi, '').toUpperCase();
 const dayText = (iso) => iso.split('-').reverse().join('/'); // 2026-10-29 → 29/10/2026
 const when = (iso) => new Date(iso).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' }); // a merchant's day is Brasília's
 const signed = (c) => (c < 0 ? '−' : c > 0 ? '+' : '') + brl(Math.abs(c));
@@ -705,19 +705,74 @@ views.payments = async () => {
   ];
 };
 
+/** Where a payout goes: the two fields, and the Pix key they hold as the API takes it. */
+function pixKey(now) {
+  const type = select([['cnpj', 'CNPJ'], ['cpf', 'CPF'], ['email', 'E-mail'], ['phone', 'Telefone'], ['evp', 'Aleatória']], { value: now?.key_type ?? 'cnpj' });
+  const key = input({ value: now?.key });
+  return { fields: [field('Tipo de chave', type), field('Chave Pix', key)],
+    value: () => ({ type: 'pix', key_type: type.value, key: typedKey(type.value, key.value) }) };
+}
+
+/** The merchant's standing payout (docs/02 §7.3): what it does and what became of its last date, or the form for one. */
+function standingCard(p) {
+  const active = p?.status === 'active';
+  const now = active ? p : { frequency: 'daily', time: '18:00' };
+  const reais = (c) => (c ? (c / 100).toFixed(2).replace('.', ',') : undefined);
+  const frequency = select([['daily', 'Todo dia'], ['weekly', 'Toda semana'], ['monthly', 'Todo mês']], { value: now.frequency });
+  const weekday = select(['segunda-feira', 'terça-feira', 'quarta-feira', 'quinta-feira', 'sexta-feira', 'sábado', 'domingo'].map((d, i) => [i + 1, d]), { value: now.weekday ?? 5 });
+  const day = input({ type: 'number', min: 1, max: 31, required: true, value: now.day ?? 1 });
+  const time = input({ type: 'time', required: true, value: now.time });
+  const keep = input({ inputmode: 'decimal', placeholder: '0,00', value: reais(now.keep) });
+  const minimum = input({ inputmode: 'decimal', placeholder: '1,00', value: reais(now.minimum) });
+  const to = pixKey(now.destination);
+  const on = { weekly: field('Dia da semana', weekday), monthly: field('Dia do mês', day) };
+  const pick = () => Object.entries(on).forEach(([k, el]) => { el.hidden = frequency.value !== k; });
+  frequency.addEventListener('change', pick);
+  pick();
+  const out = h('div', { 'aria-live': 'polite' });
+  const check = () => {
+    const amount = (x, none) => (x.value.trim() ? parseReais(x.value) : none);
+    const body = { account_id: S.merchant.account_id, frequency: frequency.value, ...(frequency.value === 'weekly' ? { weekday: Number(weekday.value) } : {}),
+      ...(frequency.value === 'monthly' ? { day: Number(day.value) } : {}), time: time.value, keep: amount(keep, 0), minimum: amount(minimum, 100), destination: to.value() };
+    if (body.keep === null || !body.minimum) return badAmount();
+    if (!day.checkValidity() || !time.value || !body.destination.key) return flash('error', 'Falta algo.', 'Diga o dia, a hora e a chave Pix.');
+    out.replaceChildren(h('h3', {}, 'Confira antes de confirmar'), h('p', {}, sentence(standingWords(body))),
+      h('p', { class: 'muted' }, `Vale até alguém parar ou trocar.${active ? ' Ele toma o lugar do atual.' : ''}`),
+      h('div', { class: 'actions' }, h('button', { class: 'primary', type: 'button', onclick: async (ev) => {
+        const made = await act(ev.target, () => api('POST', '/v1/payout-schedules', body));
+        if (made) await rerender('success', 'Saque programado.', `O próximo é em ${when(made.next_payout_at)}.`);
+      } }, 'Confirmar'), h('button', { type: 'button', onclick: () => out.replaceChildren() }, 'Voltar')));
+  };
+  const change = (open) => { form.hidden = !open; acts.hidden = open; };
+  const form = h('div', { class: 'stack', hidden: active }, h('div', { class: 'row' }, field('Quando', frequency), on.weekly, on.monthly, field('Hora de Brasília', time)),
+    h('div', { class: 'row' }, field('Deixar no saldo (R$)', keep), field('Só a partir de (R$)', minimum), to.fields),
+    h('div', { class: 'actions' }, h('button', { type: 'button', onclick: check }, 'Conferir'), active && h('button', { type: 'button', onclick: () => change(false) }, 'Fechar')), out);
+  const acts = h('div', { class: 'actions' }, h('button', { type: 'button', onclick: () => change(true) }, 'Mudar'), h('button', { type: 'button', onclick: async (ev) => {
+    if (!confirm('Parar o saque programado? O dinheiro fica no saldo.')) return;
+    if (await act(ev.target, () => api('POST', `/v1/payout-schedules/${p.id}/cancel`))) await rerender('success', 'Saque programado parado.', 'O dinheiro fica no saldo.');
+  } }, 'Parar'));
+  const last = p?.last_run ? h('p', { class: 'muted' }, standingRun(p.last_run, when)) : null;
+  return card('Saque programado',
+    active ? [h('p', {}, h('strong', {}, sentence(standingWords(p)))), h('p', {}, `Próximo: ${when(p.next_payout_at)}.`), last, acts]
+      : [standingEnd(p) ? [h('p', {}, badge('Parou', 'bad'), ' ', standingEnd(p)), last] : null,
+        h('p', { class: 'muted' }, 'No dia e na hora escolhidos, o que estiver disponível sai sozinho por Pix. Nada é antecipado, então não há tarifa.')],
+    form);
+}
+const sentence = (s) => s[0].toUpperCase() + s.slice(1) + '.';
+
 views.payouts = async () => {
   if (!S.merchant) return needMerchant();
   const amount = input({ inputmode: 'decimal', placeholder: '150,00' });
-  const keyType = select([['cnpj', 'CNPJ'], ['cpf', 'CPF'], ['email', 'E-mail'], ['phone', 'Telefone'], ['evp', 'Aleatória']]);
-  const key = input({});
+  const to = pixKey();
   const out = h('div');
+  const standing = (await api('GET', `/v1/payout-schedules?limit=1&merchant_id=${S.merchant.id}`)).data[0];
   return [card('Sacar por Pix', h('p', { class: 'muted' }, 'Você vê a tarifa e o valor que chega antes de confirmar.'),
-    h('div', { class: 'row' }, field('Valor (R$)', amount), field('Tipo de chave', keyType), field('Chave Pix', key)),
+    h('div', { class: 'row' }, field('Valor (R$)', amount), to.fields),
     h('div', { class: 'actions' }, h('button', { class: 'primary', type: 'button', onclick: async (ev) => {
       const n = parseReais(amount.value);
       if (!n) return badAmount();
       const q = await act(ev.target, () => api('POST', '/v1/payouts/quotes', { account_id: S.merchant.account_id, amount: n,
-        destination: { type: 'pix', key_type: keyType.value, key: key.value.trim() } }));
+        destination: to.value() }));
       if (!q) return;
       const timer = h('span', { class: 'muted' });
       out.replaceChildren(card('Confira antes de confirmar', kv([['Saque', brl(q.amount)], ['Tarifa', brl(q.fee_total)],
@@ -730,7 +785,7 @@ views.payouts = async () => {
           }
         } }, 'Confirmar saque'), h('button', { type: 'button', onclick: () => out.replaceChildren() }, 'Desistir'))));
       if (q.expires_at) countdown(q.expires_at, timer);
-    } }, 'Simular saque'))), out];
+    } }, 'Simular saque'))), out, standingCard(standing)];
 };
 
 views.statements = async () => {

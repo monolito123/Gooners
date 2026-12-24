@@ -19,6 +19,7 @@ import (
 // a phone taken while it was unlocked does neither. Nor does one whose key may have been copied.
 var presentRoutes = map[string]bool{
 	"POST /v1/payouts":                                true,
+	"POST /v1/payout-schedules":                       true,
 	"POST /v1/crypto/withdrawals":                     true,
 	"POST /v1/international/payouts":                  true,
 	"POST /v1/merchants/{id}/devices/{device}/revoke": true,
@@ -29,6 +30,7 @@ var presentRoutes = map[string]bool{
 // code that lets in a phone, which can send it too.
 var signedRoutes = map[string]bool{
 	"POST /v1/payouts":                         true,
+	"POST /v1/payout-schedules":                true,
 	"POST /v1/crypto/withdrawals":              true,
 	"POST /v1/international/payouts":           true,
 	"POST /v1/transfers":                       true,

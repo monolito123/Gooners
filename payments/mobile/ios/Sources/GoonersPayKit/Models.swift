@@ -351,6 +351,18 @@ public struct PixDestination: Codable, Sendable, Equatable {
         self.keyType = keyType
         self.key = key
     }
+
+    /// A key as people type it: a CPF or CNPJ with its punctuation, a Brazilian phone without +55.
+    public static func typed(_ type: String, _ key: String) -> PixDestination {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        let digits = key.filter { ("0"..."9").contains($0) }
+        let read = switch type {
+        case "cpf", "cnpj": key.uppercased().filter { ("0"..."9").contains($0) || ("A"..."Z").contains($0) }
+        case "phone": digits.isEmpty ? "" : (trimmed.hasPrefix("+") || digits.count > 11 ? "+" : "+55") + digits
+        default: trimmed
+        }
+        return PixDestination(keyType: type, key: read)
+    }
 }
 
 struct QuoteRequest: Codable, Sendable {
@@ -395,6 +407,76 @@ public struct Payout: Codable, Sendable, Equatable {
         self.endToEndId = endToEndId
         self.failureDetail = failureDetail
     }
+}
+
+/// What a standing payout does (docs/02 §7.3): on each of its dates, all that the balance has above `keep` goes to one Pix key.
+public struct PayoutTerms: Codable, Sendable, Equatable {
+    /// The least a standing payout sends unless it says otherwise.
+    public static let least: Int64 = 100
+
+    /// daily, weekly or monthly.
+    public var frequency: String
+    /// Weekly: 1 is Monday, 7 Sunday.
+    public var weekday: Int?
+    /// Monthly: a day of the month, or the last one of a shorter month.
+    public var day: Int?
+    /// HH:MM, in Brasília.
+    public var time: String
+    public var keep: Int64
+    public var minimum: Int64
+    public var destination: PixDestination
+    var accountId: String?
+
+    /// What somebody filled in, as the platform takes it. Throws the words for what is missing.
+    public static func typed(frequency: String, weekday: Int, day: String, hour: Int, minute: Int, keep: String, keyType: String, key: String, minimum: Int64 = least) throws -> PayoutTerms {
+        let stays = keep.trimmingCharacters(in: .whitespaces).isEmpty ? Money(0) : Money.parseReais(keep)
+        guard let stays else { throw NotTyped(message: Wording.notReais) }
+        let on = Int(day.trimmingCharacters(in: .whitespaces)).flatMap { (1...31).contains($0) ? $0 : nil }
+        if frequency == "monthly" && on == nil { throw NotTyped(message: Wording.notADay) }
+        let to = PixDestination.typed(keyType, key)
+        if to.key.isEmpty { throw NotTyped(message: Wording.noKey) }
+        return PayoutTerms(frequency: frequency, weekday: frequency == "weekly" ? weekday : nil, day: frequency == "monthly" ? on : nil, time: String(format: "%02d:%02d", hour, minute),
+                           keep: stays.centavos, minimum: minimum, destination: to)
+    }
+}
+
+/// Something in a form is missing, or is not what it asks for; the message says what to type.
+public struct NotTyped: LocalizedError, Equatable {
+    public let message: String
+    public var errorDescription: String? { message }
+}
+
+/// A merchant's standing payout, as the platform keeps it.
+public struct PayoutSchedule: Codable, Sendable, Equatable {
+    public var id: String
+    public var status: String
+    public var frequency: String
+    public var weekday: Int?
+    public var day: Int?
+    public var time: String
+    public var keep: Int64
+    public var minimum: Int64
+    public var destination: PixDestination
+    public var nextPayoutAt: String?
+    public var lastRun: PayoutRun?
+    public var endedReason: String?
+
+    public var active: Bool { status == "active" }
+    public var terms: PayoutTerms {
+        PayoutTerms(frequency: frequency, weekday: weekday, day: day, time: time, keep: keep, minimum: minimum, destination: destination)
+    }
+}
+
+/// What became of a standing payout's last date: the payout's status, or skipped and the reason.
+public struct PayoutRun: Codable, Sendable, Equatable {
+    public var at: String
+    public var result: String
+    public var reason: String?
+    public var amount: Int64?
+}
+
+struct PayoutSchedules: Codable, Sendable {
+    var data: [PayoutSchedule]
 }
 
 public struct EnrollmentCode: Codable, Sendable, Equatable {

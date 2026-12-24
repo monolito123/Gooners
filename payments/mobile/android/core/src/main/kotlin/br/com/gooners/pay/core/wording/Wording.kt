@@ -8,6 +8,9 @@ import br.com.gooners.pay.core.api.InstrumentQuote
 import br.com.gooners.pay.core.api.InvestmentOrder
 import br.com.gooners.pay.core.api.OrderEstimate
 import br.com.gooners.pay.core.api.Payout
+import br.com.gooners.pay.core.api.PayoutRun
+import br.com.gooners.pay.core.api.PayoutSchedule
+import br.com.gooners.pay.core.api.PayoutTerms
 import br.com.gooners.pay.core.api.Portfolio
 import br.com.gooners.pay.core.invest.Investments
 import java.time.Instant
@@ -326,6 +329,62 @@ object Wording {
         }
     }
 
+    private val weekly = listOf("toda segunda-feira", "toda terça-feira", "toda quarta-feira", "toda quinta-feira", "toda sexta-feira", "todo sábado", "todo domingo")
+
+    /** What a standing payout does (docs/02 §7.3), in the sentence the platform writes to the merchant too. */
+    fun standing(t: PayoutTerms): String {
+        val on = when (t.frequency) {
+            "weekly" -> weekly[(t.weekday ?: 1) - 1]
+            "monthly" -> "todo mês, no dia ${t.day}${if ((t.day ?: 0) > 28) " (ou no último dia do mês)" else ""},"
+            else -> "todo dia"
+        }
+        val key = t.destination.key
+        val to = when (t.destination.keyType) {
+            "cnpj" -> key.replace(Regex("^(..)(...)(...)(....)(..)$"), "CNPJ $1.$2.$3/$4-$5")
+            "cpf" -> key.replace(Regex("^(...)(...)(...)(..)$"), "CPF $1.$2.$3-$4")
+            "phone" -> "do telefone $key"
+            else -> key
+        }
+        return "$on às ${t.time}, ${if (t.keep > 0) "o que passar de ${Money(t.keep).format()}" else "todo o saldo disponível"} vai para a chave Pix $to" +
+            if (t.minimum > PayoutTerms.LEAST) ", se der pelo menos ${Money(t.minimum).format()}" else ""
+    }
+
+    private val skipped = mapOf(
+        "below_minimum" to "o saldo não dava para um saque",
+        "payouts_frozen" to "as saídas de dinheiro da loja estavam paradas",
+        "merchant_not_active" to "a loja estava com restrições",
+    )
+
+    /** What became of a standing payout's last date. */
+    fun standingRun(r: PayoutRun, zone: ZoneId = ZoneId.systemDefault()): String {
+        if (r.result == "skipped") return "Em ${moment(r.at, zone)}, nada saiu: ${skipped[r.reason] ?: r.reason}."
+        return "Em ${moment(r.at, zone)}, o saque de ${Money(r.amount).format()} " + when (r.result) {
+            "paid" -> "caiu na conta."
+            "processing" -> "saiu, e falta a resposta do banco."
+            else -> "não foi feito, e o valor voltou para o saldo."
+        }
+    }
+
+    private val ended = mapOf(
+        "device_revoked" to "o celular que o programou não fala mais pela loja. Programe de novo, se ainda quiser.",
+        "destination_refused" to "o banco não aceitou os últimos três. Confira a chave Pix e programe de novo.",
+        "merchant_closed" to "a loja foi encerrada.",
+    )
+
+    /** Why a standing payout ended, when nobody asked for it; null when somebody did, or it goes on. */
+    fun standingEnd(p: PayoutSchedule?): String? = ended[p?.endedReason]?.let { "O saque programado parou: $it" }
+
+    fun standingNext(p: PayoutSchedule, zone: ZoneId = ZoneId.systemDefault()): String = "Próximo: ${moment(p.nextPayoutAt.orEmpty(), zone)}."
+
+    /** What a standing payout is, before there is one; and what is asked before it is set up or stopped. */
+    const val STANDING = "No dia e na hora escolhidos, o que estiver disponível sai sozinho por Pix. Nada é antecipado, então não há tarifa."
+    const val STANDING_LASTS = "Vale até alguém parar ou trocar."
+    const val STANDING_STOP = "Parar o saque programado? O dinheiro fica no saldo."
+
+    const val NOT_REAIS = "Digite o valor em reais, por exemplo 150,00."
+    const val NOT_A_DAY = "Digite o dia do mês, de 1 a 31."
+    const val NO_KEY = "Digite a chave Pix."
+
     /** Money waits: another phone of the shop was stopped (docs/02 §8.10), or the merchant's root key changed or is being replaced (docs/03 §4.4). */
     private fun frozen(detail: String, zone: ZoneId): String {
         val until = Regex("until (\\d\\S+Z)").find(detail)?.groupValues?.get(1)
@@ -353,6 +412,7 @@ object Wording {
             code == "step_up_required" -> NOT_CONFIRMED
             code == "device_in_doubt" -> FORKED
             status == 409 && "already revoked" in d -> "Este aparelho já estava parado."
+            status == 409 && "payout has already ended" in d -> "Este saque programado já tinha parado."
             "payouts are frozen" in d -> frozen(d, zone)
             status == 409 && "root key" in d -> "A chave da loja está sendo trocada. Até lá, só entram aparelhos com o código que o suporte entrega ao dono."
             status == 0 -> "Sem resposta da goonersPAY. Confira a internet e tente de novo: o mesmo pedido não é feito duas vezes."
@@ -366,6 +426,7 @@ object Wording {
                 d.substringAfter(" trades at least ").replace(" and ", " e ").replace(Regex("(\\d)\\.(\\d)"), "$1,$2") + "."
             "already used" in d -> "Este pedido já foi feito. Confira o extrato em Dinheiro antes de repetir."
             "still in progress" in d -> "Este pedido ainda está em andamento. Espere um instante e confira."
+            status == 422 && "destination.key " in d -> "A chave Pix não confere com o tipo escolhido. Nada saiu. Confira o tipo e a chave."
             status == 422 -> "Algo no pedido não confere: $d"
             status == 409 -> "Não foi possível agora: $d"
             status == 503 -> "Um parceiro não respondeu. Tente de novo em instantes: o mesmo pedido não é feito duas vezes."

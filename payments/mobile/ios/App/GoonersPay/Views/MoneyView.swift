@@ -11,9 +11,6 @@ struct MoneyView: View {
     /// The cash sale "Desfazer" was tapped on.
     @State private var undoing: Journal.CashSale?
 
-    private static let keyTypes = ["cpf", "cnpj", "email", "phone", "evp"]
-    private static let keyTypeNames = ["cpf": "CPF", "cnpj": "CNPJ", "email": "E-mail", "phone": "Telefone", "evp": "Aleatória"]
-
     var body: some View {
         let today = Wording.today()
         List {
@@ -87,6 +84,7 @@ struct MoneyView: View {
                     }
                 }
             }
+            StandingPayoutSection()
             Section {
                 if model.settlements.isEmpty {
                     Text("O extrato de um dia sai depois da 1h do dia seguinte.").font(.footnote).foregroundStyle(Theme.textSecondary)
@@ -151,13 +149,7 @@ struct MoneyView: View {
                 Button("Desistir", role: .cancel) { model.cancelQuote() }
             } else {
                 TextField("Valor (ex.: 150,00)", text: $amount).keyboardType(.decimalPad)
-                Picker("Tipo de chave", selection: $keyType) {
-                    ForEach(Self.keyTypes, id: \.self) { Text(Self.keyTypeNames[$0] ?? $0).tag($0) }
-                }
-                TextField("Chave Pix", text: $key)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .keyboardType(keyType == "email" ? .emailAddress : keyType == "phone" ? .phonePad : .default)
+                PixKeyFields(type: $keyType, key: $key)
                 let parsed = Money.parseReais(amount)
                 Button("Ver tarifa e valor final") { if let parsed { model.quotePayout(parsed, keyType: keyType, key: key) } }
                     .buttonStyle(.primary)

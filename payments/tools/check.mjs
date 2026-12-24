@@ -424,7 +424,7 @@ for (const m of d06.matchAll(/`(#[0-9A-F]{6})` vs [a-z]+ `(#[0-9A-F]{6})`[^|]*\|
 // ---------------------------------------------------------------- 6. Identifiers and keys
 section('6. Identifiers, npubs, links and anchors');
 const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
-const idRe = /\b(pi|pm_card|acc|po|pq|dp|mer|dev|st|re|tr|jr|evt|ten|req|rcpt|3ds|file|sess)_([0-9A-Za-z]+)\b/g;
+const idRe = /\b(pi|pm_card|acc|po|pq|psch|dp|mer|dev|st|re|tr|jr|evt|ten|req|rcpt|3ds|file|sess)_([0-9A-Za-z]+)\b/g;
 const idSources = [...docs.map((d) => [d.rel, d.text]), ['api/openapi.yaml', readFileSync(join(root, 'api', 'openapi.yaml'), 'utf8')], ['nostr/examples', JSON.stringify(examples)]];
 let ids = 0;
 for (const [name, text] of idSources) {
@@ -632,6 +632,9 @@ if (existsSync(consoleFormat)) {
   const shares = { '150': 150, ' 1 ': 1, '1.000': 1000, '1.000.000': 1000000 };
   check(Object.entries(shares).every(([k, v]) => f.parseShares(k) === v) && ['', '0', '-1', '1,5', '1.5', '10.00', '1.000.001', '99999999999999999999', 'dez'].every((k) => f.parseShares(k) === null),
     'parseShares takes "1.000" for a thousand, since nobody buys a part of a share, and refuses what is no whole number');
+  const keys = [['cpf', '529.982.247-25', '52998224725'], ['cnpj', '00.000.000/e08g-12', '00000000E08G12'], ['email', ' Loja@example.com ', 'Loja@example.com'], ['phone', '(11) 98765-4321', '+5511987654321'],
+    ['phone', '11 3333-4444', '+551133334444'], ['phone', '55 11 98765-4321', '+5511987654321'], ['phone', '+1 212 555-0100', '+12125550100'], ['phone', ' ', '']];
+  check(keys.every(([type, typed, key]) => f.typedKey(type, typed) === key), 'typedKey reads a Pix key as people type it: with punctuation, and a phone without +55');
   const compact = { 0: 'R$ 0', 90000: 'R$ 900', 99950: 'R$ 1 mil', 149999: 'R$ 1,5 mil', 250000: 'R$ 2,5 mil', 1000000: 'R$ 10 mil', 1234000: 'R$ 12 mil',
     99999999: 'R$ 1 mi', 125000000: 'R$ 1,3 mi', 1500000000: 'R$ 15 mi' };
   check(Object.entries(compact).every(([k, v]) => f.compact(Number(k)) === v), 'compact axis labels match the app cores');
@@ -658,6 +661,21 @@ if (existsSync(consoleFormat)) {
     check(same(w, k) && same(w, s) && same(Object.keys(w), types), 'the console and both apps have the same words for every adjustment a statement can list');
     const claim = words('platform/internal/console/static/claim/claim.js', /const CHANGES = \{([\s\S]*?)\n\};/, /(\w+): '([^']*)'/g);
     check(same(Object.keys(claim), types) && same([...content('kind-7712.adjustment.schema.json').type.enum].sort(), types), 'each of them has a signed note (kind 7712), and the receipt page has words for it');
+  }
+  {
+    // A standing payout: its sentence, as the platform writes it to the merchant, and why it sent nothing or ended.
+    const standing = JSON.parse(readFileSync(vecFile, 'utf8')).payout_schedules;
+    check(standing.every((c) => f.standingWords(c.schedule) === c.words), `the console says what ${standing.length} standing payouts do in the platform's words`);
+    const tables = (name) => [
+      words('platform/internal/console/static/format.js', new RegExp(`const ${name.toUpperCase()} = \\{([\\s\\S]*?)\\n\\};`), /(\w+): '([^']*)'/g),
+      words('mobile/android/core/src/main/kotlin/br/com/gooners/pay/core/wording/Wording.kt', new RegExp(`val ${name} = mapOf\\(([\\s\\S]*?)\\n {4}\\)`), /"(\w+)" to "([^"]*)"/g),
+      words('mobile/ios/Sources/GoonersPayKit/Wording.swift', new RegExp(`let ${name}: \\[String: String\\] = \\[([\\s\\S]*?)\\n {4}\\]`), /"(\w+)": "([^"]*)"/g),
+    ];
+    const [skipped, ended] = [tables('skipped'), tables('ended')];
+    const codes = (schema) => [...openapi.components.schemas[schema].enum].sort();
+    check([skipped, ended].every(([w, k, s]) => same(w, k) && same(w, s)) && same(Object.keys(skipped[0]), codes('PayoutSkipped'))
+      && same([...Object.keys(ended[0]), 'canceled', 'replaced'].sort(), codes('PayoutScheduleEnd')),
+    'the console and both apps have the same words for why a standing payout sent nothing, and for each way it ends unasked');
   }
   {
     // The three suitability questions: each line is a name, the question and its three answers.

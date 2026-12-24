@@ -116,7 +116,7 @@ Both are run by `npm run check` against the signed test vector of [02 §10.1](02
 
 ## 5. Signing what sends money out
 
-Payouts, crypto withdrawals, payments abroad, transfers and enrollment codes need your server's signature beside the API key: in production always, in the sandbox once you have a signing key ([02 §1.7](02-api-reference.md#17-signed-requests)). An API key that leaks then moves no money.
+Payouts, standing payouts, crypto withdrawals, payments abroad, transfers and enrollment codes need your server's signature beside the API key: in production always, in the sandbox once you have a signing key ([02 §1.7](02-api-reference.md#17-signed-requests)). An API key that leaks then moves no money.
 
 Make the pair as the reference shows, send operations the public half, and have them hear its ID from you on the phone. Your own sandbox takes it from standard input:
 
@@ -200,7 +200,7 @@ The partner's side:
 1. A live key (`platform apikey -live`, issued by the operator) with the narrowest scopes, kept in a secret manager. Keys expire after a year by default: issue the next one before (`goonerspay_api_keys_expiring_14d` warns the operator).
 2. Webhook endpoints on public `https` (production refuses others), the secret in a secret manager, the verifier above.
 3. Idempotency keys stored with every write, retries with backoff, `Request-Id` in your logs.
-4. A signing key registered by operations, its private half in a secret manager or HSM ([§5](#5-signing-what-sends-money-out)). Production takes no payout, withdrawal, payment abroad, transfer or enrollment code without it.
+4. A signing key registered by operations, its private half in a secret manager or HSM ([§5](#5-signing-what-sends-money-out)). Production takes no payout, standing payout, withdrawal, payment abroad, transfer or enrollment code without it.
 5. A daily reconciliation against settlements and entries.
 
 The platform's side is the operator's: `platform integrations` lists every external API the platform talks to and how ready each is, and `-strict` exits non-zero until everything production needs is live. Production refuses to start without them anyway ([§9](#9-the-providers-behind-the-platform)).

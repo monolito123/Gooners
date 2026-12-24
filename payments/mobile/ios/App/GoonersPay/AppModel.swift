@@ -32,7 +32,7 @@ enum AppError: LocalizedError {
         case .notHTTPS: "O endereço da plataforma precisa começar com https://."
         case .alreadyListed: "Este aparelho já está autorizado."
         case .removeSelf: "Para remover este aparelho, use Ajustes › Desparear."
-        case .notAnAmount: "Digite o valor em reais, por exemplo 150,00."
+        case .notAnAmount: Wording.notReais
         case .notUnits: Wording.notUnits
         }
     }
@@ -89,6 +89,9 @@ final class AppModel {
     var quote: Quote?
     var destination: PixDestination?
     var lastPayout: Payout?
+    /// The standing payout, or the last one the shop had; `standingKnown` once the platform said, even that there was none.
+    var standing: PayoutSchedule?
+    var standingKnown = false
     var settlements: [Settlement] = []
     /// The day at a glance; nil until loaded, or from a platform without the summary.
     var today: DaySummary?
@@ -558,6 +561,7 @@ final class AppModel {
             entries = try await a.entries(limit: 20).data
             settlements = try await a.settlements().data
             countCash()
+            await refreshStanding(a)
             if period > 1 { try await loadRange(a, days: period) }
         }
     }
@@ -614,7 +618,7 @@ final class AppModel {
     func quotePayout(_ amount: Money, keyType: String, key: String) {
         run { [self] in
             let a = try box.session()
-            let d = PixDestination(keyType: keyType, key: key.trimmingCharacters(in: .whitespacesAndNewlines))
+            let d = PixDestination.typed(keyType, key)
             quote = try await a.quote(amount: amount.centavos, destination: d)
             destination = d
             lastPayout = nil
@@ -649,6 +653,33 @@ final class AppModel {
             }
             self?.lastPayout = p
             self?.refreshMoney()
+        }
+    }
+
+    /// It stands alone, as what a shop has in assets: a platform without it still shows the money.
+    private func refreshStanding(_ a: GoonersPayAPI.Authed) async {
+        do { (standing, standingKnown) = (try await a.standingPayout(), true) } catch {}
+    }
+
+    /// Has the balance go out by itself from now on, after a fresh Face ID confirmation.
+    func schedulePayouts(_ terms: PayoutTerms) {
+        run { [self] in
+            let a = try box.session()
+            try await vault.confirm("Programar o saque")
+            standing = try await a.schedulePayouts(terms)
+        }
+    }
+
+    func stopStandingPayout() {
+        run { [self] in
+            guard let p = standing else { return }
+            let a = try box.session()
+            do {
+                standing = try await a.stopStandingPayout(p.id)
+            } catch let e as APIError where e.status == 409 { // it had ended, or another took its place
+                await refreshStanding(a)
+                throw e
+            }
         }
     }
 
@@ -923,6 +954,8 @@ final class AppModel {
         cashRange = CashTotal()
         quote = nil
         lastPayout = nil
+        standing = nil
+        standingKnown = false
         holdings = []
         accounts = []
         investments.forget()

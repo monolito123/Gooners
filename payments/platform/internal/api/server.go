@@ -213,6 +213,9 @@ func (s *Server) Handler() http.Handler {
 	route("POST /v1/payouts/quotes", "payouts:write", true, s.quote)
 	route("POST /v1/payouts", "payouts:write", true, s.payout)
 	route("GET /v1/payouts/{id}", "accounts:read", false, s.getPayout)
+	route("POST /v1/payout-schedules", "payouts:write", true, s.schedulePayouts)
+	route("GET /v1/payout-schedules", "accounts:read", false, s.listPayoutSchedules)
+	route("POST /v1/payout-schedules/{id}/cancel", "payouts:write", true, s.cancelPayoutSchedule)
 	route("GET /v1/signing-keys", "", false, s.signingKeys) // whatever the key may do: public halves only
 	route("GET /v1/disputes", "disputes:write", false, s.listDisputes)
 	route("GET /v1/dispute-alerts", "disputes:write", false, s.listDisputeAlerts)
@@ -355,6 +358,9 @@ var sessionRoutes = map[string]bool{
 	"POST /v1/payouts/quotes":                            true,
 	"POST /v1/payouts":                                   true,
 	"GET /v1/payouts/{id}":                               true,
+	"POST /v1/payout-schedules":                          true,
+	"GET /v1/payout-schedules":                           true,
+	"POST /v1/payout-schedules/{id}/cancel":              true,
 	"GET /v1/settlements":                                true,
 	"GET /v1/settlements/{id}":                           true,
 	"GET /v1/settlements/{id}/statement":                 true,

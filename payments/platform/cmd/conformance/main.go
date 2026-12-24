@@ -31,6 +31,7 @@ import (
 	"github.com/monolito123/Gooners/payments/platform/internal/attest"
 	"github.com/monolito123/Gooners/payments/platform/internal/carddata"
 	"github.com/monolito123/Gooners/payments/platform/internal/mobileauth"
+	"github.com/monolito123/Gooners/payments/platform/internal/payments"
 	"github.com/monolito123/Gooners/payments/platform/internal/risk"
 	"github.com/monolito123/Gooners/payments/platform/pkg/brcode"
 	"github.com/monolito123/Gooners/payments/platform/pkg/httpsig"
@@ -138,6 +139,32 @@ func main() {
 	must(err)
 	v["step_up"] = map[string]any{"url": "https://api.goonerspay.example/v1/payouts", "method": "POST", "body": payout, "idempotency_key": "5e1c9b0a-7f42-4d3e-9a86-2b7d1f0c4e58",
 		"aux": hex.EncodeToString(sa[:]), "event": stepUp, "header": stepUpHeader}
+
+	// Standing payouts: the sentence that says what one does (docs/02 §7.3).
+	to := func(keyType, key string) payments.Destination {
+		return payments.Destination{Type: "pix", KeyType: keyType, Key: key}
+	}
+	standing := []payments.PayoutSchedule{
+		{Frequency: "daily", Time: "18:00", Minimum: 100, Destination: to("email", "loja@example.com")},
+		{Frequency: "monthly", Day: 5, Time: "07:30", Keep: 123_456_789, Minimum: 100, Destination: to("cpf", "52998224725")},
+		{Frequency: "monthly", Day: 28, Time: "00:00", Keep: 1, Minimum: 1, Destination: to("phone", "+5511987654321")},
+		{Frequency: "monthly", Day: 31, Time: "23:59", Minimum: 5_000, Destination: to("evp", "123e4567-e89b-42d3-a456-426614174000")},
+	}
+	for d := 1; d <= 7; d++ {
+		standing = append(standing, payments.PayoutSchedule{Frequency: "weekly", Weekday: d, Time: "12:15", Keep: 20_000, Minimum: 10_000, Destination: to("cnpj", "00000000E08G12")})
+	}
+	var schedules []map[string]any
+	for _, p := range standing {
+		x := map[string]any{"frequency": p.Frequency, "time": p.Time, "keep": p.Keep, "minimum": p.Minimum, "destination": p.Destination}
+		if p.Weekday > 0 {
+			x["weekday"] = p.Weekday
+		}
+		if p.Day > 0 {
+			x["day"] = p.Day
+		}
+		schedules = append(schedules, map[string]any{"schedule": x, "words": p.Words()})
+	}
+	v["payout_schedules"] = schedules
 
 	// A partner's server signs the same payout (RFC 9421). Ed25519 has one signature for each text and
 	// key, so every implementation makes these headers.

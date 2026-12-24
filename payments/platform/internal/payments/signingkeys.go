@@ -32,7 +32,7 @@ type SigningKey struct {
 
 // Order says who had money leave a merchant. The audit trail keeps it with what it moved.
 type Order struct {
-	Actor string // api:ak_…, device:dev_…
+	Actor string // api:ak_…, device:dev_…, or schedule:psch_… (a standing payout's own dates)
 	Proof any    // what the actor signed, and the signature
 }
 

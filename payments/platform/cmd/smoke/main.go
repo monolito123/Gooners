@@ -495,6 +495,19 @@ func main() {
 	ok("the owner was told at their own Nostr address: %s", told)
 
 	// ---- operations, through the operator commands ----
+	// A standing payout the merchant does not know, found by who set it up and ended (runbook §4.5).
+	brt := time.FixedZone("BRT", -3*3600)
+	standing := call("POST", "/v1/payout-schedules", map[string]any{"account_id": m["account_id"], "frequency": "daily", "time": time.Now().In(brt).Add(12 * time.Hour).Format("15:04"),
+		"destination": map[string]any{"type": "pix", "key_type": "email", "key": "someone@else.example"}}, 201)
+	var active, ended map[string]any
+	_ = json.Unmarshal(cli("payout-schedules", "-tenant", tenant), &active)
+	cli("payout-schedule-stop", "-tenant", tenant, "-id", standing["id"].(string), "-reason", "the merchant does not know the Pix key", "-actor", "smoke")
+	_ = json.Unmarshal(cli("payout-schedules", "-tenant", tenant, "-merchant", m["id"].(string)), &ended)
+	if active["id"] != standing["id"] || !strings.HasPrefix(fmt.Sprint(active["created_by"]), "api:ak_") || ended["ended_reason"] != "canceled" || len(cli("payout-schedules", "-tenant", tenant)) != 0 {
+		fail("a standing payout, listed and stopped: %v, then %v", active, ended)
+	}
+	ok("a standing payout found among the active ones and stopped")
+
 	rrn, code := approved["rrn"].(string), approved["authorization_code"].(string)
 	cb := filepath.Join(dir, "chargebacks.csv")
 	_ = os.WriteFile(cb, []byte("event,scheme,network_case_id,reason_code,category,amount,rrn,auth_code,evidence_due_at\n"+
@@ -546,7 +559,6 @@ func main() {
 		fail("card reconciliation: %v", run)
 	}
 	ok("card settlement report reconciled: %v", run["summary"])
-	brt := time.FixedZone("BRT", -3*3600)
 	_ = json.Unmarshal(cli("recon-pix", "-tenant", tenant, "-date", time.Now().In(brt).Format("2006-01-02")), &run)
 	if run["status"] != "balanced" || run["summary"].(map[string]any)["psp_pix"].(float64) != 1 {
 		fail("pix reconciliation: %v", run)
