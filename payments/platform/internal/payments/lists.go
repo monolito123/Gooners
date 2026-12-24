@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/monolito123/Gooners/payments/platform/internal/webhooks"
 	"github.com/monolito123/Gooners/payments/platform/pkg/apipix"
 	"github.com/monolito123/Gooners/payments/platform/pkg/brcode"
 )
@@ -134,19 +135,22 @@ func (s *Service) ListMerchants(ctx context.Context, tenantID, status, startingA
 }
 
 // webhookCols are an endpoint's public fields: never its secrets.
-const webhookCols = `id, url, events, created_at, disabled_at`
+const webhookCols = `id, url, events, COALESCE(public_key, ''), created_at, disabled_at`
 
 func scanEndpoint(row pgx.Row) (*WebhookEndpoint, error) {
-	e := &WebhookEndpoint{Object: "webhook_endpoint", Status: "enabled"}
+	e := &WebhookEndpoint{Object: "webhook_endpoint", Status: "enabled", SignatureScheme: webhooks.HMAC}
 	var created time.Time
 	var disabled *time.Time
-	if err := row.Scan(&e.ID, &e.URL, &e.Events, &created, &disabled); err != nil {
+	if err := row.Scan(&e.ID, &e.URL, &e.Events, &e.PublicKey, &created, &disabled); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
 		}
 		return nil, err
 	}
 	e.CreatedAt = created.UTC().Format(time.RFC3339)
+	if e.PublicKey != "" {
+		e.SignatureScheme = webhooks.Ed25519
+	}
 	if disabled != nil {
 		e.Status, e.DisabledAt = "disabled", disabled.UTC().Format(time.RFC3339)
 	}

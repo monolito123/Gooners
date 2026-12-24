@@ -23,4 +23,10 @@ func TestSpecVector(t *testing.T) {
 	if Verify(secret, "msg_other", "1793295731", sig, []byte(body), 5*time.Minute, now) == nil {
 		t.Fatal("signature for another id accepted")
 	}
+	// The one for v2a, which the specification's own library accepts.
+	const private, public = "whsk_n1V+jPa1CqNWnvYlDG7aSUyBWz3HeXJt1y7NLEyJ2Og=", "whpk_sCWjn2sYhF3mr0toAgiklQA0gfWzToLfeD4bD013rGI="
+	if sig, err := signature(private, "we_01M69K0V3GC8TSECSX0HV48PR3", "msg_01JBK40ZQ8P7Y6X5W4V3U2T1S0", 1793295731, []byte(body)); err != nil ||
+		sig != "v2a,m8XYbRnSHNcMPtF4L5fD97dZ5A4aiNzZqGVR3Thgc+grP1fRY74axnRIJzcsArpfP3PHtJPWVdUMXwXLnnzPAg==" {
+		t.Fatalf("signature %s %v, to be checked with %s", sig, err, public)
+	}
 }

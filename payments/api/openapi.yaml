@@ -2483,25 +2483,23 @@ paths:
                   items:
                     type: string
                 signature_scheme:
+                  description: v1 signs with a secret that both sides have, v2a with a private key that stays with the platform.
                   type: string
-                  enum: [v1, v1a]
+                  enum: [v1, v2a]
                   default: v1
       responses:
         "201":
-          description: Endpoint created (the secret is returned once)
+          description: Endpoint created. A v1 secret is returned this once; a v2a endpoint has a public_key instead
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  id:
-                    $ref: "#/components/schemas/Id"
-                  url:
-                    type: string
-                    format: uri
-                  secret:
-                    type: string
-                    pattern: "^whsec_[A-Za-z0-9+/=]+$"
+                allOf:
+                  - $ref: "#/components/schemas/WebhookEndpoint"
+                  - type: object
+                    properties:
+                      secret:
+                        type: string
+                        pattern: "^whsec_[A-Za-z0-9+/=]+$"
         "4XX":
           $ref: "#/components/responses/Problem"
         default:
@@ -2591,9 +2589,10 @@ paths:
                   type: string
                   format: date-time
       description: |
-        Schedules every delivery of the endpoint created in [since, until) again, delivered or
-        not, with its original webhook-id so the receiver can deduplicate. At most the last 30
-        days and 10 000 deliveries per call.
+        Sends the endpoint the events of [since, until) again, delivered or not, with their original
+        webhook-id so the receiver can deduplicate: its own, and those that another of the tenant's
+        endpoints was sent and this one takes, so that an endpoint that replaces another misses
+        nothing. At most the last 30 days and 10 000 events per call, the oldest first.
       responses:
         "202":
           description: Replay scheduled
@@ -2711,7 +2710,8 @@ paths:
       description: >
         The new secret is returned once. The old one keeps signing beside it for overlap_hours
         (default 24, at most 168): deliveries in that window carry both signatures, so the
-        receiver can switch when its deploy lands. A leaked secret is rotated with 0.
+        receiver can switch when its deploy lands. A leaked secret is rotated with 0. A v2a
+        endpoint gets a new key pair, and the answer carries its public_key.
       parameters:
         - $ref: "#/components/parameters/ApiVersion"
         - $ref: "#/components/parameters/IdempotencyKey"
@@ -5610,7 +5610,7 @@ components:
 
     WebhookEndpoint:
       type: object
-      required: [id, object, url, events, status]
+      required: [id, object, url, events, signature_scheme, status]
       properties:
         id:
           $ref: "#/components/schemas/Id"
@@ -5623,6 +5623,13 @@ components:
           type: array
           items:
             type: string
+        signature_scheme:
+          type: string
+          enum: [v1, v2a]
+        public_key:
+          description: Of a v2a endpoint, what checks its signatures. whpk_ and the base64 of the 32 bytes of an Ed25519 public key.
+          type: string
+          pattern: "^whpk_[A-Za-z0-9+/]{43}=$"
         status:
           type: string
           enum: [enabled, disabled]
@@ -6433,8 +6440,9 @@ components:
                 reference:
                   type: string
     RotatedSecret:
+      description: The new secret, or the new public key of a v2a endpoint.
       type: object
-      required: [id, object, secret, previous_secret_expires_at]
+      required: [id, object, previous_secret_expires_at]
       properties:
         id:
           $ref: "#/components/schemas/Id"
@@ -6443,6 +6451,9 @@ components:
         secret:
           type: string
           pattern: "^whsec_"
+        public_key:
+          type: string
+          pattern: "^whpk_[A-Za-z0-9+/]{43}=$"
         previous_secret_expires_at:
           type: string
           format: date-time

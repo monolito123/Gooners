@@ -2943,7 +2943,7 @@
                 }
               ]
             },
-            "description": "Replay deliveries for a time range\n\nSchedules every delivery of the endpoint created in [since, until) again, delivered or\nnot, with its original webhook-id so the receiver can deduplicate. At most the last 30\ndays and 10 000 deliveries per call.\n",
+            "description": "Replay deliveries for a time range\n\nSends the endpoint the events of [since, until) again, delivered or not, with their original\nwebhook-id so the receiver can deduplicate: its own, and those that another of the tenant's\nendpoints was sent and this one takes, so that an endpoint that replaces another misses\nnothing. At most the last 30 days and 10 000 events per call, the oldest first.\n",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"since\": \"2026-11-06T12:00:00Z\"\n}",
@@ -2991,7 +2991,7 @@
                 }
               ]
             },
-            "description": "Issue a new signing secret (webhooks:write)\n\nThe new secret is returned once. The old one keeps signing beside it for overlap_hours (default 24, at most 168): deliveries in that window carry both signatures, so the receiver can switch when its deploy lands. A leaked secret is rotated with 0.\n",
+            "description": "Issue a new signing secret (webhooks:write)\n\nThe new secret is returned once. The old one keeps signing beside it for overlap_hours (default 24, at most 168): deliveries in that window carry both signatures, so the receiver can switch when its deploy lands. A leaked secret is rotated with 0. A v2a endpoint gets a new key pair, and the answer carries its public_key.\n",
             "body": {
               "mode": "raw",
               "raw": "{}",

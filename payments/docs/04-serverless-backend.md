@@ -536,7 +536,7 @@ A write commits when three of five replicas acknowledge. Two are always availabl
 | Authorization availability (excluding issuer declines) | 99.99% | 4.3 min | Burn rate 14× over 1 h or 6× over 6 h | `goonerspay_card_authorizations_total`: its outcomes `timeout`, `not_sent` and `given_up` against all of them. With no customers about, the test sales (§5.3) |
 | Internal authorization latency p99 | ≤ 120 ms | 1% of minutes over | p99 > 120 ms for 5 min | `goonerspay_card_sale_own_seconds`: the whole request less the wait for the card host, which `goonerspay_card_host_seconds` has by site |
 | Ledger posting success | 99.999% | 26 s | Any invariant violation pages immediately | `goonerspay_ledger_violations_total`, every minute and every night (§3.3) |
-| Webhook delivery p99 | ≤ 5 s | 1% | Backlog > 30 s | `goonerspay_webhook_delivery_seconds` of the first attempts. The later ones waited for the partner's server |
+| Webhook delivery p99 | ≤ 5 s | 1% | Backlog > 30 s | `goonerspay_webhook_delivery_seconds` with `attempt="first"`. The later ones waited for the partner's server, and so did those of a server that had not been answering: they count as `later` too. What an event waited behind the same endpoint's others is left out |
 | Receipt publish p95 | ≤ 3 s | 5% | Sweeper finds an event missing after 60 s | `goonerspay_receipt_publish_seconds`, from the signature to enough relays having it |
 | Instant payout p95 | ≤ 10 s | 5% | SPI latency or rejection spikes | `goonerspay_payout_seconds`, from the request to the bank having paid |
 

@@ -227,6 +227,17 @@ check(brCodes.size > 0, 'found Pix BR Codes to check');
     if (run.error) console.log('  skip 10 §4 Python verifier: python3 not installed');
     else check(run.stdout.trim() === 'ok', '10 §4: the Python verifier behaves the same' + (run.stdout.trim() === 'ok' ? '' : ': ' + (run.stderr || run.stdout)));
   } else bad('10 §4: no Python verifier found');
+  const signed = docJson.map((j) => j.value.webhook_test_vector_v2a).find(Boolean);
+  const jsSigned = /```js\n([\s\S]*?export function verifySignedWebhook[\s\S]*?)```/.exec(guide.slice(guide.indexOf('### Checking a v2a signature')))?.[1];
+  if (signed && jsSigned) {
+    const { verifySignedWebhook } = await import('data:text/javascript,' + encodeURIComponent(jsSigned));
+    const h = { 'webhook-id': signed.webhook_id, 'webhook-timestamp': signed.timestamp, 'webhook-signature': signed.signature };
+    const now = Number(signed.timestamp), key = [signed.public_key], old = 'whpk_' + Buffer.alloc(32, 1).toString('base64');
+    check(verifySignedWebhook(signed.endpoint_id, key, h, signed.body, now) && verifySignedWebhook(signed.endpoint_id, [old, ...key], { ...h, 'webhook-signature': `v1,AAAA v2a,${'A'.repeat(86)}== ${signed.signature}` }, signed.body, now)
+      && !verifySignedWebhook('we_another', key, h, signed.body, now) && !verifySignedWebhook(signed.endpoint_id, key, h, signed.body + ' ', now) && !verifySignedWebhook(signed.endpoint_id, [old], h, signed.body, now)
+      && !verifySignedWebhook(signed.endpoint_id, key, h, signed.body, now + 301),
+    '10 §4: the v2a verifier accepts its vector, and refuses another endpoint\'s event, another key, a tampered body and a stale timestamp');
+  } else bad('02 §10.1 and 10 §4: no v2a vector, or no verifier for it');
 }
 
 for (const { doc, value } of docJson) {

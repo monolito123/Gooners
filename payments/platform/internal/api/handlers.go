@@ -855,7 +855,7 @@ func (s *Server) createWebhook(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	e, err := s.svc.CreateWebhookEndpoint(r.Context(), from(r.Context()).tenantID, in.URL, in.Events)
+	e, err := s.svc.CreateWebhookEndpoint(r.Context(), from(r.Context()).tenantID, in.URL, in.SignatureScheme, in.Events)
 	if err != nil {
 		s.fail(w, r, err)
 		return

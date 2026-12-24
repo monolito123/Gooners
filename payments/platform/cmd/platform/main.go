@@ -630,7 +630,8 @@ func serve(ctx context.Context) error {
 		TrustProxy: c.TrustProxy, PublicURL: c.PublicURL, TravelRuleSecret: c.TravelRuleSecret, Nostr: identity, ClientCertHeader: c.ClientCertHeader,
 		DisputeAlertsSecret: c.DisputeAlertsSecret}, svc, pool, log)
 	disp := &webhooks.Dispatcher{Pool: pool, Logger: log, Policy: svc.WebhookPolicy(), Secrets: v}
-	go disp.Run(ctx, time.Second)
+	sender := make(chan struct{})
+	go func() { defer close(sender); disp.Run(ctx, time.Second) }()
 	go svc.RunNostr(ctx)
 	holder := fmt.Sprintf("%s-%d-%s", hostname(), os.Getpid(), ids.ULID()[20:])
 	go every(ctx, time.Minute, func() { svc.RunPeriodic(ctx, holder) })
@@ -711,6 +712,10 @@ func serve(ctx context.Context) error {
 	defer cancel()
 	for _, s := range servers {
 		_ = s.Shutdown(shutdown)
+	}
+	select { // the webhooks on their way, so that none is sent twice
+	case <-sender:
+	case <-shutdown.Done():
 	}
 	return nil
 }

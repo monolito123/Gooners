@@ -188,42 +188,16 @@ func (s *Service) RunPeriodic(ctx context.Context, holder string) {
 			s.log.Info("decripto written", "period", rep.Period, "due_by", rep.DueBy, "records", rep.Records, "warnings", len(rep.Warnings))
 		}
 	}
-	if b := now.In(brt); b.Hour() == 3 && b.Minute() == 17 { // once a night, off peak
-		if n, err := s.PurgeRiskAssessments(ctx, now); err != nil {
-			s.log.Error("purge risk assessments", "err", err)
-		} else if n > 0 {
-			s.log.Info("risk assessments past retention deleted", "count", n)
-		}
-		if n, err := s.PurgeNostrDeliveries(ctx, now); err != nil {
-			s.log.Error("purge nostr deliveries", "err", err)
-		} else if n > 0 {
-			s.log.Info("old nostr deliveries deleted", "count", n)
-		}
-		if n, err := s.PurgeTestSales(ctx, now); err != nil {
-			s.log.Error("purge test sales", "err", err)
-		} else if n > 0 {
-			s.log.Info("old test sales deleted", "count", n)
-		}
-		if n, err := s.PurgeDisputeFiles(ctx, now); err != nil {
-			s.log.Error("purge dispute files", "err", err)
-		} else if n > 0 {
-			s.log.Info("documents of ended disputes deleted", "count", n)
-		}
-		if n, err := s.PurgeCards(ctx, now); err != nil {
-			s.log.Error("purge card numbers", "err", err)
-		} else if n > 0 {
-			s.log.Info("card numbers past retention deleted", "count", n)
-		}
-		if c, err := s.VerifyAuditChain(ctx); err != nil {
-			s.log.Error("verify the audit trail", "err", err)
-		} else if c.OK() {
+	s.daily(ctx, "retention", now, RetentionHour, func() error { return s.DeleteOld(ctx, now) })
+	s.daily(ctx, "audit-trail", now, RetentionHour, func() error {
+		c, err := s.VerifyAuditChain(ctx)
+		if err == nil && c.OK() {
 			s.log.Info("audit trail verified", "rows", c.Rows, "anchors", c.Anchors, "accepted", c.Accepted, "relays", c.Relays)
 		}
-		if n, err := s.RedactTravelRule(ctx, now); err != nil {
-			s.log.Error("redact travel-rule data", "err", err)
-		} else if n > 0 {
-			s.log.Info("travel-rule data past retention redacted", "count", n)
-		}
+		return err
+	})
+	if !renew() {
+		return
 	}
 	if n, err := s.RecoverShortfalls(ctx); err != nil {
 		s.log.Error("recover shortfalls", "err", err)

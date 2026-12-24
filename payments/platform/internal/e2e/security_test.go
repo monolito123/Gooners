@@ -373,7 +373,7 @@ func TestWebhookSSRFAndSecrets(t *testing.T) {
 	prodSvc := payments.New(payments.Config{Env: "production"}, payments.Deps{Pool: st.pool, Ledger: st.ledger, Vault: st.vault})
 	for _, u := range []string{"https://127.0.0.1/hook", "https://169.254.169.254/latest/meta-data/iam/", "http://hooks.partner.example/x", "https://[::1]:8443/x",
 		"https://localhost/x", "https://user:pw@8.8.8.8/x", "gopher://8.8.8.8/x", "https://10.0.0.5/x"} {
-		if _, err := prodSvc.CreateWebhookEndpoint(ctx, tenant, u, nil); err == nil {
+		if _, err := prodSvc.CreateWebhookEndpoint(ctx, tenant, u, "", nil); err == nil {
 			t.Errorf("production accepted webhook URL %s", u)
 		}
 	}

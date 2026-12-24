@@ -1605,7 +1605,16 @@ A merchant's day is closed after 01:00 in Brasília: the platform builds every m
 
 ### 10.1 Delivery format
 
-Webhooks follow the Standard Webhooks specification. Three headers are signed with HMAC-SHA256 over `webhook-id.webhook-timestamp.body`:
+Webhooks follow the [Standard Webhooks](https://www.standardwebhooks.com/) specification: three headers, and a signature over the event's ID, its time and the body. `signature_scheme` says how an endpoint's are signed. It is chosen when the endpoint is created:
+
+| `signature_scheme` | What you hold | What is signed |
+|--------------------|---------------|----------------|
+| `v1` (default) | A secret, `whsec_…`, which is shown once | HMAC-SHA256 over `webhook-id.webhook-timestamp.body` |
+| `v2a` | A public key, `whpk_…`, which can be read again at any time | Ed25519 over the SHA-256 hash of `endpoint-id.webhook-id.webhook-timestamp.body` |
+
+With `v2a` nothing on your side is secret: whoever reads your configuration still cannot forge an event. The ID of your endpoint (`we_…`) is part of what is signed, so an event sent to somebody else does not pass for one of yours. Take that ID from your configuration, never from the request.
+
+A delivery signed with `v1`:
 
 ```http
 POST /hooks/goonerspay HTTP/1.1
@@ -1618,7 +1627,7 @@ webhook-signature: v1,AJC7y+Vo6KPncZvxSaIyjKWow3yceaSP8LoJqQbbhUQ=
 {"type":"payment_intent.captured","timestamp":"2026-10-29T17:42:11Z","data":{"id":"pi_01JBK3T2W8C9M4N5P6Q7R8S9TA","object":"payment_intent","status":"captured","amount":12990,"currency":"BRL","merchant_id":"mer_01JB8Z2K5D6F7G8H9J0K1M2N3P"}}
 ```
 
-This is a real signature. The test vector below lets integrators check their verifier; `npm run check` verifies it too:
+This is a real signature. The test vectors below, one for each scheme, let integrators check their verifier; `npm run check` verifies them too:
 
 ```json
 {
@@ -1632,9 +1641,22 @@ This is a real signature. The test vector below lets integrators check their ver
 }
 ```
 
-Receivers must reject timestamps more than 5 minutes old, compare signatures in constant time, and accept any of several space-separated signatures during secret rotation. Partners who prefer asymmetric verification can choose `v1a` (Ed25519) signatures per endpoint.
+```json
+{
+  "webhook_test_vector_v2a": {
+    "public_key": "whpk_sCWjn2sYhF3mr0toAgiklQA0gfWzToLfeD4bD013rGI=",
+    "endpoint_id": "we_01M69K0V3GC8TSECSX0HV48PR3",
+    "webhook_id": "msg_01JBK40ZQ8P7Y6X5W4V3U2T1S0",
+    "timestamp": "1793295731",
+    "body": "{\"type\":\"payment_intent.captured\",\"timestamp\":\"2026-10-29T17:42:11Z\",\"data\":{\"id\":\"pi_01JBK3T2W8C9M4N5P6Q7R8S9TA\",\"object\":\"payment_intent\",\"status\":\"captured\",\"amount\":12990,\"currency\":\"BRL\",\"merchant_id\":\"mer_01JB8Z2K5D6F7G8H9J0K1M2N3P\"}}",
+    "signature": "v2a,m8XYbRnSHNcMPtF4L5fD97dZ5A4aiNzZqGVR3Thgc+grP1fRY74axnRIJzcsArpfP3PHtJPWVdUMXwXLnnzPAg=="
+  }
+}
+```
 
-`POST /v1/webhook-endpoints/{id}/rotate-secret` (scope `webhooks:write`) issues a new secret, returned once. The old one keeps signing beside it for `overlap_hours` (default 24, at most 168), so every delivery in that window carries both signatures and the receiver can switch whenever its deploy lands; a leaked secret is rotated with `"overlap_hours": 0`:
+Receivers must reject timestamps more than 5 minutes old, compare secrets' signatures in constant time, and accept any of several space-separated signatures during a rotation.
+
+`POST /v1/webhook-endpoints/{id}/rotate-secret` (scope `webhooks:write`) issues a new secret, returned once, or for `v2a` a new `public_key`. The old one keeps signing beside it for `overlap_hours` (default 24, at most 168), so every delivery in that window carries both signatures and the receiver can switch whenever its deploy lands; a leaked secret is rotated with `"overlap_hours": 0`:
 
 ```json
 {
@@ -1648,8 +1670,11 @@ Receivers must reject timestamps more than 5 minutes old, compare signatures in 
 ### 10.2 Semantics
 
 - **At least once.** Receivers deduplicate on `webhook-id`.
-- **Not ordered.** Events are sent in the order they happen, but one that fails is retried later without holding up the ones after it, so `refund.succeeded` can arrive before `payment_intent.captured`. Rely on the state in the payload and on its `created_at`, or fetch the object.
-- **Retries**: 5 s, 30 s, 2 min, 10 min, 1 h, then every 3 h for 3 days. After that this delivery is given up, and the endpoint goes on getting new events. `POST /v1/webhook-endpoints/{id}/replay` sends a time range again.
+- **Not ordered.** An endpoint is usually sent its events one at a time, in the order they happen. But one that fails is retried later without holding up the ones after it, and an endpoint that has fallen behind, with 25 events waiting or more, is sent several at once. So `refund.succeeded` can arrive before `payment_intent.captured`. Rely on the state in the payload and on its `created_at`, or fetch the object.
+- **Retries**: 5 s, 30 s, 2 min, 10 min, 1 h, then every 3 h for 3 days. After that this delivery is given up, and the endpoint goes on getting new events.
+- **A server that is away.** When yours does not answer within 10 seconds, or answers `429`, `502`, `503` or `504`, the platform stops sending and tries again after a second, then after two, four and so on, up to a minute. One event uses up a try each time; the others wait and lose nothing. As soon as your server answers, everything that waited is sent, whatever its schedule was. A slow server delays its own events, never another endpoint's.
+- **Replay.** `POST /v1/webhook-endpoints/{id}/replay` sends the events of a time range again, with their original `webhook-id`: at most the last 30 days, after which they are deleted. An endpoint that takes the place of another also gets what the other one was sent, before it existed. What no endpoint took at the time cannot be replayed.
+- **At most 20 endpoints** in use for each partner. One more is refused with `409`.
 - **Thin by default.** Payloads carry the object's current state. Sensitive objects (disputes, KYB) carry only the ID and are fetched with an authenticated `GET`.
 - **The merchant can hear too.** Most of these events can also reach the merchant itself, as a private message in plain Portuguese at a Nostr address it chooses ([§8.8](#88-put-v1merchantsidnostr-notices)).
 

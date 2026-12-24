@@ -151,7 +151,7 @@ func newStack(t *testing.T, opts ...any) *stack {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	pool := testpg.Pool(t)
-	st := &stack{t: t, hooks: make(chan delivered, 64), devKey: rnd(32), bdk: rnd(16), pinKey: rnd(16), logs: &syncBuffer{}}
+	st := &stack{t: t, hooks: make(chan delivered, 4096), devKey: rnd(32), bdk: rnd(16), pinKey: rnd(16), logs: &syncBuffer{}}
 	log := slog.New(slog.NewTextHandler(st.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	t.Cleanup(func() {
 		checkEntryWords(t, pool)

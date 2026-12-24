@@ -143,7 +143,7 @@ Two other measures:
 |---------|------|-------|--------------|
 | Partner API: idempotency, versions, errors, rate limits, tokens bound to a certificate | [02 §1–3](02-api-reference.md#1-conventions) | Built | |
 | Payouts, transfers and pairing codes signed by the partner's own server, so that a leaked API key moves no money, and a record of who ordered each | [02 §1.7](02-api-reference.md#17-signed-requests) | Built | |
-| Signed webhooks with retries and replay | [02 §10](02-api-reference.md#10-webhooks) | Built | |
+| Signed webhooks (with a shared secret, or checked with a public key), with retries and replay. A slow receiver holds up nobody else's | [02 §10](02-api-reference.md#10-webhooks) | Built | |
 | Web console, integration guide, Postman collection | [10](10-integration-guide.md) | Built | |
 | Card vault, reader keys in a payment HSM, receipt keys in a separate signer | [04 §4.2](04-serverless-backend.md#42-key-management) | Built | The key ceremonies |
 | One encryption key per partner, destroyed when the partner leaves | [00 §6.2](00-executive-summary.md#62-tenancy-model), [04 §4.2](04-serverless-backend.md#42-key-management) | Built | A trial in a real AWS or Google Cloud account |

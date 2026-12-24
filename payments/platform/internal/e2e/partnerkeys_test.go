@@ -240,9 +240,10 @@ func TestAnEndpointWhoseSecretDoesNotOpen(t *testing.T) {
 	if n, err := st.dispatch.Once(ctx); err != nil || n != theirs || arrived != theirs {
 		t.Fatalf("%d of %d arrived (%d), %v", n, theirs, arrived, err)
 	}
-	var left, tried int
-	if err := st.pool.QueryRow(ctx, waiting+` AND w.attempts = 1 AND w.next_at > now()`, tenant).Scan(&tried, &left); err != nil || tried != mine || left != 0 {
-		t.Fatalf("%d of %d wait for their next try, %d of the other's: %v", tried, mine, left, err)
+	var tried, untouched int
+	if err := st.pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE w.attempts = 1 AND w.next_at > now()), count(*) FILTER (WHERE w.attempts = 0 AND w.next_at <= now()) FROM webhook_deliveries w
+		JOIN webhook_endpoints e ON e.id = w.endpoint_id WHERE e.tenant_id = $1`, tenant).Scan(&tried, &untouched); err != nil || tried != 1 || untouched != mine-1 {
+		t.Fatalf("%d of %d have used up a try, %d wait untouched: %v", tried, mine, untouched, err)
 	}
 	if !strings.Contains(st.logs.String(), "is no partner's key here") {
 		t.Error("the log does not say why")

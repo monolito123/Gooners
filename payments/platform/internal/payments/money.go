@@ -1,6 +1,7 @@
 package payments
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -386,7 +387,10 @@ type WebhookEndpoint struct {
 	Object string   `json:"object"`
 	URL    string   `json:"url"`
 	Events []string `json:"events"`
-	Secret string   `json:"secret,omitempty"` // only when created: rotations return the new one
+	// SignatureScheme is v1 (a shared secret) or v2a (the partner has the public key).
+	SignatureScheme string `json:"signature_scheme"`
+	Secret          string `json:"secret,omitempty"` // only when created: rotations return the new one
+	PublicKey       string `json:"public_key,omitempty"`
 	// Status is enabled, or disabled once DELETE /v1/webhook-endpoints/{id} stopped it.
 	Status     string `json:"status,omitempty"`
 	CreatedAt  string `json:"created_at,omitempty"`
@@ -398,7 +402,7 @@ func (s *Service) ReplayWebhooks(ctx context.Context, tenantID, endpointID strin
 	if until.IsZero() {
 		until = s.cfg.Now()
 	}
-	if !since.Before(until) || since.Before(s.cfg.Now().Add(-30*24*time.Hour)) {
+	if !since.Before(until) || since.Before(s.cfg.Now().Add(-webhooks.Kept)) {
 		return 0, invalid("since must be before until and within the last 30 days")
 	}
 	e, err := s.GetWebhookEndpoint(ctx, tenantID, endpointID)
@@ -418,61 +422,86 @@ func (s *Service) WebhookPolicy() netguard.Policy {
 	return netguard.Policy{AllowPrivate: sandbox, RequireHTTPS: !sandbox}
 }
 
-// CreateWebhookEndpoint registers an endpoint. The signing secret is returned once and
-// stored sealed under the vault's KEK.
-func (s *Service) CreateWebhookEndpoint(ctx context.Context, tenantID, url string, events []string) (*WebhookEndpoint, error) {
+// maxEndpoints is how many webhook endpoints a partner may have in use. Each is served on its own,
+// so nobody can take up the sender.
+const maxEndpoints = 20
+
+// CreateWebhookEndpoint registers an endpoint that is sent events signed under scheme (v1 when
+// empty). The key that signs them is stored sealed; only a v1 secret is returned, once.
+func (s *Service) CreateWebhookEndpoint(ctx context.Context, tenantID, url, scheme string, events []string) (*WebhookEndpoint, error) {
 	if err := s.WebhookPolicy().ValidateURL(ctx, url); err != nil {
 		return nil, invalid("%v", err)
 	}
 	if len(events) == 0 {
 		events = []string{"*"}
 	}
-	e := &WebhookEndpoint{ID: ids.New("we"), Object: "webhook_endpoint", URL: url, Events: events, Secret: webhooks.NewSecret(),
+	e := &WebhookEndpoint{ID: ids.New("we"), Object: "webhook_endpoint", URL: url, Events: events, SignatureScheme: cmp.Or(scheme, webhooks.HMAC),
 		Status: "enabled", CreatedAt: s.cfg.Now().UTC().Format(time.RFC3339)}
-	stored := e.Secret
-	if s.vault != nil {
-		sealed, err := s.vault.SealSecret(ctx, tenantID, e.Secret, e.ID)
-		if err != nil {
-			return nil, err
-		}
-		stored = sealed
-	} else if s.cfg.Env == "production" {
-		return nil, fmt.Errorf("%w: the vault is required to store webhook secrets", ErrDisabled)
+	key, public, err := webhooks.NewKey(e.SignatureScheme)
+	if err != nil {
+		return nil, invalid("%v", err)
 	}
-	_, err := s.pool.Exec(ctx, `INSERT INTO webhook_endpoints (id, tenant_id, url, secret, events) VALUES ($1, $2, $3, $4, $5)`, e.ID, tenantID, url, stored, events)
+	e.PublicKey = public
+	if public == "" {
+		e.Secret = key
+	}
+	stored, err := s.sealWebhookKey(ctx, tenantID, e.ID, key)
+	if err != nil {
+		return nil, err
+	}
+	var inUse int
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM webhook_endpoints WHERE tenant_id = $1 AND disabled_at IS NULL`, tenantID).Scan(&inUse); err != nil {
+		return nil, err
+	}
+	if inUse >= maxEndpoints {
+		return nil, fmt.Errorf("%w: %d webhook endpoints are in use, the most there can be: stop one first", ErrConflict, inUse)
+	}
+	_, err = s.pool.Exec(ctx, `INSERT INTO webhook_endpoints (id, tenant_id, url, secret, public_key, events) VALUES ($1, $2, $3, $4, NULLIF($5, ''), $6)`, e.ID, tenantID, url, stored, public, events)
 	return e, err
 }
 
-// RotatedSecret is a webhook endpoint's new signing secret, returned once.
+func (s *Service) sealWebhookKey(ctx context.Context, tenantID, endpointID, key string) (string, error) {
+	if s.vault != nil {
+		return s.vault.SealSecret(ctx, tenantID, key, endpointID)
+	}
+	if s.cfg.Env == "production" {
+		return "", fmt.Errorf("%w: the vault is required to store webhook secrets", ErrDisabled)
+	}
+	return key, nil
+}
+
+// RotatedSecret is a webhook endpoint's new signing secret, returned once, or its new public key.
 type RotatedSecret struct {
 	ID             string    `json:"id"`
 	Object         string    `json:"object"`
-	Secret         string    `json:"secret"`
+	Secret         string    `json:"secret,omitempty"`
+	PublicKey      string    `json:"public_key,omitempty"`
 	PreviousExpiry time.Time `json:"previous_secret_expires_at"`
 }
 
-// RotateWebhookSecret gives an endpoint a new signing secret. The old one keeps signing
+// RotateWebhookSecret gives an endpoint a new key to sign with. The old one keeps signing
 // beside it for overlap (default 24 hours, at most 7 days), so the partner can deploy the new
-// secret without losing a delivery; a leaked secret is rotated with an overlap of zero.
+// one without losing a delivery; a leaked secret is rotated with an overlap of zero.
 func (s *Service) RotateWebhookSecret(ctx context.Context, tenantID, endpointID, actor string, overlap time.Duration) (*RotatedSecret, error) {
 	if overlap < 0 || overlap > 7*24*time.Hour {
 		return nil, invalid("overlap_hours is between 0 and 168")
 	}
-	secret := webhooks.NewSecret()
-	stored := secret
-	if s.vault != nil {
-		sealed, err := s.vault.SealSecret(ctx, tenantID, secret, endpointID)
-		if err != nil {
-			return nil, err
-		}
-		stored = sealed
-	} else if s.cfg.Env == "production" {
-		return nil, fmt.Errorf("%w: the vault is required to store webhook secrets", ErrDisabled)
+	e, err := s.GetWebhookEndpoint(ctx, tenantID, endpointID)
+	if err != nil {
+		return nil, err
+	}
+	key, public, err := webhooks.NewKey(e.SignatureScheme)
+	if err != nil {
+		return nil, err
+	}
+	stored, err := s.sealWebhookKey(ctx, tenantID, endpointID, key)
+	if err != nil {
+		return nil, err
 	}
 	until := s.cfg.Now().Add(overlap)
-	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `UPDATE webhook_endpoints SET previous_secret = secret, previous_until = $4, secret = $3 WHERE tenant_id = $1 AND id = $2`,
-			tenantID, endpointID, stored, until)
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE webhook_endpoints SET previous_secret = secret, previous_until = $4, secret = $3, public_key = NULLIF($5, '') WHERE tenant_id = $1 AND id = $2`,
+			tenantID, endpointID, stored, until, public)
 		if err != nil {
 			return err
 		}
@@ -484,7 +513,11 @@ func (s *Service) RotateWebhookSecret(ctx context.Context, tenantID, endpointID,
 	if err != nil {
 		return nil, err
 	}
-	return &RotatedSecret{ID: endpointID, Object: "webhook_secret", Secret: secret, PreviousExpiry: until.UTC()}, nil
+	out := &RotatedSecret{ID: endpointID, Object: "webhook_secret", PublicKey: public, PreviousExpiry: until.UTC()}
+	if public == "" {
+		out.Secret = key
+	}
+	return out, nil
 }
 
 func pow(x, y float64) float64 { return math.Pow(x, y) }

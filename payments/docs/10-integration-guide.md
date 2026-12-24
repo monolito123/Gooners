@@ -64,7 +64,7 @@ If you build your own phone app, the sandbox started with `cmd/smoke -serve` kee
 
 ## 4. Webhooks
 
-Register an endpoint with `POST /v1/webhook-endpoints` (`{"url": "https://…", "events": ["*"]}`). The answer carries the signing secret, `whsec_…`, once. `GET /v1/webhook-endpoints` lists them without secrets, and `DELETE /v1/webhook-endpoints/{id}` stops one for good. Deliveries follow Standard Webhooks ([02 §10](02-api-reference.md#10-webhooks)): verify every one before trusting it, on the raw body, before parsing it.
+Register an endpoint with `POST /v1/webhook-endpoints` (`{"url": "https://…", "events": ["*"]}`). The answer carries the signing secret, `whsec_…`, once. (With `"signature_scheme": "v2a"` it carries a public key instead, `whpk_…`: see [below](#checking-a-v2a-signature).) `GET /v1/webhook-endpoints` lists them without secrets, and `DELETE /v1/webhook-endpoints/{id}` stops one for good. Deliveries follow Standard Webhooks ([02 §10](02-api-reference.md#10-webhooks)): verify every one before trusting it, on the raw body, before parsing it.
 
 ```js
 // Verifies a goonersPAY webhook (Standard Webhooks, v1). secret is the endpoint's whsec_… value,
@@ -107,10 +107,36 @@ def verify_webhook(secret, headers, body, now=None):
 
 Both are run by `npm run check` against the signed test vector of [02 §10.1](02-api-reference.md#101-delivery-format), with a tampered body, a stale timestamp and a rotation header. Then:
 
-- **Answer fast.** Return `2xx` within 10 seconds and do the work afterwards; anything else is retried after 5 s, 30 s, 2 min, 10 min, 1 h and then every 3 h, for 72 hours.
+- **Answer fast.** Return `2xx` within 10 seconds and do the work afterwards; anything else is retried after 5 s, 30 s, 2 min, 10 min, 1 h and then every 3 h, for 72 hours. Your events are sent one after another, so a server that takes a second for each gets one a second.
 - **Deduplicate** on `webhook-id`: delivery is at least once.
-- **Recover** what you missed with `POST /v1/webhook-endpoints/{id}/replay` (up to 30 days), or read the lists ([§6](#6-the-rules-every-integration-follows)).
+- **Recover** what you missed with `POST /v1/webhook-endpoints/{id}/replay` (up to 30 days), or read the lists ([§6](#6-the-rules-every-integration-follows)). After replacing an endpoint with a new one, replay to the new one: it gets what the old one was sent.
 - **Rotate** the secret with `POST /v1/webhook-endpoints/{id}/rotate-secret`: both secrets sign during the overlap, so you can deploy the new one at your own pace.
+
+### Checking a v2a signature
+
+An endpoint created with `"signature_scheme": "v2a"` needs no secret: the platform signs with a private key that never leaves it, and you check with the public one. `GET /v1/webhook-endpoints/{id}` shows it again at any time.
+
+```js
+// Verifies a goonersPAY webhook signed with v2a. endpointId is your endpoint's we_… ID and publicKeys its
+// whpk_… values: one, or two while the key rotates. Both come from your configuration, never from the request.
+import { createHash, createPublicKey, verify } from 'node:crypto';
+
+export function verifySignedWebhook(endpointId, publicKeys, headers, body, now = Math.floor(Date.now() / 1000)) {
+  const id = headers['webhook-id'], ts = headers['webhook-timestamp'], sigs = headers['webhook-signature'];
+  if (!id || !ts || !sigs) return false;
+  if (Math.abs(now - Number(ts)) > 300) return false; // more than five minutes off: a replay
+  const hash = createHash('sha256').update(`${endpointId}.${id}.${ts}.${body}`).digest();
+  const keys = publicKeys.map((k) => createPublicKey({
+    format: 'jwk', key: { kty: 'OKP', crv: 'Ed25519', x: Buffer.from(k.replace(/^whpk_/, ''), 'base64').toString('base64url') },
+  }));
+  return sigs.split(' ').some((s) => {
+    const [version, value = ''] = s.split(',');
+    return version === 'v2a' && keys.some((k) => verify(null, hash, k, Buffer.from(value, 'base64')));
+  });
+}
+```
+
+`npm run check` runs this one against its own vector. The standard's libraries for other languages (`standardwebhooks` in npm and PyPI) check both schemes too.
 
 ---
 
