@@ -106,7 +106,7 @@ private final class Wire: URLProtocol {
             nonisolated(unsafe) let me = self
             return Thread.detachNewThread {
                 gate.wait()
-                // A request canceled in the meantime ends by itself, and Foundation on Linux crashes when an answer comes at that very moment.
+                // A request canceled in the meantime has ended by itself.
                 if me.stopped.wait(timeout: .now() + .milliseconds(50)) == .timedOut { me.client?.urlProtocol(me, didFailWithError: URLError(.networkConnectionLost)) }
             }
         case let .ok(body): (status, json) = (200, body)
