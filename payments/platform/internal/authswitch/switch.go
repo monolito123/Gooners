@@ -233,9 +233,45 @@ func (s *Switch) fullReversal(authID string, rt *Route, reason string, now time.
 	return Reversal{AuthID: authID, Route: rt.Name, Reason: reason, NetworkSTAN: rt.STAN.Next(), DE7: now.UTC().Format("0102150405"), NextAt: now, CreatedAt: now}
 }
 
+// closeOpen ends an authorization whose answer is not on record: one that may have reached the
+// network is reversed, like a timeout, and one that was never sent ends as an error. ErrNotFound
+// when it ended meanwhile.
+func (s *Switch) closeOpen(ctx context.Context, rec *Record, reason string) error {
+	if rec.Status == StatusReceived {
+		return s.store.Complete(ctx, rec.AuthID, StatusError, "", "", "")
+	}
+	rt, ok := s.byName[rec.Route]
+	if !ok {
+		return fmt.Errorf("authswitch: route %s no longer configured", rec.Route)
+	}
+	return s.store.TimeOut(ctx, rec.AuthID, s.fullReversal(rec.AuthID, rt, reason, s.cfg.Now()))
+}
+
+// GiveUp ends an authorization no sale will come of, whatever became of it: an approval is reversed,
+// and so is what may have been approved with nobody told. After it no answer that is still on its way
+// can turn the authorization into an approval.
+func (s *Switch) GiveUp(ctx context.Context, authID, reason string) error {
+	for {
+		rec, err := s.store.Get(ctx, authID)
+		if err != nil {
+			return err
+		}
+		switch rec.Status {
+		case StatusReceived, StatusSent:
+			if err = s.closeOpen(ctx, rec, reason); errors.Is(err, ErrNotFound) {
+				continue // its answer was written down meanwhile
+			}
+		case StatusApproved, StatusPartiallyRev:
+			if _, err = s.Reverse(ctx, authID, 0, reason); errors.Is(err, ErrAlreadyReversed) {
+				err = nil
+			}
+		}
+		return err
+	}
+}
+
 // FinishInterrupted closes the authorizations a stopped process left open, untouched for
-// olderThan: one that may have reached the network is reversed, like a timeout, and one that was
-// never sent ends as an error. olderThan must be longer than any authorization takes.
+// olderThan (closeOpen). olderThan must be longer than any authorization takes.
 func (s *Switch) FinishInterrupted(ctx context.Context, olderThan time.Duration) (int, error) {
 	open, err := s.store.Unfinished(ctx, olderThan, 500)
 	if err != nil {
@@ -244,13 +280,7 @@ func (s *Switch) FinishInterrupted(ctx context.Context, olderThan time.Duration)
 	n := 0
 	var failed error
 	for _, rec := range open {
-		if rec.Status == StatusReceived {
-			err = s.store.Complete(ctx, rec.AuthID, StatusError, "", "", "")
-		} else if rt, ok := s.byName[rec.Route]; ok {
-			err = s.store.TimeOut(ctx, rec.AuthID, s.fullReversal(rec.AuthID, rt, "interrupted", s.cfg.Now()))
-		} else {
-			err = fmt.Errorf("authswitch: route %s no longer configured", rec.Route)
-		}
+		err = s.closeOpen(ctx, &rec, "interrupted")
 		switch {
 		case errors.Is(err, ErrNotFound): // it ended meanwhile
 		case err != nil:

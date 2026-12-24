@@ -64,7 +64,7 @@ Two other measures:
 
 | Feature | Spec | State | What is left |
 |---------|------|-------|--------------|
-| Double-entry ledger with its invariants checked all the time, and an independent verifier | [04 §3](04-serverless-backend.md#3-ledger) | Built | |
+| Double-entry ledger, with nine invariants checked every minute and every night | [04 §3](04-serverless-backend.md#3-ledger) | Built | |
 | Balances, entries and transfers | [02 §6](02-api-reference.md#6-accounts-sub-ledgers-and-transfers) | Built | |
 | Payouts by Pix, with the price quoted first | [02 §7](02-api-reference.md#7-payouts-and-instant-settlement) | Built | A translator to the bank's transfer API |
 | Instant settlement: a price by risk, exposure limits, a rolling reserve, automatic downgrades | [07 §1.3–1.4](07-enhancements.md#14-eligibility-limits-and-reserves) | Built | The real cost of money |

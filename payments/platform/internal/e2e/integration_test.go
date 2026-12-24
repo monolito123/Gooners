@@ -147,6 +147,7 @@ func TestIntegrationSurface(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	st.madeUp()
 	put(2, 9000, "pix")
 	put(9, 3000, "pix")
 	put(400, 100, "pix") // long ago: in no period below

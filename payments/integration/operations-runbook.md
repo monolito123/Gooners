@@ -18,6 +18,7 @@ Who ran it comes from the company's identity provider. Run `platform login` once
 |------|------|-----|
 | Every minute | Payments, cancellations and refunds a stopped server left halfway (§4.17), Pix whose notification never came (§4.8), Pix charges nobody paid in time and Pix no sale was waiting for (§4.18), crypto deposits and the sale of crypto payments, payouts, trades and transfers whose outcome nobody told (§4.19), scheduled receivable releases, standing payouts whose time has come, receipts the signer owes, dispute deadlines and their two reminders (§4.6), recovery of what merchants owe (from their wallets, then their reserves), reserves past their 90 days | `platform serve`. One replica runs them at a time (lease in `job_leases`) |
 | Every minute, on every replica | A test sale through every site of every card route that has one (§4.24) | `platform serve`, for the routes with a `test_sale` |
+| Every minute, and all of it at 05:00 | The ledger's invariants (§4.25): L3 to L6 from its balances, and once a night all nine from every posting | Automatic. After a manual posting, or whenever you like, `platform verify-ledger` asks all nine (exit 1 on a violation) |
 | Every hour | The audit trail: its new rows to write-once storage, and its head signed and published (§6) | Automatic. `platform audit-verify` compares the trail with what was published; so does the job, every night |
 | 06:00 | Pix reconciliation of the previous day against `GET /pix`, and a look at every Pix of the last 100 days with a return, for returns nobody told the platform about | Automatic. Re-run the first with `platform recon-pix -tenant … -date YYYY-MM-DD` |
 | When the sponsor's settlement report arrives | Card settlement reconciliation | `platform recon-card -tenant … -report <report id> -date … -file report.csv` |
@@ -31,7 +32,6 @@ Who ran it comes from the company's identity provider. Run `platform login` once
 | Every minute; decided the same day | Deposits held by the screening of their senders, travel-rule reviews (§4.12) | Back-office › Compliance, or `platform compliance-cases -tenant …`; held deposits whose screening failed are re-screened every ten minutes by the job |
 | 10:00 | File the answers to disputes with the sponsor, and call the merchants who have not answered (§4.6) | Back-office › Contestações, or `platform disputes-list -tenant …` (then `-view unanswered`) |
 | Daily | Safeguarding: reserve vs the CCME statement and Selic custody ([04 §3.6](../docs/04-serverless-backend.md#36-safeguarding-reconciliation)) | Treasury |
-| Daily, and after any manual posting | Ledger invariants L1–L6 | `platform verify-ledger` (exit 1 on a violation) |
 
 ## 2. Import formats
 
@@ -77,6 +77,8 @@ The platform serves Prometheus metrics on `METRICS_ADDR` (internal network only)
 
 | Metric | Alert when | First response |
 |--------|------------|----------------|
+| `goonerspay_ledger_violations_total` by `invariant` | Any rise: **page** | §4.25: the ledger contradicts itself, or it and the sales say different things |
+| `goonerspay_daily_job_age_seconds` by `job` | Above 93600 (26 hours) | A job of §1 that runs once a day has not ended well since yesterday. It is tried again every minute: its error is in the log, `daily job` with the `job`'s name |
 | `goonerspay_safeguarding_headroom_centavos` | Below 3% of client liabilities; **page** at zero | Treasury tops up the reserve (`safeguard_topup`). At zero L5 is violated: an e-money incident for the BCB |
 | `goonerspay_reversal_queue_depth` | Above 0 for 10 minutes | Card host unreachable or refusing reversals. Check route health in the logs and call the sponsor's NOC. Reversals keep retrying by themselves |
 | `goonerspay_test_sale_age_seconds` by `route`, `site` | Above 180: **page** | §4.24: nothing that worked has gone through this site for three minutes. With the other site well, sales go on there |
@@ -612,6 +614,40 @@ Every minute each replica sends a test card through every site of every card rou
 - Test sales are kept for 30 days in `authorizations`, under the platform tenant (`00000000-0000-0000-0000-000000000000`) and without a payment. A settlement report that charges for them has their RRNs.
 
 **Following one sale.** With a collector ([platform README](../platform/README.md#configuration), `OTEL_EXPORTER_OTLP_ENDPOINT`), every request that failed and one in twenty of the others can be opened as a trace: the time in the database, at the key service, at the card host by site and message, at the signer, and later the webhook and the receipt's copies. Search by the `trace_id` of a log line, by `goonerspay.request_id` (what partners quote from the `Request-Id` header) or by `goonerspay.authorization`. To see everything for a while, set `TRACES_SHARE=1`.
+
+### 4.25 The ledger is wrong
+
+`goonerspay_ledger_violations_total` rose: a check found an invariant of the ledger violated ([04 §3.3](../docs/04-serverless-backend.md#33-posting-rules-and-invariants)). The log says `ledger invariant violated` with the `invariant`, how many `violations` there are, and the `first` ten, each of which begins with the partner's tenant ID.
+
+1. **Ask again:** `platform verify-ledger` lists up to a hundred violations of each invariant. It only reads.
+2. **Hold the money** of the merchants it names: `merchant-status … -status restricted` (§4.2).
+3. **Find out why**, by the invariant:
+
+| | What it says | What it means |
+|---|--------------|---------------|
+| L1 | A journal's debits and credits differ | No program of the platform can write one: somebody changed the database. A security incident; keep a copy of the database and its logs before anything else |
+| L2 | A balance is not the sum of its postings | The same. The line says both amounts, and the postings are the ones to believe |
+| L3 | A wallet, a holding or another account that may not is below zero | L2 as well: the same. L3 alone: more left than there was, so read the account's last journals |
+| L4 | A currency's balances do not cancel out | L1 or L2 as well, which name the journal or the account. The minute's check asks neither: run `verify-ledger` |
+| L5 | Clients' money exceeds the reserve | The ledger is right and the reserve is short: `goonerspay_safeguarding_headroom_centavos` (§3) |
+| L6 | An asset's custody does not cover what is held for merchants | Compare with the exchange: `platform recon-custody` (§5, `custody_mismatch`) |
+| L7 | A sale and its journal differ, or one is without the other | The merchant sees one amount and was paid another. The line has the payment and both amounts |
+| L8, sold `nothing` | A card was charged and there is no sale | The customer paid for nothing. The platform undoes these by itself (§4.17) and did not. Give the sponsor the authorization's RRN and have it undone |
+| L8, approved `nothing` | A sale the network does not know, or was told to forget | The merchant was credited, and no settlement will come for it (§5, `unsettled_capture`) |
+| L9 | What a merchant is owed is not what its payment schedule adds up to | The schedule pays it and is registered with the registrar: it would pay too much, or leave something behind. Compare the merchant's `receivables` with its `card_capture` journals |
+
+4. **Never edit the ledger**, neither a posting nor a balance: what is wrong stays as evidence, and a correction is a journal of its own, approved by two people, with the reason. The cause is a program's fault or somebody's hand, so tell the engineers in either case.
+
+The alarm goes on, once a minute or once a night, until the check finds nothing.
+
+**Asking from elsewhere.** An auditor can run `platform verify-ledger` with a database user that can only read:
+
+```sql
+CREATE ROLE ledger_auditor LOGIN BYPASSRLS PASSWORD '…';
+GRANT pg_read_all_data TO ledger_auditor;
+```
+
+Without `BYPASSRLS` the database refuses the question: such a user sees no partner's rows, and an empty ledger would look like a right one.
 
 ## 5. Reconciliation exceptions
 

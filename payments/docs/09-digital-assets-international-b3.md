@@ -53,7 +53,7 @@ ETH is kept in gwei, not wei, so every amount fits a signed 64-bit integer; a wi
 | `expense.venue_fees.<asset>` | What the exchange charged |
 | `liability.compliance_hold.<asset>` | A deposit compliance has not cleared (§6.5): held until a decision, frozen for good once blocked |
 
-Three invariants are checked by `ledger.Verify` after every test run and by the nightly job:
+Three of the ledger's invariants ([04 §3.3](04-serverless-backend.md#33-posting-rules-and-invariants)) are about these accounts. They are checked every minute, and at the end of every end-to-end test:
 
 - **L4**: the trial balance is zero **in each currency**.
 - **L5**: the safeguarded reais cover every merchant wallet and reserve, and the client money on its way: refunds and payouts by Pix, and the orders above.

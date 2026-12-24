@@ -288,8 +288,8 @@ func (s *Service) failPayment(ctx context.Context, tenantID, id, code string) (b
 	return failed && err == nil, err
 }
 
-// giveUp ends a card payment that was approved, or may have been, and will not be captured: the
-// approval is reversed at the network, and the payment fails with code. It reports false when
+// giveUp ends a card payment that was approved, or may have been, and will not be captured: what
+// the network approved is reversed there, and the payment fails with code. It reports false when
 // the payment was no longer waiting for its capture. A give-up that stops halfway is finished by
 // FinishInterruptedPayments.
 func (s *Service) giveUp(ctx context.Context, tenantID, id, code string) (bool, error) {
@@ -302,17 +302,17 @@ func (s *Service) giveUp(ctx context.Context, tenantID, id, code string) (bool, 
 	if err != nil {
 		return false, err
 	}
-	rows, err := s.pool.Query(ctx, `SELECT auth_id FROM authorizations WHERE tenant_id = $1 AND payment_intent_id = $2 AND kind = $3 AND status = 'approved'`, tenantID, id, string(authswitch.Purchase))
+	rows, err := s.pool.Query(ctx, `SELECT auth_id FROM authorizations WHERE tenant_id = $1 AND payment_intent_id = $2 AND kind = $3 AND status IN ('received', 'sent', 'approved')`, tenantID, id, string(authswitch.Purchase))
 	if err != nil {
 		return false, err
 	}
-	approved, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	auths, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		return false, err
 	}
-	for _, auth := range approved {
-		if _, err := s.sw.Reverse(ctx, auth, 0, code); err != nil && !errors.Is(err, authswitch.ErrAlreadyReversed) {
-			return false, fmt.Errorf("reverse %s: %w", auth, err)
+	for _, auth := range auths {
+		if err := s.sw.GiveUp(ctx, auth, code); err != nil {
+			return false, fmt.Errorf("give up %s: %w", auth, err)
 		}
 	}
 	if ended, err := s.failPayment(ctx, tenantID, id, code); err != nil {

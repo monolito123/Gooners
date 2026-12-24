@@ -318,17 +318,24 @@ The ledger service posts a journal in **one serializable transaction**:
 5. If any account with `allow_negative = false` would end below zero, abort the transaction. For an available-balance check on a sharded account, the service reads all shards `FOR UPDATE` first.
 6. Insert the outbox row(s), then commit. On a serialization conflict (SQLSTATE `40001`), retry with jittered backoff, up to 5 times.
 
-Invariants checked continuously by an independent verifier job (a separate codebase, read-only credentials), with paging on any violation:
+Nine invariants say that the ledger is right. L1 to L6 are about the ledger alone; L7 to L9 hold it against the approvals, the sales and the payment schedules:
 
-| # | Invariant | Query idea |
-|---|-----------|------------|
+| # | Invariant | How it is checked |
+|---|-----------|-------------------|
 | L1 | Every journal balances | `SUM(CASE direction WHEN 'debit' THEN amount ELSE -amount END) = 0` per journal |
 | L2 | Balances equal the sum of postings | Recompute per account and shard; compare with `balances` |
 | L3 | No forbidden negative balance | `balance >= 0` for every account with `allow_negative = false` |
 | L4 | The trial balance is zero | Debit-normal totals = credit-normal totals per currency |
 | L5 | Safeguarding (§3.6) | Σ(`merchant_wallet.*` + `merchant_reserve.*` + `pix_in_transit` + `orders_in_transit`) ≤ `asset.safeguarding_reserve`, after every journal |
 | L6 | Custody covers holdings ([09 §2](09-digital-assets-international-b3.md#2-one-ledger-many-assets)) | In each asset other than reais, Σ(`merchant_holding.*` + `asset_clearing.*` + `compliance_hold.*`) ≤ Σ `asset.custody.*` |
-| L7 | Clearing ties out | Captured authorizations = journals of type `card_capture` per day ([01 §8.3](01-acquiring-engine.md#83-reconciliation-invariants)) |
+| L7 | Every sale is booked | What a sale's journal (`card_capture`, `pix_received`, `crypto_settle`) brings the merchants and the platform's fee = what the customer paid; no such journal is without its sale |
+| L8 | Every approval is a sale | Each approved purchase is one card sale of its amount, or was reversed. What changed in the last hour may still be on its way |
+| L9 | What is owed is scheduled | `merchant_payable.m` = Σ of m's pending receivables, which its payment schedule and the registrar go by. Those being released right now may be in or out |
+
+- **Every minute** `platform serve` checks what the balances alone show: L3 to L6. **Every night** at 05:00 it checks all nine, from every posting. One replica does it at a time, apart from the other jobs. Any violation pages ([runbook §4.25](../integration/operations-runbook.md#425-the-ledger-is-wrong)).
+- The questions are SQL of their own: they share nothing with the code that posts, so an error there cannot hide itself.
+- `platform verify-ledger` asks all nine by hand. It only reads, so an auditor can run it with a database user of their own. A user who may not see every partner's rows gets an error, because a check of part of the ledger would say that all is well.
+- Every end-to-end test ends with the nine, and `tools/check-ledger.mjs` posts the catalogue below with a program of its own and checks L1 to L5.
 
 ### 3.4 Posting catalogue
 
@@ -472,7 +479,7 @@ Why an enclave for the Nostr keys: HSMs commonly support secp256k1 ECDSA, but BI
 | STRIDE | Threat | Mitigation |
 |--------|--------|------------|
 | Spoofing | Stolen partner credentials | mTLS-bound tokens. The private key is required, not just the token |
-| Tampering | Insider edits a balance | Append-only ledger, no UPDATE/DELETE grants, independent invariant verifier, transparency log ([03 §6](03-nostr-layer.md#6-verifiable-settlement-transparency-log)) |
+| Tampering | Insider edits a balance | Append-only ledger, no UPDATE/DELETE grants, its invariants checked every minute and every night (§3.3), transparency log ([03 §6](03-nostr-layer.md#6-verifiable-settlement-transparency-log)) |
 | Repudiation | Merchant denies a sale; platform denies a receipt | Device-signed journals; platform-signed receipts |
 | Information disclosure | PAN leaks via logs or topics | Schema-registry PAN detector, log scrubbing, data-discovery scans of every store |
 | Denial of service | Card-testing (enumeration) attacks | Edge bot management, velocity limits per BIN range, IP and device, 3DS step-up, VAMP enumeration monitoring |
@@ -528,7 +535,7 @@ A write commits when three of five replicas acknowledge. Two are always availabl
 |-----|-----------|------------------------|-------|-------------|
 | Authorization availability (excluding issuer declines) | 99.99% | 4.3 min | Burn rate 14× over 1 h or 6× over 6 h | `goonerspay_card_authorizations_total`: its outcomes `timeout`, `not_sent` and `given_up` against all of them. With no customers about, the test sales (§5.3) |
 | Internal authorization latency p99 | ≤ 120 ms | 1% of minutes over | p99 > 120 ms for 5 min | `goonerspay_card_sale_own_seconds`: the whole request less the wait for the card host, which `goonerspay_card_host_seconds` has by site |
-| Ledger posting success | 99.999% | 26 s | Any invariant violation pages immediately | `platform verify-ledger` (§3.3) |
+| Ledger posting success | 99.999% | 26 s | Any invariant violation pages immediately | `goonerspay_ledger_violations_total`, every minute and every night (§3.3) |
 | Webhook delivery p99 | ≤ 5 s | 1% | Backlog > 30 s | `goonerspay_webhook_delivery_seconds` of the first attempts. The later ones waited for the partner's server |
 | Receipt publish p95 | ≤ 3 s | 5% | Sweeper finds an event missing after 60 s | `goonerspay_receipt_publish_seconds`, from the signature to enough relays having it |
 | Instant payout p95 | ≤ 10 s | 5% | SPI latency or rejection spikes | `goonerspay_payout_seconds`, from the request to the bank having paid |

@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/monolito123/Gooners/payments/platform/internal/ledger"
 	"github.com/monolito123/Gooners/payments/platform/internal/payments"
 )
 
@@ -149,8 +148,5 @@ func TestSplitPayments(t *testing.T) {
 	if c, p := st.call("POST", "/v1/payment-intents", base(map[string]any{"account_id": sellerAcc, "amount": 9000, "bears_fees": true},
 		map[string]any{"account_id": courierAcc, "amount": 1000}), 0); c != 409 || !strings.Contains(p["detail"].(string), courier) {
 		t.Fatalf("a restricted recipient: %d %v", c, p)
-	}
-	if v, err := st.ledger.Verify(ctx, ledger.DefaultVerifyOptions); err != nil || len(v) > 0 {
-		t.Fatalf("ledger invariants: %v %v", v, err)
 	}
 }

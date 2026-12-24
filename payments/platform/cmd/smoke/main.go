@@ -744,6 +744,6 @@ func main() {
 	ok("/metrics exposes authorizations, open disputes, safeguarding headroom and the test sales' age")
 
 	cli("verify-ledger")
-	ok("ledger invariants L1–L6 hold")
+	ok("ledger invariants L1–L9 hold")
 	fmt.Println("SMOKE OK")
 }

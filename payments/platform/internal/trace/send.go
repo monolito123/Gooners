@@ -59,7 +59,7 @@ func ReadSettings() (s Settings, err error) {
 	return s, nil
 }
 
-var mSpans = metrics.Default.Counter("goonerspay_trace_spans_total", "Spans of kept traces, by what became of them (sent, dropped).", "result")
+var mSpans = metrics.Default.Counter("goonerspay_trace_spans_total", "Spans of kept traces, by what became of them (sent, dropped).", "result").Known("sent", "dropped")
 
 const (
 	maxWaiting = 2048    // traces, and

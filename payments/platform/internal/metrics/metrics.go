@@ -64,7 +64,20 @@ func (r *Registry) Counter(name, help string, labels ...string) *CounterVec {
 		return c
 	}
 	c := &CounterVec{name: name, help: help, labels: labels, values: map[string]float64{}}
+	if len(labels) == 0 {
+		c.Add(0)
+	}
 	r.counters[name] = c
+	return c
+}
+
+// Known declares values that the only label of c will take, and returns c. Like a counter without
+// labels they are written from the start, at zero: Prometheus sees no rise when a counter appears
+// together with its first event, so an alert that waits for a rise would miss that event.
+func (c *CounterVec) Known(values ...string) *CounterVec {
+	for _, v := range values {
+		c.Add(0, v)
+	}
 	return c
 }
 

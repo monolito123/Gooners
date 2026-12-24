@@ -640,10 +640,17 @@ This table is the input to the instant liquidity engine ([07 §1](07-enhancement
 
 ### 8.3 Reconciliation invariants
 
-Checked continuously, with alerts on any violation:
-
 1. Every approved authorization is captured, voided, reversed or expired within the scheme validity window. Nothing is left in limbo.
 2. Every clearing record matches exactly one approved authorization (amount ≤ authorized, plus the permitted tolerance for tips and MCC-specific tolerances).
 3. The scheme settlement amount for a date equals the sum of cleared records minus interchange and fees for that date, within rounding of R$ 0.01 per file.
 4. The ledger's `scheme_receivable` balance for a settled date returns to zero after the settlement posting.
 5. Registered UR amounts equal the ledger's merchant payables per settlement date.
+
+Who checks them:
+
+| Invariant | Checked | What tells |
+|-----------|---------|------------|
+| 1 | Every minute the job that ends interrupted payments; every night L8 of the ledger ([04 §3.3](04-serverless-backend.md#33-posting-rules-and-invariants)) | `goonerspay_payments_interrupted`, `goonerspay_ledger_violations_total` |
+| 2, 3 | With each settlement report of the sponsor, line by line | Exceptions `unmatched_sale`, `duplicate_settlement`, `amount_mismatch` and `inconsistent_line` ([runbook §5](../integration/operations-runbook.md#5-reconciliation-exceptions)) |
+| 4 | With each report: what is settled leaves the receivable, and what no report has settled after two days is named | Exception `unsettled_capture` |
+| 5 | Every minute the units whose total changed are registered again; every night L9 holds the schedules they come from against the ledger | `goonerspay_ledger_violations_total` |

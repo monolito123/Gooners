@@ -13,12 +13,22 @@ func TestExposition(t *testing.T) {
 	c.Inc("POST /v1/refunds", "201")
 	c.Add(2, "POST /v1/refunds", "201")
 	c.Inc(`a"b`, "500")
+	// What an alert waits for is there before it happens, at zero.
+	r.Counter("goonerspay_failures_total", "Failures.")
+	r.Counter("goonerspay_copies_total", "Copies.", "result").Known("sent", "error").Inc("sent")
 	r.Gauge("goonerspay_backlog", "Backlog.", func(context.Context) ([]Sample, error) {
 		return []Sample{{Value: 7}, {Labels: map[string]string{"kind": "x"}, Value: 1.5}}, nil
 	})
 	var b bytes.Buffer
 	r.Write(context.Background(), &b)
-	want := `# HELP goonerspay_test_total Test counter.
+	want := `# HELP goonerspay_copies_total Copies.
+# TYPE goonerspay_copies_total counter
+goonerspay_copies_total{result="error"} 0
+goonerspay_copies_total{result="sent"} 1
+# HELP goonerspay_failures_total Failures.
+# TYPE goonerspay_failures_total counter
+goonerspay_failures_total 0
+# HELP goonerspay_test_total Test counter.
 # TYPE goonerspay_test_total counter
 goonerspay_test_total{code="201",route="POST /v1/refunds"} 3
 goonerspay_test_total{code="500",route="a\"b"} 1

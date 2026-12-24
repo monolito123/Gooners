@@ -53,9 +53,7 @@ func (st *stack) settled(merchant, terminal string, amount int64) (string, map[s
 // verify checks the ledger's invariants and the reserve lots against the reserve accounts.
 func (st *stack) verify(step string) {
 	st.t.Helper()
-	if v, err := st.ledger.Verify(context.Background(), ledger.DefaultVerifyOptions); err != nil || len(v) > 0 {
-		st.t.Fatalf("%s: ledger invariants: %v %v", step, v, err)
-	}
+	st.verifyLedger(step)
 	reg := metrics.NewRegistry()
 	st.svc.RegisterMetrics(reg)
 	var b bytes.Buffer
@@ -462,13 +460,6 @@ func TestInterruptedReleases(t *testing.T) {
 	st.verify("interrupted movement")
 }
 
-func (st *stack) verifyLedger(step string) {
-	st.t.Helper()
-	if v, err := st.ledger.Verify(context.Background(), ledger.DefaultVerifyOptions); err != nil || len(v) > 0 {
-		st.t.Fatalf("%s: ledger invariants: %v %v", step, v, err)
-	}
-}
-
 // The daily watch on merchants (docs/01 §7.3): one close to a scheme's programme, or suddenly
 // different, is advanced less until an operator looks into it.
 func TestMerchantMonitoring(t *testing.T) {
@@ -567,6 +558,7 @@ func TestMerchantMonitoring(t *testing.T) {
 
 	// A month of small sales, then a week of large ones.
 	shifted, _, _ := st.tiered(cnpj("112223330003"), "B")
+	st.madeUp()
 	sold := func(n int, amount int64, ago time.Duration) {
 		t.Helper()
 		if _, err := st.pool.Exec(ctx, `INSERT INTO payment_intents (id, tenant_id, merchant_id, status, amount, currency, channel, capture_method, amount_captured, card_brand, captured_at)

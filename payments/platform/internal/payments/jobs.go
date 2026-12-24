@@ -336,13 +336,13 @@ func (s *Service) daily(ctx context.Context, job string, now time.Time, hour int
 
 // Counters updated by the business flows.
 var (
-	mAuthorizations = metrics.Default.Counter("goonerspay_card_authorizations_total", "Card-present authorizations by outcome.", "outcome")
+	mAuthorizations = metrics.Default.Counter("goonerspay_card_authorizations_total", "Card-present authorizations by outcome.", "outcome").Known("approved", "declined", "pin_required", "timeout", "not_sent", "given_up", "connection_lost")
 	mPixReceived    = metrics.Default.Counter("goonerspay_pix_received_total", "Pix payments credited to merchants.")
 	mPixFound       = metrics.Default.Counter("goonerspay_pix_found_total", "Pix whose notification never came, found in the PSP's list.")
-	mPixReturned    = metrics.Default.Counter("goonerspay_pix_late_total", "Pix sent back to their payers, by cause: their payment had ended (canceled, paid_twice), or operations could place them nowhere (unidentified).", "cause")
+	mPixReturned    = metrics.Default.Counter("goonerspay_pix_late_total", "Pix sent back to their payers, by cause: their payment had ended (canceled, paid_twice), or operations could place them nowhere (unidentified).", "cause").Known("canceled", "paid_twice", "unidentified")
 	mDisputes       = metrics.Default.Counter("goonerspay_disputes_opened_total", "Chargebacks received.", "scheme")
-	mMED            = metrics.Default.Counter("goonerspay_pix_med_returns_total", "Pix returned under the MED.", "natureza")
-	mGivenUp        = metrics.Default.Counter("goonerspay_payments_given_up_total", "Approved cards that did not become a sale and were reversed, by reason.", "reason")
+	mMED            = metrics.Default.Counter("goonerspay_pix_med_returns_total", "Pix returned under the MED.", "natureza").Known("MED_FRAUDE", "MED_OPERACIONAL")
+	mGivenUp        = metrics.Default.Counter("goonerspay_payments_given_up_total", "Approved cards that did not become a sale and were reversed, by reason.", "reason").Known("connection_lost", "processing_error")
 	mTooLarge       = metrics.Default.Counter("goonerspay_nostr_too_large_total", "Copies of statements too large for relays; the merchant reads those from the API.")
 	mReceipt        = metrics.Default.Histogram("goonerspay_receipt_publish_seconds", "Time from a receipt's signature to enough of the platform's relays having a copy.", []float64{0.25, 0.5, 1, 2, 3, 5, 10, 30, 60, 300, 1800})
 	mPayout         = metrics.Default.Histogram("goonerspay_payout_seconds", "Time from asking for a payout to the bank having paid it.", []float64{1, 2, 5, 10, 20, 30, 60, 300, 1800, 7200})
@@ -417,6 +417,8 @@ func (s *Service) RegisterMetrics(r *metrics.Registry) {
 	grouped("goonerspay_recon_exceptions_open", "Unresolved reconciliation exceptions by kind.", "kind",
 		`SELECT kind, count(*) FROM recon_exceptions WHERE resolved_at IS NULL GROUP BY kind`)
 	grouped("goonerspay_merchants", "Merchants by status.", "status", `SELECT status, count(*) FROM merchants GROUP BY status`)
+	grouped("goonerspay_daily_job_age_seconds", "Seconds since each job that runs once a day last ended without an error.", "job",
+		`SELECT job, EXTRACT(EPOCH FROM now() - max(ran_at))::float8 FROM daily_jobs GROUP BY job`)
 	count("goonerspay_decripto_unfiled", "DeCripto files written and not yet marked filed.", `SELECT count(*) FROM decripto_reports WHERE filed_at IS NULL`)
 	grouped("goonerspay_address_screening_hits_24h", "Addresses sanctions screening matched in the last 24 hours, by purpose (withdrawal, deposit_sender).", "purpose",
 		`SELECT purpose, count(*) FROM address_screenings WHERE result = 'hit' AND created_at > now() - interval '24 hours' GROUP BY purpose`)

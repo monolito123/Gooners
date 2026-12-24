@@ -302,9 +302,7 @@ func TestOperations(t *testing.T) {
 	}
 
 	// ---- 7. invariants, metrics, webhooks ----
-	if v, err := st.ledger.Verify(ctx, ledger.DefaultVerifyOptions); err != nil || len(v) > 0 {
-		t.Fatalf("ledger invariants: %v %v", v, err)
-	}
+	st.verifyLedger("operations")
 	reg := metrics.NewRegistry()
 	svc.RegisterMetrics(reg)
 	var mb bytes.Buffer

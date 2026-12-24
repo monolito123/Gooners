@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/monolito123/Gooners/payments/platform/internal/authswitch"
 	"github.com/monolito123/Gooners/payments/platform/internal/carddata"
 	"github.com/monolito123/Gooners/payments/platform/internal/ids"
 	"github.com/monolito123/Gooners/payments/platform/internal/ledger"
@@ -596,6 +597,26 @@ func TestTerminalThatHungUp(t *testing.T) {
 	st.verify("a phone that hung up")
 }
 
+// answerStore is the switch's store on a connection that can break while an answer is written down:
+// the database has it or not, and nobody is told.
+type answerStore struct {
+	*authswitch.PgStore
+	breaks atomic.Int32 // the next answer: 1 is written, 2 is lost
+}
+
+func (s *answerStore) Complete(ctx context.Context, authID string, status authswitch.Status, rc, code, ntid string) error {
+	broke := s.breaks.Swap(0)
+	if broke != 2 {
+		if err := s.PgStore.Complete(ctx, authID, status, rc, code, ntid); err != nil {
+			return err
+		}
+	}
+	if broke != 0 {
+		return errors.New("connection reset by peer")
+	}
+	return nil
+}
+
 // Payments a stopped process left halfway end within minutes: nobody stays charged for a sale that
 // was not made.
 func TestInterruptedPayments(t *testing.T) {
@@ -639,15 +660,15 @@ func TestInterruptedPayments(t *testing.T) {
 	end = st.interruptions("UPDATE", "authorizations", "WHEN (OLD.status = 'sent')")
 	id, _ = tap(5000, 500)
 	end()
-	if s := st.intent(id)["status"]; s != "failed" || st.authorization(id, "purchase") != "sent" {
+	if s := st.intent(id)["status"]; s != "processing" || st.authorization(id, "purchase") != "sent" {
 		t.Fatalf("an authorization left open: %v, %s", s, st.authorization(id, "purchase"))
 	}
 	finish(0)
 	st.leftLongAgo()
-	finish(0) // the payment had ended already
+	finish(1)
 	st.sw.ProcessReversals(ctx)
-	if st.authorization(id, "purchase") != "timed_out" || st.reversals() != 2 {
-		t.Fatalf("an authorization without an outcome: %s, %d reversals", st.authorization(id, "purchase"), st.reversals())
+	if s := st.intent(id)["status"]; s != "failed" || st.authorization(id, "purchase") != "timed_out" || st.reversals() != 2 {
+		t.Fatalf("an authorization without an outcome: %v, %s, %d reversals", s, st.authorization(id, "purchase"), st.reversals())
 	}
 
 	// The ledger refuses the sale: it is given up at once, and the cashier is told so.
@@ -657,6 +678,25 @@ func TestInterruptedPayments(t *testing.T) {
 	if r["status"] != "declined" || r["decline_code"] != "processing_error" || !strings.Contains(str(r["customer_message"]), "nada foi cobrado") || r["receipt"] != nil ||
 		st.intent(id)["status"] != "failed" || st.authorization(id, "purchase") != "reversed" || st.reversals() != 3 {
 		t.Fatalf("a sale the ledger refused: %v, authorization %s", r, st.authorization(id, "purchase"))
+	}
+
+	// The connection to the database broke as the bank's answer was written down. The cashier charges
+	// again, so an approval that nobody knows of must not stay on the customer's card.
+	for broke, want := range map[int32]string{1: "reversed", 2: "timed_out"} {
+		undone := st.reversals()
+		st.answers.breaks.Store(broke)
+		id, r = tap(5000, 200)
+		if r["status"] != "declined" || r["decline_code"] != "processing_error" || !strings.Contains(str(r["customer_message"]), "nada foi cobrado") || r["receipt"] != nil || r["issuer_response"] != nil ||
+			st.intent(id)["status"] != "failed" || st.authorization(id, "purchase") != want {
+			t.Fatalf("an answer lost between the platform and its database: %v, authorization %s, want %s", r, st.authorization(id, "purchase"), want)
+		}
+		st.sw.ProcessReversals(ctx)
+		if n := st.reversals() - undone; n != 1 {
+			t.Fatalf("an answer lost between the platform and its database, authorization %s: %d reversals", want, n)
+		}
+	}
+	if !strings.Contains(st.logs.String(), "connection reset by peer") {
+		t.Fatal("nobody can find out why these sales were not made")
 	}
 
 	// Everything of a sale is written at once: when its webhook cannot be, neither is the sale.

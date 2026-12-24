@@ -462,11 +462,23 @@ func (s *Service) AuthorizeTerminal(ctx context.Context, tenantID string, ta Ter
 			WHERE tenant_id = $1 AND id = $2 AND status = $4`, tenantID, pi.ID, StatusRequiresPaymentMethod, StatusProcessing)
 		return nil, fmt.Errorf("%w: terminal STAN %s is already used today (%v)", ErrConflict, ta.TerminalSTAN, err)
 	}
-	if err != nil {
-		fail(declineProcessing) // an authorization that may have been sent is reversed by FinishInterrupted
-		return nil, err
-	}
 	out := &TerminalResult{PaymentIntentID: pi.ID, ResponseCode: res.ResponseCode, AuthCode: res.AuthCode, RRN: res.RRN, Card: cardView, Waited: res.Waited}
+	// notWritten answers for a sale that was undone because the platform could not write it down.
+	notWritten := func() *TerminalResult {
+		s.riskOutcome(ctx, ra, "risk_processing_error")
+		mAuthorizations.Inc("given_up")
+		out.Status, out.DeclineCode, out.CustomerMessage, out.IssuerResponse = "declined", declineProcessing, failureMessage(declineProcessing), nil
+		return out
+	}
+	if err != nil {
+		// What the bank answered is not known, nor whether that was written down: an approval nobody
+		// knows of would stay on the customer's card.
+		s.log.Error("authorize", "payment_intent", pi.ID, "authorization", authID, "err", err)
+		if _, gerr := s.giveUp(ctx, tenantID, pi.ID, declineProcessing); gerr != nil {
+			return nil, errors.Join(err, gerr) // FinishInterruptedPayments gives it up
+		}
+		return notWritten(), nil
+	}
 	if res.IssuerEMVHex != "" {
 		out.IssuerResponse = &IssuerResponse{ARPCAndScripts: strings.ToUpper(res.IssuerEMVHex)}
 	}
@@ -511,10 +523,7 @@ func (s *Service) AuthorizeTerminal(ctx context.Context, tenantID string, ta Ter
 	settle, err := s.capture(ctx, tenantID, pi, m, cardSale{brand: brand, funding: funding, mdr: mdr, interchange: ic, receipt: receipt,
 		hold: ra.act().Holds(), terminal: ta.TerminalID, assessment: ra})
 	if errors.Is(err, errGivenUp) {
-		s.riskOutcome(ctx, ra, "risk_processing_error")
-		mAuthorizations.Inc("given_up")
-		out.Status, out.DeclineCode, out.CustomerMessage, out.IssuerResponse = "declined", declineProcessing, failureMessage(declineProcessing), nil
-		return out, nil
+		return notWritten(), nil
 	}
 	if err != nil {
 		return nil, err

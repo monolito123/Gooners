@@ -23,7 +23,7 @@ import (
 // where the one before ends, and holds the very strings each hash covers, so the copies verify
 // without the database.
 
-var mAuditExports = metrics.Default.Counter("goonerspay_audit_exports_total", "Copies of the audit trail to WORM storage, by result (exported, error).", "result")
+var mAuditExports = metrics.Default.Counter("goonerspay_audit_exports_total", "Copies of the audit trail to WORM storage, by result (exported, error).", "result").Known("exported", "error")
 
 // AuditExportRetention is how long the copies stay locked: ten years (Circular BCB 3.978/2020,
 // art. 67), and PCI DSS 10.5.1's one year many times over.

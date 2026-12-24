@@ -96,7 +96,9 @@ func TestReceiptClaim(t *testing.T) {
 	if content.Amount.Value != 1990 {
 		t.Fatalf("receipt amount %d", content.Amount.Value)
 	}
-	if st.relay.Claimed(wrap.ID).IsZero() {
-		t.Fatal("the relay did not record the claim")
+	for end := time.Now().Add(5 * time.Second); st.relay.Claimed(wrap.ID).IsZero(); time.Sleep(5 * time.Millisecond) { // noted once it was sent
+		if time.Now().After(end) {
+			t.Fatal("the relay did not record the claim")
+		}
 	}
 }

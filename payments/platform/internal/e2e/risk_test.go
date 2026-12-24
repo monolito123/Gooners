@@ -271,6 +271,7 @@ func TestFraudShieldMerchantBaseline(t *testing.T) {
 	}
 	// Another merchant with a month of R$ 50,00 sales behind it.
 	b, _, tb := newMerchant("334455670001")
+	st.madeUp()
 	if _, err := st.pool.Exec(t.Context(), `INSERT INTO payment_intents
 		SELECT (jsonb_populate_record(p, jsonb_build_object('id', p.id || '_' || g, 'merchant_id', $2::text, 'receipt_event_id', NULL))).*
 		FROM payment_intents p, generate_series(1, 25) g WHERE p.id = $1`, first["payment_intent_id"], b); err != nil {

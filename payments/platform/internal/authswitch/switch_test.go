@@ -496,9 +496,105 @@ func storesAgree(t *testing.T, e *env, store authswitch.Store, sw *authswitch.Sw
 	if err := store.EnqueueReversal(ctx, rv(answered)); err != nil || statusOf(answered) != authswitch.StatusReversalPending {
 		t.Fatalf("a queued reversal: %v, %s", err, statusOf(answered))
 	}
+
+	// Given up, no authorization can be an approval any more, whatever became of it.
+	complete := func(id string, status authswitch.Status) error {
+		return store.Complete(ctx, id, status, "00", "123456", "")
+	}
+	declined, approved := begin(authswitch.StatusSent), begin(authswitch.StatusSent)
+	if err := errors.Join(complete(declined, authswitch.StatusDeclined), complete(approved, authswitch.StatusApproved)); err != nil {
+		t.Fatal(err)
+	}
+	unsent, sent = begin(authswitch.StatusReceived), begin(authswitch.StatusSent)
+	before = len(e.sim.ReceivedMTI("0400"))
+	for _, c := range []struct {
+		id   string
+		want authswitch.Status
+	}{{unsent, authswitch.StatusError}, {sent, authswitch.StatusTimedOut}, {approved, authswitch.StatusReversed}, {declined, authswitch.StatusDeclined}, {answered, authswitch.StatusReversalPending}} {
+		for range 2 { // the second time there is nothing left to do
+			if err := sw.GiveUp(ctx, c.id, "processing_error"); err != nil || statusOf(c.id) != c.want {
+				t.Fatalf("given up: %v, %s, want %s", err, statusOf(c.id), c.want)
+			}
+		}
+		if err := complete(c.id, authswitch.StatusApproved); !errors.Is(err, authswitch.ErrNotFound) || statusOf(c.id) != c.want {
+			t.Fatalf("an answer to what was given up: %v, %s", err, statusOf(c.id))
+		}
+	}
+	if n := len(e.sim.ReceivedMTI("0400")) - before; n != 1 {
+		t.Fatalf("%d reversals sent, want the approved one's", n)
+	}
+	if due, err := store.DueReversals(ctx, time.Now().Add(time.Minute), 10); err != nil || len(due) != 1 || due[0].AuthID != sent || due[0].Reason != "processing_error" {
+		t.Fatalf("queued reversals: %+v %v", due, err)
+	}
+	if err := sw.GiveUp(ctx, "auth_never", "processing_error"); !errors.Is(err, authswitch.ErrNotFound) {
+		t.Fatalf("an authorization nobody asked for: %v", err)
+	}
 }
 
 func TestInterruptedAuthorizationsEnd(t *testing.T) {
 	e := newEnv(t)
 	storesAgree(t, e, e.store, e.sw, "ten_1")
+}
+
+// raced is a store where something happens to an authorization just after it was read, before its
+// reader acts.
+type raced struct {
+	authswitch.Store
+	meanwhile func(rec *authswitch.Record) error
+}
+
+func (s *raced) Get(ctx context.Context, id string) (*authswitch.Record, error) {
+	rec, err := s.Store.Get(ctx, id)
+	if err == nil {
+		err = s.meanwhile(rec)
+	}
+	return rec, err
+}
+
+// An approval that is written down while the sale is being given up is reversed too, and one that
+// another replica reverses meanwhile is not reversed twice.
+func TestApprovedWhileGivenUp(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	store := &raced{Store: e.store, meanwhile: func(rec *authswitch.Record) error {
+		if rec.Status != authswitch.StatusSent {
+			return nil
+		}
+		return e.store.Complete(ctx, rec.AuthID, authswitch.StatusApproved, "00", "123456", "")
+	}}
+	sw := authswitch.New([]*authswitch.Route{e.route}, store, pans{"vault:1": "4111111111111111"}, authswitch.Config{})
+	begin := func() string {
+		t.Helper()
+		r := request(5000)
+		if existing, err := e.store.Begin(ctx, &authswitch.Record{AuthID: r.AuthID, TenantID: "ten_1", Kind: r.Kind, TerminalID: r.TerminalID, TerminalSTAN: r.TerminalSTAN, LocalDate: "20261029",
+			Amount: r.Amount, CurrencyNumeric: r.CurrencyNumeric, ProcessingCode: "003000", EntryMode: "071", PANRef: "vault:1", MerchantMID: r.Merchant.SchemeMID, MCC: r.Merchant.MCC, Status: authswitch.StatusReceived}); err != nil || existing != nil {
+			t.Fatalf("begin: %+v %v", existing, err)
+		}
+		if err := e.store.MarkSent(ctx, r.AuthID, "sponsor", "000123", "430200000123", "1029174208"); err != nil {
+			t.Fatal(err)
+		}
+		return r.AuthID
+	}
+	giveUp := func(id string, reversals int) {
+		t.Helper()
+		if err := sw.GiveUp(ctx, id, "processing_error"); err != nil {
+			t.Fatal(err)
+		}
+		if rec, err := e.store.Get(ctx, id); err != nil || rec.Status != authswitch.StatusReversed || len(e.sim.ReceivedMTI("0400")) != reversals {
+			t.Fatalf("%+v %v, %d reversals", rec, err, len(e.sim.ReceivedMTI("0400")))
+		}
+	}
+	giveUp(begin(), 1)
+
+	id := begin()
+	if err := e.store.Complete(ctx, id, authswitch.StatusApproved, "00", "123456", ""); err != nil {
+		t.Fatal(err)
+	}
+	store.meanwhile = func(rec *authswitch.Record) error {
+		if rec.Status != authswitch.StatusApproved {
+			return nil
+		}
+		return e.store.AddReversed(ctx, id, rec.Amount, authswitch.StatusReversed)
+	}
+	giveUp(id, 1)
 }

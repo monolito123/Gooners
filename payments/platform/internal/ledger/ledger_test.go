@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/monolito123/Gooners/payments/platform/internal/db"
 	"github.com/monolito123/Gooners/payments/platform/internal/ledger"
 	"github.com/monolito123/Gooners/payments/platform/internal/testpg"
 )
@@ -93,6 +95,98 @@ func TestSpecCatalogue(t *testing.T) {
 		}
 	}
 	assertInvariants(t, l)
+}
+
+// Verify finds each kind of damage, and the balances alone show most of it.
+func TestVerifyFindsDamage(t *testing.T) {
+	pool := testpg.Pool(t)
+	l := ledger.New(pool, nil)
+	ctx := t.Context()
+	if err := errors.Join(l.BootstrapTenant(ctx, tenant, "BRL"), l.OpenMerchant(ctx, tenant, merchant, "BRL"),
+		l.EnsureAccount(ctx, ledger.Account{TenantID: tenant, ID: ledger.Custody("simex", "BTC"), Code: "asset.custody", Currency: "BTC", NormalSide: ledger.Debit}),
+		l.EnsureAccount(ctx, ledger.Account{TenantID: tenant, ID: ledger.MerchantHolding(merchant, "BTC"), Code: "liability.merchant_holding", Currency: "BTC", NormalSide: ledger.Credit})); err != nil {
+		t.Fatal(err)
+	}
+	post(t, l, "opening_capital", []ledger.Posting{{ledger.AccSettlementBank, ledger.Debit, 100_000}, {ledger.AccEquityCapital, ledger.Credit, 100_000}})
+	post(t, l, "pix_received", append(ledger.PixReceived(merchant, 5000, 50), ledger.SafeguardTopup(4950)...))
+	post(t, l, "crypto_deposit", []ledger.Posting{{ledger.Custody("simex", "BTC"), ledger.Debit, 700}, {ledger.MerchantHolding(merchant, "BTC"), ledger.Credit, 700}})
+	assertInvariants(t, l)
+
+	wallet, holding := ledger.MerchantWallet(merchant), ledger.MerchantHolding(merchant, "BTC")
+	balance := `UPDATE balances SET balance = balance + $1 WHERE account_id = $2`
+	for _, c := range []struct {
+		name, sql string
+		do, undo  []any
+		all, now  []string // what all of it shows, and what the balances alone do
+	}{
+		{"a changed amount", `UPDATE postings SET amount = amount + $1 WHERE account_id = $2 AND journal_id LIKE 'jr_pix_received%'`, []any{1, ledger.AccRevenueMDR}, []any{-1, ledger.AccRevenueMDR},
+			[]string{"L1", "L2"}, nil},
+		{"money from nowhere", balance, []any{1, wallet}, []any{-1, wallet}, []string{"L2", "L4", "L5"}, []string{"L4", "L5"}},
+		{"a wallet below zero", balance, []any{-4951, wallet}, []any{4951, wallet}, []string{"L2", "L3", "L4"}, []string{"L3", "L4"}},
+		{"client money without its reserve", balance, []any{-1, ledger.AccSafeguardingReserve}, []any{1, ledger.AccSafeguardingReserve}, []string{"L2", "L4", "L5"}, []string{"L4", "L5"}},
+		{"bitcoin nobody has", balance, []any{1, holding}, []any{-1, holding}, []string{"L2", "L4", "L6"}, []string{"L4", "L6"}},
+	} {
+		if tag, err := pool.Exec(ctx, c.sql, c.do...); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("%s: %v %v", c.name, tag, err)
+		}
+		for i, check := range []func(context.Context, ledger.VerifyOptions) ([]ledger.Violation, error){l.Verify, l.VerifyBalances} {
+			found, err := check(ctx, ledger.DefaultVerifyOptions)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, v := range found {
+				if number, _, _ := strings.Cut(v.Invariant, " "); !slices.Contains(got, number) {
+					got = append(got, number)
+				}
+				if !strings.HasPrefix(v.Detail, tenant+" ") {
+					t.Errorf("%s: %q does not say whose", c.name, v)
+				}
+			}
+			slices.Sort(got)
+			if want := [][]string{c.all, c.now}[i]; !slices.Equal(got, want) {
+				t.Errorf("%s: found %v, want %v: %v", c.name, got, want, found)
+			}
+		}
+		if _, err := pool.Exec(ctx, c.sql, c.undo...); err != nil {
+			t.Fatal(err)
+		}
+		assertInvariants(t, l)
+	}
+
+	// A balance that is not there at all.
+	var was int64
+	if err := pool.QueryRow(ctx, `DELETE FROM balances WHERE account_id = $1 RETURNING balance`, holding).Scan(&was); err != nil {
+		t.Fatal(err)
+	}
+	if found, err := l.Verify(ctx, ledger.DefaultVerifyOptions); err != nil || len(found) != 2 || !strings.HasPrefix(found[0].Invariant, "L2 ") || !strings.HasSuffix(found[0].Detail, holding+" shard 0 = 0, its postings 700") {
+		t.Fatalf("a missing balance: %v %v", found, err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO balances (tenant_id, account_id, shard, balance) VALUES ($1, $2, 0, $3)`, tenant, holding, was); err != nil {
+		t.Fatal(err)
+	}
+	assertInvariants(t, l)
+
+	// A ledger that is wrong everywhere is not listed whole.
+	if _, err := pool.Exec(ctx, `INSERT INTO ledger_accounts (tenant_id, account_id, code, currency, normal_side) SELECT $1, 'asset.x.' || n, 'asset.x', 'BRL', 'debit' FROM generate_series(1, 300) n`, tenant); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO balances (tenant_id, account_id, shard, balance) SELECT $1, 'asset.x.' || n, 0, -1 FROM generate_series(1, 300) n`, tenant); err != nil {
+		t.Fatal(err)
+	}
+	if found, err := l.VerifyBalances(ctx, ledger.DefaultVerifyOptions); err != nil || len(found) != 101 { // and one trial balance
+		t.Fatalf("%d violations listed: %v", len(found), err)
+	}
+
+	// The check cannot change what it looks at.
+	if _, err := ledger.Violations(ctx, pool, ledger.Question{Invariant: "L0", SQL: `WITH x AS (UPDATE balances SET balance = 0 RETURNING account_id) SELECT account_id FROM x`}); err == nil || !strings.Contains(err.Error(), "read-only transaction") {
+		t.Fatalf("a check that writes: %v", err)
+	}
+
+	// A user who sees only one partner's rows gets no answer, rather than the news that all is well.
+	if found, err := l.VerifyBalances(db.WithTenant(ctx, "00000000-0000-4000-8000-000000000002"), ledger.DefaultVerifyOptions); err == nil || !strings.Contains(err.Error(), "row-level security") {
+		t.Fatalf("a check of part of the ledger: %v %v", found, err)
+	}
 }
 
 func TestIdempotency(t *testing.T) {

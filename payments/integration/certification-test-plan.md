@@ -47,7 +47,7 @@ These are the scenarios card hosts and PSPs ask an acquirer or receiving user to
 
 | # | Scenario | Automated test |
 |---|----------|----------------|
-| G1 | Ledger invariants L1–L5 after every flow | `internal/ledger` `TestSpecCatalogue`; `TestEndToEnd`; `platform verify-ledger` |
+| G1 | Ledger invariants L1–L9 after every flow, and an alert when one is violated | The end of every test in `internal/e2e`; `TestLedgerChecks`; `internal/ledger` `TestVerifyFindsDamage`, `TestSpecCatalogue`; `platform verify-ledger` |
 | G2 | Concurrent payouts cannot overdraw | `TestConcurrentDebitsNeverOverdraw` |
 | G3 | API idempotency keys (replay, in flight, reuse) | `TestEndToEnd` (idempotency) |
 | G4 | Webhook signatures (Standard Webhooks) | `internal/webhooks` `TestSpecVector`; `TestEndToEnd` |

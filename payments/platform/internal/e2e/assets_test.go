@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/monolito123/Gooners/payments/platform/internal/ledger"
 	"github.com/monolito123/Gooners/payments/platform/internal/payments"
 )
 
@@ -166,7 +165,4 @@ func TestDigitalAssetsInternationalAndB3(t *testing.T) {
 	}
 	st.call("GET", "/v1/investments/quotes/NOPE", nil, 422)
 
-	if v, err := st.ledger.Verify(ctx, ledger.DefaultVerifyOptions); err != nil || len(v) > 0 {
-		t.Fatalf("ledger invariants: %v %v", v, err)
-	}
 }

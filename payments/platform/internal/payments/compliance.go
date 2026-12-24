@@ -27,7 +27,7 @@ type SenderLookup interface {
 }
 
 var (
-	mDepositScreenings = metrics.Default.Counter("goonerspay_deposit_screenings_total", "Crypto deposits whose senders were screened, by verdict (clear, sanctions_hit, screening_failed).", "verdict")
+	mDepositScreenings = metrics.Default.Counter("goonerspay_deposit_screenings_total", "Crypto deposits whose senders were screened, by verdict (clear, sanctions_hit, screening_failed).", "verdict").Known("clear", "sanctions_hit", "screening_failed")
 	mCases             = metrics.Default.Counter("goonerspay_compliance_cases_total", "Compliance cases opened, by reason.", "reason")
 )
 
@@ -50,7 +50,7 @@ type NameScreener interface {
 	ScreenName(ctx context.Context, name string) (screening.Result, error)
 }
 
-var mNameScreenings = metrics.Default.Counter("goonerspay_name_screenings_total", "Names screened against the sanctions lists, by result (clear, hit, possible, error, skipped).", "result")
+var mNameScreenings = metrics.Default.Counter("goonerspay_name_screenings_total", "Names screened against the sanctions lists, by result (clear, hit, possible, error, skipped).", "result").Known("clear", "hit", "possible", "error", "skipped")
 
 // PossibleMatch is a screened name and the list entry it resembles without matching it.
 type PossibleMatch struct {

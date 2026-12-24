@@ -13,7 +13,7 @@ type AddressScreener interface {
 	Screen(ctx context.Context, network, address string) (screening.Result, error)
 }
 
-var mScreenings = metrics.Default.Counter("goonerspay_address_screenings_total", "Addresses screened (withdrawal destinations and deposit senders), by result (clear, hit, error).", "result")
+var mScreenings = metrics.Default.Counter("goonerspay_address_screenings_total", "Addresses screened (withdrawal destinations and deposit senders), by result (clear, hit, error).", "result").Known("clear", "hit", "error")
 
 // screenAddress screens a destination before anything is sent to it, and records the result
 // either way: the record is the evidence the check was made. A hit refuses the operation

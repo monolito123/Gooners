@@ -40,7 +40,7 @@ gantt
 
 | Phase | Exit criteria |
 |-------|---------------|
-| 0 | Ledger invariants L1–L5 green in staging for 30 days; sandbox used by 3 design partners; receipts claimable end to end |
+| 0 | Ledger invariants L1–L9 green in staging for 30 days; sandbox used by 3 design partners; receipts claimable end to end |
 | 1 | 1,000 merchants live; authorization availability ≥ 99.95% for 60 days; PCI DSS ROC issued; registrar integration certified; DIMP filed |
 | 2 | BCB authorization granted; scheme certification complete for both schemes; ≥ 30% of volume on direct routes; provider-loss game day passed in production |
 | 3 | Cryptography audit of the ZK circuits passed; second-metro failover tested |
@@ -97,7 +97,7 @@ L = likelihood, I = impact (L / M / H).
 ## 5. Definition of done for "production-grade"
 
 - [ ] Every API in [02](02-api-reference.md) is in `openapi.yaml`, lints clean, and has contract tests against the sandbox.
-- [ ] Ledger invariants L1–L5 run continuously in production, with paging.
+- [ ] Ledger invariants L1–L9 run continuously in production, with paging.
 - [ ] Every money movement has an idempotency key from the API to the ledger.
 - [ ] Provider-loss game day passed in production with no lost writes.
 - [ ] PCI DSS ROC, MPoC listing (vendor or own) and 3DS certification in hand.

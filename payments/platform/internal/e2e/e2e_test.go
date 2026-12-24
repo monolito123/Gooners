@@ -66,6 +66,7 @@ type stack struct {
 	key      string
 	sim      *schemesim.Sim
 	sw       *authswitch.Switch
+	answers  *answerStore // where the switch writes down what the card host says
 	ledger   *ledger.Ledger
 	devKey   []byte
 	psp      string
@@ -79,6 +80,7 @@ type stack struct {
 	vault    *vault.Vault
 	kms      vault.KMS   // what the vault's keys are in
 	logs     *syncBuffer // everything every component logged, at debug level
+	cooked   bool        // the test has falsified the books: they are not checked when it ends
 	// travelSecret signs what the travel-rule adapter posts to /v1/travel-rule/inbound;
 	// alertsSecret what the alerts adapter posts to /v1/dispute-alerts/inbound.
 	travelSecret, alertsSecret string
@@ -149,9 +151,14 @@ func newStack(t *testing.T, opts ...any) *stack {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	pool := testpg.Pool(t)
-	t.Cleanup(func() { checkEntryWords(t, pool) })
 	st := &stack{t: t, hooks: make(chan delivered, 64), devKey: rnd(32), bdk: rnd(16), pinKey: rnd(16), logs: &syncBuffer{}}
 	log := slog.New(slog.NewTextHandler(st.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	t.Cleanup(func() {
+		checkEntryWords(t, pool)
+		if !st.cooked {
+			st.verifyLedger("at the end")
+		}
+	})
 
 	// Scheme host simulator and the switch.
 	codec := iso8583.NewCodec(dialects.MustLoad(dialects.Generic))
@@ -172,8 +179,9 @@ func newStack(t *testing.T, opts ...any) *stack {
 	}
 	st.kms, _ = vault.NewLocalKEK("kek-test", rnd(32))
 	v, _ := vault.New(pool, st.kms, rnd(32), log)
+	st.answers = &answerStore{PgStore: authswitch.NewPgStore(pool)}
 	st.sw = authswitch.New([]*authswitch.Route{{Name: "sponsor", Pool: poolRoute, Codec: codec, AcquirerID: "12345678", ApprovalPrior: 0.9}},
-		authswitch.NewPgStore(pool), v, authswitch.Config{CardPresentTimeout: 600 * time.Millisecond, ReversalTimeout: 600 * time.Millisecond, Logger: log})
+		st.answers, v, authswitch.Config{CardPresentTimeout: 600 * time.Millisecond, ReversalTimeout: 600 * time.Millisecond, Logger: log})
 
 	// Pix: PSP simulator and the platform's webhook receiver, each verifying the other's certificate.
 	ca, _ := testpki.NewCA("e2e-ca")
@@ -561,11 +569,8 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatalf("idempotency: %d %d %q %d", c1, c2, replayed, c3)
 	}
 
-	// ---- 10. the ledger is consistent: L1–L6 ----
-	v, err := st.ledger.Verify(ctx, ledger.DefaultVerifyOptions)
-	if err != nil || len(v) > 0 {
-		t.Fatalf("ledger invariants: %v %v", v, err)
-	}
+	// ---- 10. the ledger is consistent: L1–L9 ----
+	st.verifyLedger("the whole flow")
 
 	// ---- 11. webhooks are delivered and correctly signed ----
 	n, err := st.dispatch.Once(ctx)

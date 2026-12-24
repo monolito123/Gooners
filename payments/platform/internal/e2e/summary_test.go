@@ -32,6 +32,7 @@ func TestDaySummary(t *testing.T) {
 	_, pi := st.call("POST", "/v1/payment-intents", map[string]any{"merchant_id": merchant, "amount": 5000, "channel": "crypto"}, 201)
 	st.call("POST", "/v1/payment-intents/"+pi["id"].(string)+"/confirm", map[string]any{"payment_method_type": "crypto", "asset": "USDT", "network": "tron"}, 200)
 	// Last week's same weekday sold 8.000 by now: today's 12.000 is 50% more.
+	st.madeUp()
 	if _, err := st.pool.Exec(ctx, `INSERT INTO payment_intents (id, tenant_id, merchant_id, status, amount, currency, channel, capture_method, amount_captured, fee, captured_at, created_at)
 		VALUES ($3, $1, $2, 'captured', 8000, 'BRL', 'pix', 'automatic', 8000, 0, now() - interval '7 days' - interval '1 second', now() - interval '7 days' - interval '1 second')`,
 		tenant, merchant, ids.New("pi")); err != nil {

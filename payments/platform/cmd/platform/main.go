@@ -5,7 +5,7 @@
 //	platform serve                          run everything (configuration from the environment)
 //	platform migrate                        apply database migrations
 //	platform apikey -tenant UUID -name N    create an API key (printed once)
-//	platform verify-ledger                  check ledger invariants L1–L6 (exit 1 on violation)
+//	platform verify-ledger                  check invariants L1–L9 of the ledger; only reads (exit 1 on violation)
 //	platform release-due [-date YYYY-MM-DD] release receivables due on a date
 //	platform settle -tenant UUID -brand visa -report ID -amount CENTS -actor A   record a scheme settlement by hand
 //
@@ -203,7 +203,7 @@ func apikey(ctx context.Context, args []string) error {
 
 func verifyLedger(ctx context.Context) error {
 	return withDB(ctx, func(pool *pgxpool.Pool) error {
-		v, err := ledger.New(pool, log).Verify(ctx, ledger.DefaultVerifyOptions)
+		v, err := payments.VerifyBooks(ctx, pool, log)
 		if err != nil {
 			return err
 		}
@@ -213,7 +213,7 @@ func verifyLedger(ctx context.Context) error {
 		if len(v) > 0 {
 			return fmt.Errorf("%d violations", len(v))
 		}
-		log.Info("ledger invariants L1–L6 hold")
+		log.Info("ledger invariants L1–L9 hold")
 		return nil
 	})
 }
@@ -635,6 +635,7 @@ func serve(ctx context.Context) error {
 	holder := fmt.Sprintf("%s-%d-%s", hostname(), os.Getpid(), ids.ULID()[20:])
 	go every(ctx, time.Minute, func() { svc.RunPeriodic(ctx, holder) })
 	go every(ctx, time.Minute, func() { svc.MakeTestSales(ctx) })
+	go every(ctx, time.Minute, func() { svc.WatchBooks(ctx, holder) })
 	svc.RegisterMetrics(metrics.Default)
 	metrics.Default.Logger = log
 
