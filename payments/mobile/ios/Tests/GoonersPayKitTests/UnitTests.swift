@@ -239,7 +239,7 @@ final class UnitTests: XCTestCase {
         XCTAssertTrue(Wording.suitability.allSatisfy { $0.words.count == 4 })
     }
 
-    /// The tones of docs/06 §7: a terminal's success tone, two rising notes, one low note; soft edges, no clipping.
+    /// The tones of docs/06 §7: a terminal's success tone, two rising notes, one low note, one note twice; soft edges, no clipping.
     func testTones() {
         let rate = 8_000.0
         func crossings(_ s: ArraySlice<Float>) -> Int { zip(s, s.dropFirst()).filter { ($0 < 0) != ($1 < 0) }.count }
@@ -254,6 +254,11 @@ final class UnitTests: XCTestCase {
         XCTAssertEqual(Double(crossings(read[...])) / 0.5 / 2, 1_500, accuracy: 20)
         let declined = Tone.declined.samples(sampleRate: rate)
         XCTAssertEqual(Double(crossings(declined[...])) / 0.35 / 2, 220, accuracy: 20)
+        let asked = Tone.asked.samples(sampleRate: rate), note = Int(0.12 * rate), again = Int(0.2 * rate)
+        XCTAssertEqual(asked.count, Int(0.32 * rate))
+        XCTAssertEqual(Double(crossings(asked[..<note])) / 0.12 / 2, 659.3, accuracy: 60)
+        XCTAssertTrue(asked[note..<again].allSatisfy { $0 == 0 })
+        XCTAssertEqual(Array(asked[..<note]), Array(asked[again...]))
         for t in Tone.allCases {
             let s = t.samples(sampleRate: rate)
             XCTAssertLessThanOrEqual(s.map(abs).max() ?? 1, 0.5, "\(t) clips")

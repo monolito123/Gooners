@@ -31,12 +31,19 @@ import br.com.gooners.pay.core.sandbox.EmvApplication
 import br.com.gooners.pay.core.sandbox.SandboxCardReader
 import br.com.gooners.pay.core.terminal.TerminalCertificate
 import br.com.gooners.pay.core.records.Records
+import br.com.gooners.pay.core.remote.Colleagues
+import br.com.gooners.pay.core.remote.MessageIdentity
+import br.com.gooners.pay.core.remote.RelayLine
+import br.com.gooners.pay.core.sandbox.CardReadException
 import br.com.gooners.pay.core.wording.Wording
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
@@ -268,6 +275,98 @@ class SandboxIntegrationTest {
     }
 
     /**
+     * A card sale made at the counter, on a phone without a reader, is paid on the phone in the hall
+     * (docs/05 §2.11). They talk over the sandbox's relay, and know each other from the platform's list alone.
+     */
+    @Test fun aCardIsTakenOnAColleaguesPhone() = runBlocking {
+        val file = System.getenv("GOONERSPAY_SANDBOX")
+        assumeTrue("GOONERSPAY_SANDBOX not set", file != null)
+        val info = Json.parseToJsonElement(File(file!!).readText()).jsonObject
+        val base = info["api_url"]!!.jsonPrimitive.content
+        val http = OkHttpClient()
+        fun partner(path: String, body: String) = http.newCall(Request.Builder().url(base + path).header("Authorization", "Bearer ${info["api_key"]!!.jsonPrimitive.content}")
+            .header("Idempotency-Key", UUID.randomUUID().toString()).post(body.toRequestBody("application/json".toMediaType())).build()).execute().use {
+            assertEquals(201, it.code)
+            Json.parseToJsonElement(it.body.string()).jsonObject
+        }
+        val merchant = partner("/v1/merchants", """{"legal":{"document":{"type":"cnpj","number":"12345678000195"},"legal_name":"Bar Kotlin Ltda",""" +
+            """"trade_name":"Bar Kotlin","mcc":"5812","city":"Olinda"},"settlement":{"default_speed":"instant"}}""")["id"]!!.jsonPrimitive.content
+        val api = GoonersPayApi(base)
+        val root = NostrKeys.generate()
+        val (counterKey, hallKey) = List(2) { NostrKeys.generate() }
+        val counterEntry = DeviceList.Entry(counterKey.publicKeyHex, "android", "Balcão")
+        val hallEntry = DeviceList.Entry(hallKey.publicKeyHex, "android", "Salão")
+        val at = System.currentTimeMillis() / 1000 - 10
+        fun create(k: NostrKeys, at: Long, vararg list: DeviceList.Entry) =
+            DeviceCreate(k.npub, "android", "JVM test", buildJsonObject { put("type", "none") }, DeviceList.event(root, merchant, list.toList(), at))
+        api.enroll(partner("/v1/merchants/$merchant/enrollment-codes", "")["code"]!!.jsonPrimitive.content, create(counterKey, at, counterEntry))
+        val running = SupervisorJob()
+        val stan = AtomicInteger(0)
+
+        class Phone(key: NostrKeys, reader: SandboxCardReader?) {
+            val scope = CoroutineScope(running + Dispatchers.Default)
+            val me = MessageIdentity()
+            val authed = SoftwareSigner().let { s -> api.Authed({ NostrKeys(key.exportSecret()) }, s, runBlocking { api.login(key, s, me = me) }, me = me) }
+            val line = RelayLine(me.keys)
+            val taken = java.util.concurrent.CopyOnWriteArrayList<String>()
+            lateinit var checkout: CheckoutController
+            val team = Colleagues(me, line, scope, { root.publicKeyHex }, { authed.devices() }, { !checkout.state.value.idle }, { checkout.takesCards })
+
+            init {
+                checkout = CheckoutController({ authed }, { reader ?: throw CardReadException("Nenhum leitor de cartão disponível neste aparelho. Use Pix.") },
+                    { (stan.incrementAndGet() % 1_000_000).toString().padStart(6, '0') }, scope, seen = { taken += it.id }, colleagues = team, readsCards = { reader != null })
+                scope.launch { team.stay(flowOf(authed.session.relays)) }
+            }
+
+            suspend fun <T : CheckoutState> until(what: Class<T>): T = what.cast(withTimeout(PATIENCE) { checkout.state.first { what.isInstance(it) || it is CheckoutState.Declined } })!!
+        }
+        val devKey = info["dev_card_key"]!!.jsonPrimitive.content.hexToBytes()
+        val counter = Phone(counterKey, null)
+        counter.authed.registerDevice(create(hallKey, at + 1, counterEntry, hallEntry))
+        val hall = Phone(hallKey, SandboxCardReader(devKey))
+        assertTrue("${counter.authed.session}", counter.authed.session.relays.single().startsWith("ws://"))
+        for (p in listOf(counter, hall)) {
+            p.team.know(p.authed.devices()) // as the app does at each login
+            withTimeout(PATIENCE) { p.line.up.first { it } }
+        }
+
+        // R$ 129,90 in three parcelas, then an amount for which the bank wants the PIN.
+        for ((amount, parcelas) in listOf(12_990L to 3, 25_065L to 1)) {
+            counter.checkout.set(Money(amount))
+            counter.checkout.charge()
+            val sheet = withTimeout(PATIENCE) { counter.checkout.state.first { it is CheckoutState.ChoosingMethod && it.phones.isNotEmpty() } } as CheckoutState.ChoosingMethod
+            assertEquals("Salão", sheet.phone?.name)
+            counter.checkout.choose(PayMethod.CREDIT, parcelas)
+            val asked = withTimeout(PATIENCE) { hall.team.request.first { it != null } }!!
+            assertEquals(Triple(Money(amount), parcelas, "Balcão"), Triple(asked.amount, asked.installments, asked.from))
+            hall.checkout.take(hall.team.accept()!!)
+            val here = hall.until(CheckoutState.Approved::class.java)
+            val there = counter.until(CheckoutState.Approved::class.java)
+            assertEquals(here.method, there.method)
+            assertEquals("signed a moment later", here.claimUrl, counter.checkout.receipt())
+            val pi = counter.authed.intent(there.intentId!!)
+            assertTrue("$pi", pi.sold && pi.amount == amount && (pi.installments?.count ?: 1) == parcelas)
+            assertEquals(pi.id, hall.taken.last())
+            assertEquals("a PIN makes one payment more", amount == 25_065L, pi.id != asked.payment)
+            for (p in listOf(counter, hall)) {
+                p.checkout.nextSale()
+                assertTrue(p.checkout.openSales.list.value.isEmpty())
+            }
+        }
+        assertTrue("the phone that asked wrote nothing down", counter.taken.isEmpty())
+
+        // Taken back while it waits for somebody there: both phones and the platform know.
+        counter.checkout.set(Money(700))
+        counter.checkout.charge()
+        counter.checkout.choose(PayMethod.DEBIT)
+        val asked = withTimeout(PATIENCE) { hall.team.request.first { it != null } }!!
+        counter.checkout.back()
+        withTimeout(PATIENCE) { hall.team.request.first { it == null } }
+        withTimeout(PATIENCE) { while (counter.authed.intent(asked.payment).status != "canceled") delay(50) }
+        running.cancel()
+    }
+
+    /**
      * The kill switch (docs/05 §2.4) with the versions the sandbox keeps stopped: a phone whose
      * reader was stopped goes on by Pix; one whose app was stopped finishes the sale it is in
      * and has to update.
@@ -306,7 +405,7 @@ class SandboxIntegrationTest {
         suspend fun until(ended: (CheckoutState) -> Boolean) = withTimeout(PATIENCE) { controller.state.first(ended) }
         listOf(1, 5, 0, 0).forEach(controller::digit)
         controller.charge()
-        val pixOnly = CheckoutState.ChoosingMethod(Money(1_500), listOf(PayMethod.PIX), cardsOff = true)
+        val pixOnly = CheckoutState.ChoosingMethod(Money(1_500), listOf(PayMethod.PIX), cardsOff = true, here = false)
         assertEquals(pixOnly, controller.state.value)
         controller.choose(PayMethod.CREDIT)
         assertEquals(pixOnly, controller.state.value)
@@ -511,7 +610,7 @@ class SandboxIntegrationTest {
         alone.see(found)
         val byCode = alone.state.value as CheckoutState.Approved
         assertEquals(sale["id"]!!.jsonPrimitive.content, byCode.intentId)
-        assertTrue(byCode.amount == Money(4_500) && byCode.claimUrl!!.contains("#k="))
+        assertTrue(byCode.amount == Money(4_500) && "#k=" in alone.receipt())
         val here = java.time.LocalDate.parse(before.date)
         assertEquals(1_250L, journal.cashNotCounted(here, here).gross)
 
@@ -616,4 +715,8 @@ class SandboxIntegrationTest {
         root.wipe()
         cashier.wipe()
     }
+
+    /** The receipt's link on the screen of a sale: the platform signs it a moment after it says that the sale is paid. */
+    private suspend fun CheckoutController.receipt(): String =
+        (withTimeout(PATIENCE) { state.first { (it as? CheckoutState.Approved)?.claimUrl != null } } as CheckoutState.Approved).claimUrl!!
 }

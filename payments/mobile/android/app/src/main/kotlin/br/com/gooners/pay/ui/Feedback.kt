@@ -36,6 +36,12 @@ class Feedback(private val context: Context, private val settings: Settings) {
         play(Tone.DECLINED)
     }
 
+    /** Another phone of the shop asks this one to take a card. */
+    fun asked(view: View) {
+        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        play(Tone.ASKED)
+    }
+
     /** Sound is a courtesy: when the phone cannot play one, the screen and the haptic still say what happened. */
     private fun play(tone: Tone, always: Boolean = false) {
         val ringing = context.getSystemService(AudioManager::class.java)?.ringerMode == AudioManager.RINGER_MODE_NORMAL

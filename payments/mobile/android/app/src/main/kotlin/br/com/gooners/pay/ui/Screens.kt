@@ -101,6 +101,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -134,6 +135,8 @@ import br.com.gooners.pay.core.auth.ShopPhone
 import br.com.gooners.pay.core.checkout.CheckoutState
 import br.com.gooners.pay.core.checkout.OpenSale
 import br.com.gooners.pay.core.nostr.Bech32
+import br.com.gooners.pay.core.remote.Asked
+import br.com.gooners.pay.core.remote.CardPhone
 import br.com.gooners.pay.core.sandbox.SandboxCardReader
 import br.com.gooners.pay.core.sandbox.TestCardChoice
 import com.journeyapps.barcodescanner.ScanContract
@@ -175,6 +178,35 @@ fun AppRoot(vm: MainViewModel, bright: Boolean = false) {
             }
         }
     }
+    val asked by vm.colleagues.request.collectAsStateWithLifecycle()
+    asked?.takeIf { screen == Screen.Home && !stopped }?.let { AskedDialog(it, vm.feedback, vm::takeAsked, vm.colleagues::refuse) }
+    val sale by vm.checkout.state.collectAsStateWithLifecycle()
+    val view = LocalView.current
+    val awake = sale.waits || asked != null
+    DisposableEffect(awake) {
+        view.keepScreenOn = awake
+        onDispose { view.keepScreenOn = false }
+    }
+}
+
+/** Another phone of the shop asks this one to take a card (docs/05 §2.11). Only its two buttons answer. */
+@Composable
+private fun AskedDialog(a: Asked, feedback: Feedback, take: () -> Unit, refuse: () -> Unit) {
+    val view = LocalView.current
+    LaunchedEffect(a.payment) { feedback.asked(view) }
+    AlertDialog(
+        onDismissRequest = {},
+        title = { Text(Wording.asks(a.from)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Amount(a.amount)
+                Text(if (a.installments > 1) "Crédito em ${a.installments}×" else a.method.label, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                a.display?.let { Hint(it) }
+            }
+        },
+        confirmButton = { PrimaryButton("Cobrar", onClick = take) },
+        dismissButton = { TextButton(refuse, Modifier.fillMaxWidth(), border = controlBorder) { Text("Agora não") } },
+    )
 }
 
 /**
@@ -454,7 +486,10 @@ private fun ChargeTab(vm: MainViewModel) {
                 vm.testCards?.let { TestCardPicker(it) }
                 Spacer(Modifier.weight(1f))
                 var parcelas by remember(s.amount) { mutableIntStateOf(1) }
-                if (PayMethod.CREDIT in s.methods) InstallmentPicker(s.amount, parcelas) { parcelas = it }
+                if (PayMethod.CREDIT in s.methods) {
+                    if (s.phones.isNotEmpty()) PhonePicker(s, co::cardOn)
+                    InstallmentPicker(s.amount, parcelas) { parcelas = it }
+                }
                 // The last method first, under the thumb, and the only filled button (docs/06 §5).
                 s.methods.forEachIndexed { i, m ->
                     val label = when (m) {
@@ -466,7 +501,7 @@ private fun ChargeTab(vm: MainViewModel) {
                 }
                 if (s.offline) Hint(Wording.OFFLINE_SHEET)
                 if (s.cardsOff) {
-                    Hint(Wording.CARDS_OFF)
+                    Hint(if (s.phones.isEmpty()) Wording.CARDS_OFF else Wording.CARDS_OFF_HERE)
                     UpdateButton { label, open -> SecondaryButton(label, onClick = open) }
                 }
                 if (!s.offline) TextButton({ vm.writeLink(s.amount) }, Modifier.fillMaxWidth(), border = controlBorder) { Text("Mandar um link de pagamento") }
@@ -478,6 +513,16 @@ private fun ChargeTab(vm: MainViewModel) {
                 TextButton(co::back, Modifier.fillMaxWidth(), border = controlBorder) { Text("Cancelar") }
             }
             is CheckoutState.WaitingForCard, is CheckoutState.Authorizing -> Unit // CardScreen
+            is CheckoutState.Handed -> {
+                Amount(s.amount)
+                Spacer(Modifier.height(32.dp))
+                CircularProgressIndicator(Modifier.size(64.dp))
+                Text(s.phone, style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
+                Text(Wording.handed(s.answer), textAlign = TextAlign.Center, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                Spacer(Modifier.weight(1f))
+                // Once the card was read there the sale cannot be called off, and nobody has to wait here for its end.
+                if (s.answer.sent) SecondaryButton("Nova venda", onClick = co::nextSale) else TextButton(co::back, Modifier.fillMaxWidth(), border = controlBorder) { Text("Cancelar") }
+            }
             is CheckoutState.Checking -> {
                 Waiting(s.amount, "Conferindo a venda…", if (s.unanswered) Wording.UNANSWERED else Wording.CHECKING)
                 Spacer(Modifier.weight(1f))
@@ -632,6 +677,16 @@ private fun QuickAmounts(set: (Money) -> Unit) = Row(horizontalArrangement = Arr
     }
 }
 
+/** Which phone of the shop takes the card (docs/05 §2.11). */
+@Composable
+private fun PhonePicker(s: CheckoutState.ChoosingMethod, onSelect: (CardPhone?) -> Unit) {
+    Text(Wording.CARD_ON, style = MaterialTheme.typography.labelLarge, modifier = Modifier.fillMaxWidth())
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (s.here) ChoiceChip(s.phone == null, { onSelect(null) }, label = { Text(Wording.THIS_PHONE) })
+        s.phones.forEach { p -> ChoiceChip(s.phone == p, { onSelect(p) }, label = { Text(p.name) }) }
+    }
+}
+
 /** Parcelas: 1× unless the cashier taps another, and only for credit (docs/06 §5). */
 @Composable
 private fun InstallmentPicker(amount: Money, selected: Int, onSelect: (Int) -> Unit) {
@@ -725,7 +780,9 @@ private fun ColumnScope.DeclinedView(s: CheckoutState.Declined, co: CheckoutCont
         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive })
     Amount(s.amount, modifier = Modifier.offset { IntOffset(shake.value.dp.roundToPx(), 0) })
     Text(s.message, textAlign = TextAlign.Center)
+    s.from?.let { Hint(Wording.tryThere(it)) }
     Spacer(Modifier.weight(1f))
+    if (s.from != null) return PrimaryButton("Voltar ao teclado", onClick = co::nextSale)
     PrimaryButton("Tentar de novo", onClick = co::back)
     TextButton(co::nextSale, Modifier.fillMaxWidth(), border = controlBorder) { Text("Nova venda") }
 }

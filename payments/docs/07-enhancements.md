@@ -386,7 +386,7 @@ Levels: device low below 400, medium below 750, high from 750; server low below 
 |-----------|-------|
 | Receipts the customer owns, verifiable offline, with no app or account | [03 §3](03-nostr-layer.md#3-receipts) |
 | Publicly anchored settlement statements | [03 §6](03-nostr-layer.md#6-verifiable-settlement-transparency-log) |
-| One checkout, any acceptance device (tap, BLE reader, a colleague's phone) | [05 §3.2](05-mobile.md#32-acceptance-modes-and-fallback) |
+| One checkout, any acceptance device (tap, BLE reader, a colleague's phone) | [05 §3.2](05-mobile.md#32-acceptance-modes-and-fallback), [05 §2.11](05-mobile.md#211-a-card-on-another-phone-of-the-shop) |
 | Expected-margin routing that raises approval rates | [01 §6](01-acquiring-engine.md#6-smart-transaction-routing) |
 | Split payments and sub-ledgers for partners, settled atomically | [02 §6](02-api-reference.md#6-accounts-sub-ledgers-and-transfers) |
 | No password anywhere, so password phishing has nothing to steal | [03 §4.3](03-nostr-layer.md#43-logins) |

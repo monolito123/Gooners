@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   testKey, det, signEvent, giftWrap, canonicalJson, mth, auditPath, statementLeafData,
-  bytesToHex, hexToBytes, sha256, utf8ToBytes, iso, fee, message,
+  bytesToHex, hexToBytes, sha256, utf8ToBytes, iso, fee, message, vouch,
 } from './lib.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -23,6 +23,8 @@ const K = {
   ios: testKey('merchant-device-ios'),
   claim1: testKey('customer-claim-1'),
   owner: testKey('merchant-owner'), // the owner's own Nostr address, where the merchant is told things
+  messageAndroid: testKey('message-android'), // what each app made when it started, to talk to the shop's other phones (03 §4.6)
+  messageIos: testKey('message-ios'),
 };
 write('keys.json', {
   warning: 'PUBLIC TEST KEYS. Secret key = SHA-256("goonerspay-spec/test-key/" + role). Never use for anything real.',
@@ -73,10 +75,18 @@ const profile = signEvent(
 );
 write('17711-merchant-profile.json', profile);
 
+// ---------- the message keys of the shop's phones (03 §4.6), each vouched for by its device key at the last login ----------
+const DAY_END = iso(T0 + 60000); // both apps started, and logged in, that morning
+const PHONES = {
+  android: { message: K.messageAndroid, role: 'message-android', key: vouch(K.android, K.messageAndroid.pk, DAY_END, 'message-android') },
+  ios: { message: K.messageIos, role: 'message-ios', key: vouch(K.ios, K.messageIos.pk, DAY_END, 'message-ios') },
+};
+
 // ---------- 27235 NIP-98 login (device-signed) ----------
 const loginBody = JSON.stringify({
   dpop_jwk: { kty: 'EC', crv: 'P-256', x: 'f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU', y: 'x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0' },
   device_id: 'dev_01JB9A2B3C4D5E6F7G8H9J0K1M',
+  message_key: PHONES.android.key,
 });
 const nip98 = signEvent(
   {
@@ -145,19 +155,22 @@ const payReq = signEvent(
 );
 write('7710-payment-request.json', payReq);
 
-// ---------- 27710 remote charge (iPad → Android terminal, ephemeral, gift-wrapped as 21059) ----------
-const remote = signEvent(
-  {
-    kind: 27710,
-    created_at: T0 - 25,
-    tags: [['p', K.android.pk], ['merchant', K.root.pk]],
-    content: canonicalJson({ v: 1, action: 'charge', payment_intent_id: 'pi_01JBK3Z9Y8X7W6V5T4S3R2Q1P0', amount: { value: 12990, currency: 'BRL', exponent: 2 }, display: 'Mesa 4', ttl_s: 120 }),
-  },
-  K.ios,
-  'remote-charge',
-);
-const remoteWrapped = giftWrap(remote, K.ios, K.android.pk, 'remote-charge', { wrapKind: 21059 });
-write('27710-remote-charge.json', { inner: remote, ...remoteWrapped, recipient: 'merchant-device-android' });
+// ---------- 27710 a card sale on another phone of the shop (iPad → Android, ephemeral, gift-wrapped as 21059) ----------
+const between = (from, to, at, label, content) => {
+  const inner = signEvent(
+    {
+      kind: 27710,
+      created_at: at,
+      tags: [['p', PHONES[to].message.pk], ['merchant', K.root.pk], ['device', K[from].pk, PHONES[from].key.expires_at, PHONES[from].key.sig]],
+      content: canonicalJson({ v: 1, payment_intent_id: 'pi_01JBK3Z9Y8X7W6V5T4S3R2Q1P0', amount: { value: 12990, currency: 'BRL', exponent: 2 }, ttl_s: 20, ...content }),
+    },
+    PHONES[from].message,
+    label,
+  );
+  return { inner, ...giftWrap(inner, PHONES[from].message, PHONES[to].message.pk, label, { wrapKind: 21059 }), recipient: PHONES[to].role };
+};
+write('27710-remote-charge.json', between('ios', 'android', T0 - 25, 'remote-charge', { action: 'charge', method: 'credit', display: 'Mesa 4' }));
+write('27710-remote-charge-status.json', between('android', 'ios', T0 - 9, 'remote-charge-status', { action: 'status', state: 'charging' }));
 
 // ---------- 7714 terminal journal (device-signed, hash-chained) ----------
 const journalPrevId = bytesToHex(det('journal-prev')); // stands in for seq 411's event id

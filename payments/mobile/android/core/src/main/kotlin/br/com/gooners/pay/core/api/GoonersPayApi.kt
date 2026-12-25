@@ -7,6 +7,7 @@ import br.com.gooners.pay.core.journal.Journal
 import br.com.gooners.pay.core.journal.JournalStatus
 import br.com.gooners.pay.core.nostr.Event
 import br.com.gooners.pay.core.nostr.NostrKeys
+import br.com.gooners.pay.core.remote.MessageIdentity
 import br.com.gooners.pay.core.sha256
 import br.com.gooners.pay.core.toHex
 import kotlinx.coroutines.Dispatchers
@@ -150,11 +151,20 @@ class GoonersPayApi(
     suspend fun enroll(code: String, body: DeviceCreate): Device =
         send("POST", "/v1/enrollment", json.encodeToString(DeviceCreate.serializer(), body), mapOf("Authorization" to "Enrollment $code"), Device.serializer())
 
-    /** POST /v1/auth/nostr: the body is sent exactly as its hash was signed. */
-    suspend fun login(device: NostrKeys, dpop: P256Signer, deviceId: String? = null, attestation: JsonObject? = null, within: Long? = null): Session {
-        val body = json.encodeToString(LoginBody.serializer(), LoginBody(dpop.publicJwk, deviceId, attestation))
+    /**
+     * POST /v1/auth/nostr: the body is sent exactly as its hash was signed. While it is unlocked the
+     * device key also vouches for [me], this app among the shop's phones (docs/03 §4.6).
+     */
+    suspend fun login(
+        device: NostrKeys, dpop: P256Signer, deviceId: String? = null, attestation: JsonObject? = null, within: Long? = null, me: MessageIdentity? = null,
+    ): Session {
+        val vouched = me?.vouch(device, clock.now())
+        val body = json.encodeToString(LoginBody.serializer(), LoginBody(dpop.publicJwk, deviceId, attestation, vouched?.key))
         val event = Nip98.event(device, "POST", "$baseUrl/v1/auth/nostr", body.toByteArray(Charsets.UTF_8), clock.now())
-        return send("POST", "/v1/auth/nostr", body, mapOf("Authorization" to Nip98.header(event)), Session.serializer(), within = within).also { version?.loggedIn(it) }
+        return send("POST", "/v1/auth/nostr", body, mapOf("Authorization" to Nip98.header(event)), Session.serializer(), within = within).also {
+            version?.loggedIn(it)
+            if (vouched != null) me.accepted(vouched)
+        }
     }
 
     /**
@@ -182,6 +192,8 @@ class GoonersPayApi(
         private val integrity: IntegrityTokens? = null,
         /** The terminal host, once the terminal holds its certificate: card sales go there. */
         private val terminal: () -> TerminalLink? = { null },
+        /** This app among the shop's phones; each login vouches for it anew. */
+        private val me: MessageIdentity? = null,
     ) {
         private val mutex = Mutex()
         @Volatile var session: Session = initial
@@ -196,7 +208,7 @@ class GoonersPayApi(
                 val key = deviceKey()
                 try {
                     runCatching { onKey(key) }
-                    session = login(key, dpop, session.deviceId, within = within)
+                    session = login(key, dpop, session.deviceId, within = within, me = me)
                 } finally {
                     key.wipe()
                 }

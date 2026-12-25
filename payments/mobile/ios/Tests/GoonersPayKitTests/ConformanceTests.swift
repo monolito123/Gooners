@@ -21,6 +21,18 @@ final class ConformanceTests: XCTestCase {
         struct Card: Decodable { var key, ksn, nonce, plaintext, ciphertextBase64, format: String }
         struct Code: Decodable { var code: String; var dynamic: Bool; var amount: String?; var merchantName: String; var url: String?; var key: String? }
         struct Amount: Decodable { var centavos: Int64; var display: String }
+        struct Text: Decodable { var conversationKey: String?; var secretA, secretB: String?; var nonce, plaintext, payload: String }
+        struct Pair: Decodable { var secretA, publicA, secretB, publicB, conversationKey: String }
+        struct Texts: Decodable { var standard: Text; var pair: Pair; var valid: [Text]; var invalid: [String: String]; var notAKey: [String] }
+        struct Vouched: Decodable { var deviceRole, secret, aux: String; var until: Int64; var messageKey: MessageKey }
+        struct Says: Decodable {
+            struct Value: Decodable { var value: Int64 }
+            var action, paymentIntentId: String
+            var amount: Value
+            var installments: Int64?
+            var method, display, state, goesOnAs: String?
+        }
+        struct Charge: Decodable { var from, to, aux: String; var says: Says; var event, wrap: NostrEvent }
         var bip340: [Bip340]
         var testKeys: [TestKey]
         var events: [Signed]
@@ -32,6 +44,9 @@ final class ConformanceTests: XCTestCase {
         var devCard: Card
         var brcode: [Code]
         var money: [Amount]
+        var nip44: Texts
+        var messageKeys: [Vouched]
+        var remoteCharges: [Charge]
     }
 
     static let v: Vectors = {
@@ -230,6 +245,116 @@ final class ConformanceTests: XCTestCase {
             XCTAssertEqual(p.event, try PublicEvents.profile(p.profile, at: p.event.createdAt).signed(by: root, aux: Data(hex: p.aux)!))
         }
         XCTAssertTrue(x.links.count >= 4 && x.profiles.count >= 2)
+    }
+
+    func testTextsForOneOtherKey() throws {
+        // RFC 8439 §2.4.2.
+        let plain = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
+        XCTAssertEqual("6e2e359a2568f98041ba0728dd0d6981e97e7aec1d4360c20a27afccfd9fae0bf91b65c5524733ab8f593dabcd62b3571639d624e65152ab8f530c359f0861d8" +
+            "07ca0dbf500d6a6156a38e088a22b65e52bc514d16ccf806818ce91ab77937365af90bbf74a35be6b40b8eedf2785e42874d",
+            ChaCha20.xor(key: Data((0..<32).map { UInt8($0) }), nonce: Data(hex: "000000000000004a00000000")!, Data(plain.utf8), counter: 1).hex)
+
+        let x = v.nip44
+        let a = try NostrKeys(secret: Data(hex: x.pair.secretA)!), b = try NostrKeys(secret: Data(hex: x.pair.secretB)!)
+        let key = try Nip44.conversationKey(a, x.pair.publicB)
+        XCTAssertEqual(x.pair.conversationKey, key.hex)
+        XCTAssertEqual(x.pair.conversationKey, try Nip44.conversationKey(b, x.pair.publicA).hex)
+        let first = try Nip44.conversationKey(NostrKeys(secret: Data(hex: x.standard.secretA!)!), NostrKeys(secret: Data(hex: x.standard.secretB!)!).publicKeyHex)
+        XCTAssertEqual(x.standard.conversationKey, first.hex)
+        for (k, t) in x.valid.map({ (key, $0) }) + [(first, x.standard)] {
+            XCTAssertEqual(t.payload, try Nip44.encrypt(t.plaintext, key: k, nonce: Data(hex: t.nonce)!))
+            XCTAssertEqual(t.plaintext, try Nip44.decrypt(t.payload, key: k))
+        }
+        for (why, payload) in x.invalid { XCTAssertThrowsError(try Nip44.decrypt(payload, key: key), why) }
+        for k in x.notAKey { XCTAssertThrowsError(try Nip44.conversationKey(a, k)) }
+        XCTAssertTrue(x.valid.count >= 9 && x.invalid.count >= 10 && x.notAKey.count >= 2)
+        XCTAssertThrowsError(try Nip44.encrypt("", key: key))
+        XCTAssertThrowsError(try Nip44.encrypt(String(repeating: "x", count: 65_536), key: key))
+        let longest = String(repeating: "x", count: 65_535)
+        XCTAssertEqual(longest, try Nip44.decrypt(Nip44.encrypt(longest, key: key), key: key))
+        XCTAssertNotEqual(try Nip44.encrypt("a", key: key), try Nip44.encrypt("a", key: key), "each text has a nonce of its own")
+    }
+
+    func testADeviceKeyVouchesForAMessageKey() throws {
+        let now: Int64 = 1_793_295_730 // 2026-10-29T17:42:10Z, when the examples were written
+        XCTAssertEqual(2, v.messageKeys.count)
+        for x in v.messageKeys {
+            let device = try key(x.deviceRole), of = device.publicKeyHex, k = x.messageKey
+            XCTAssertEqual(k, try MessageKey.sign(device, pubkey: NostrKeys(secret: Data(hex: x.secret)!).publicKeyHex, until: x.until, aux: Data(hex: x.aux)!))
+            XCTAssertTrue(k.vouched(by: of, now: now))
+            XCTAssertTrue(k.vouched(by: of, now: x.until - MessageKey.life - 120), "clocks may be two minutes apart")
+            func but(_ f: (inout MessageKey) -> Void) -> Bool {
+                var k = k
+                f(&k)
+                return k.vouched(by: of, now: now)
+            }
+            let wrong = [
+                "over": k.vouched(by: of, now: x.until),
+                "for more than a day": k.vouched(by: of, now: x.until - MessageKey.life - 121),
+                "another phone's": k.vouched(by: NostrKeys.generate().publicKeyHex, now: now),
+                "another key": but { $0.pubkey = of },
+                "a later end": but { $0.expiresAt = "2026-10-30T10:22:11Z" },
+                "an end written otherwise": but { $0.expiresAt = "2026-10-30T10:22:10+00:00" },
+                "no date": but { $0.expiresAt = "2026-02-30T10:22:10Z" },
+                "capital letters": but { $0.sig = $0.sig.uppercased() },
+                "no signature": but { $0.sig = "" },
+            ]
+            for (why, yes) in wrong { XCTAssertFalse(yes, why) }
+        }
+    }
+
+    func testPhonesUnderstandEachOther() throws {
+        var phones: [String: (keys: NostrKeys, word: MessageIdentity.Vouched)] = [:]
+        for x in v.messageKeys {
+            phones[String(x.deviceRole.dropFirst("merchant-device-".count))] =
+                try (NostrKeys(secret: Data(hex: x.secret)!), .init(device: key(x.deviceRole).publicKeyHex, key: x.messageKey))
+        }
+        let root = try key("merchant-root").publicKeyHex
+        XCTAssertEqual(5, v.remoteCharges.count)
+        for x in v.remoteCharges {
+            let (sender, word) = try XCTUnwrap(phones[x.from]), reader = try XCTUnwrap(phones[x.to]).keys
+            let (inner, wrap, at) = (x.event, x.wrap, x.event.createdAt)
+            XCTAssertEqual(inner, GiftWrap.open(wrap, reader))
+            let heard = try XCTUnwrap(ChargeMessage.read(inner, root: root, now: at)), m = heard.message
+            XCTAssertEqual([sender.publicKeyHex, word.device], [heard.key, heard.device])
+            XCTAssertEqual([x.says.action, x.says.paymentIntentId, x.says.method, x.says.display, x.says.state, x.says.goesOnAs],
+                           [m.action.rawValue, m.payment, m.method?.rawValue, m.display, m.state?.rawValue, m.goesOnAs])
+            XCTAssertEqual([x.says.amount.value, x.says.installments], [m.amount.value, m.installments])
+            // Written here, it is the same event; wrapped here, the other phone reads it.
+            XCTAssertEqual(inner, try m.event(to: reader.publicKeyHex, root: root, from: sender, vouched: word, at: at, aux: Data(hex: x.aux)!))
+            let mine = try GiftWrap.wrap(inner, author: sender, to: reader.publicKeyHex)
+            XCTAssertEqual(inner, GiftWrap.open(mine, reader))
+            XCTAssertFalse([sender.publicKeyHex, reader.publicKeyHex].contains(mine.pubkey), "a key used once")
+
+            // Nobody else opens it, and nothing in it can be changed on the way.
+            func but(_ e: NostrEvent, _ f: (inout NostrEvent) -> Void) -> NostrEvent {
+                var e = e
+                f(&e)
+                return e
+            }
+            XCTAssertNil(GiftWrap.open(wrap, sender))
+            XCTAssertNil(GiftWrap.open(but(wrap) { $0.createdAt += 1 }, reader))
+            XCTAssertNil(GiftWrap.open(try but(wrap) { $0.kind = 1059 }.signed(by: sender), reader))
+            // Sealed by somebody else, a phone's signed message is not a message of theirs.
+            XCTAssertNil(GiftWrap.open(try GiftWrap.wrap(inner, author: .generate(), to: reader.publicKeyHex), reader))
+
+            // It is for this shop, by a phone whose device key says so, and for now.
+            XCTAssertNil(ChargeMessage.read(inner, root: reader.publicKeyHex, now: at))
+            XCTAssertNil(ChargeMessage.read(inner, root: "", now: at))
+            XCTAssertNil(ChargeMessage.read(try but(inner) { $0.kind = 1 }.signed(by: sender), root: root, now: at))
+            XCTAssertNil(ChargeMessage.read(try inner.signed(by: .generate()), root: root, now: at))
+            XCTAssertNil(ChargeMessage.read(try but(inner) { $0.tags.removeLast() }.signed(by: sender), root: root, now: at))
+            XCTAssertNotNil(ChargeMessage.read(inner, root: root, now: at + 140))
+            XCTAssertNil(ChargeMessage.read(inner, root: root, now: at + 141))
+            XCTAssertNotNil(ChargeMessage.read(inner, root: root, now: at - 120))
+            XCTAssertNil(ChargeMessage.read(inner, root: root, now: at - 121))
+            for never in [Int64.max, .min, .min + 1] { XCTAssertNil(ChargeMessage.read(try but(inner) { $0.createdAt = never }.signed(by: sender), root: root, now: at)) }
+            for (from, to) in [("pi_01JBK3Z9Y8X7W6V5T4S3R2Q1P0", "pi_01JBK3Z9Y8X7W6V5T4S3R2Q1P/../x"), ("\"v\":1", "\"v\":2"), ("\"action\"", "\"acts\""),
+                               ("\"currency\":\"BRL\",", ""), ("\"ttl_s\":20,", ""), (",\"v\":1", "")] {
+                XCTAssertTrue(inner.content.contains(from), from)
+                XCTAssertNil(ChargeMessage.read(try but(inner) { $0.content = $0.content.replacingOccurrences(of: from, with: to) }.signed(by: sender), root: root, now: at), to)
+            }
+        }
     }
 
     /// A standing payout is described in the sentence the platform writes to the merchant.

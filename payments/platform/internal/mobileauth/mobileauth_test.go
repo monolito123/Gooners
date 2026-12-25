@@ -42,11 +42,15 @@ func TestSpecLoginExample(t *testing.T) {
 		t.Fatalf("spec example: %v", err)
 	}
 	var body struct {
-		DPoPJWK JWK `json:"dpop_jwk"`
+		DPoPJWK    JWK        `json:"dpop_jwk"`
+		MessageKey MessageKey `json:"message_key"`
 	}
 	_ = json.Unmarshal([]byte(ex.RequestBody), &body)
 	if _, err := body.DPoPJWK.PublicKey(); err != nil {
 		t.Fatalf("the example's DPoP key: %v", err)
+	}
+	if err := body.MessageKey.Verify(ev.PubKey, at); err != nil {
+		t.Fatalf("the example's message key: %v", err)
 	}
 	for name, check := range map[string]func() error{
 		"too old": func() error {

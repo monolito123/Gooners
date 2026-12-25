@@ -73,6 +73,9 @@ class Settings(context: Context) {
         override var last: PayMethod?
             get() = prefs.getString("last_method", null)?.let { n -> PayMethod.entries.firstOrNull { it.name == n } }
             set(v) = prefs.edit { if (v == null) remove("last_method") else putString("last_method", v.name) }
+        override var phone: String?
+            get() = prefs.getString("card_phone", null)
+            set(v) = prefs.edit { if (v == null) remove("card_phone") else putString("card_phone", v) }
     }
 
     /** The approval tone plays even in silent mode: a busy counter often needs it (docs/06 §7). */

@@ -19,10 +19,13 @@ public enum PayMethod: String, Sendable, CaseIterable, Codable {
 /// Remembers the last method, so the sheet puts it first and a long press repeats it (docs/06 §5).
 @MainActor public protocol MethodMemory: AnyObject {
     var last: PayMethod? { get set }
+    /// The shop's phone that took the last card handed over, by its device key: a phone that reads no card itself starts with it.
+    var phone: String? { get set }
 }
 
 @MainActor public final class InMemoryMethods: MethodMemory {
     public var last: PayMethod?
+    public var phone: String?
     public init(_ last: PayMethod? = nil) { self.last = last }
 }
 
@@ -66,18 +69,45 @@ public struct Sale: Sendable, Equatable {
     public var note: String?
 }
 
+/// What the method sheet offers.
+public struct MethodSheet: Sendable, Equatable {
+    public var amount: Money
+    /// The last method first.
+    public var methods: [PayMethod]
+    /// This version may not take cards (AppVersion).
+    public var cardsOff: Bool
+    /// The phone has no session, so only what works without one is here.
+    public var offline: Bool
+    /// The shop's other phones that can take the card, and the one it goes to: nil is this one, when it
+    /// is `here`, that is, takes cards itself.
+    public var phones: [CardPhone]
+    public var phone: CardPhone?
+    public var here: Bool
+
+    public init(_ amount: Money, methods: [PayMethod], cardsOff: Bool = false, offline: Bool = false, phones: [CardPhone] = [], phone: CardPhone? = nil, here: Bool = true) {
+        self.amount = amount
+        self.methods = methods
+        self.cardsOff = cardsOff
+        self.offline = offline
+        self.phones = phones
+        self.phone = phone
+        self.here = here
+    }
+}
+
 /// What the checkout screen shows (docs/05 §3.3). Every state is a value tests can compare.
 public enum CheckoutState: Sendable, Equatable {
     /// The keypad. repeat is the method a long press on Cobrar starts.
     case entering(Money, repeat: PayMethod? = nil)
-    /// The method sheet, the last method first. cardsOff: this version may not take cards (AppVersion).
-    /// offline: the phone has no session, so only what works without one is here.
-    case choosingMethod(Money, methods: [PayMethod], cardsOff: Bool = false, offline: Bool = false)
+    case choosingMethod(MethodSheet)
     /// The sale is being opened at the platform; a second tap on the sheet finds nothing to start.
     case preparing(Money)
     /// pin: the bank asked for the card's PIN, so the customer taps again and types it.
     case waitingForCard(Money, readerName: String, pin: Bool = false)
     case authorizing(Money)
+    /// Another phone of the shop takes the card (docs/05 §2.11) and says how it goes there. How the
+    /// sale ends is what the platform says of its payment.
+    case handed(Money, phone: String, answer: Answer = Answer())
     /// The card was sent and no answer came: the app asks the platform what became of the sale.
     /// unanswered: it has not said for a while, and the cashier may go on (Wording.unanswered).
     case checking(Money, unanswered: Bool = false)
@@ -93,7 +123,8 @@ public enum CheckoutState: Sendable, Equatable {
     case undoing(Money)
     /// The outcome of "Cancelar venda"; when it failed, sale is the sale to try again.
     case cancelled(Money, done: Bool, message: String, sale: Sale?)
-    case declined(Money, message: String)
+    /// from: the phone of the shop whose sale this one took. To try again is up to that phone.
+    case declined(Money, message: String, from: String? = nil)
     /// The customer has sent the crypto payment: the network confirms it, then the coins are sold
     /// (step, docs/02 §11.1). The screen follows it, and the cashier may go on: the keypad does then.
     case arriving(Money, step: String, offline: Bool = false)
@@ -103,9 +134,10 @@ public enum CheckoutState: Sendable, Equatable {
 
     public var amount: Money {
         switch self {
-        case let .entering(m, _), let .choosingMethod(m, _, _, _), let .preparing(m), let .waitingForCard(m, _, _), let .authorizing(m),
+        case let .entering(m, _), let .preparing(m), let .waitingForCard(m, _, _), let .authorizing(m), let .handed(m, _, _),
              let .checking(m, _), let .pixQR(m, _, _, _), let .staticQR(m, _, _), let .cryptoQR(m, _, _), let .undoing(m), let .cancelled(m, _, _, _),
-             let .declined(m, _), let .arriving(m, _, _), let .reviewing(m, _): m
+             let .declined(m, _, _), let .arriving(m, _, _), let .reviewing(m, _): m
+        case let .choosingMethod(s): s.amount
         case let .approved(s): s.amount
         }
     }
@@ -115,6 +147,14 @@ public enum CheckoutState: Sendable, Equatable {
         switch self {
         case .entering, .choosingMethod, .declined, .arriving, .reviewing: true
         default: false
+        }
+    }
+
+    /// It waits for a card, a payment or an answer: the screen stays on.
+    public var waits: Bool {
+        switch self {
+        case .approved, .cancelled: false
+        default: !idle
         }
     }
 
@@ -166,12 +206,24 @@ public final class CheckoutController {
     private let answer: Duration
     /// Told of each payment this phone took, when it is approved and again when it is undone (Records).
     @ObservationIgnored private let seen: @MainActor (PaymentIntent) -> Void
+    /// The shop's other phones: they take a card for this one, and it for them.
+    @ObservationIgnored private let colleagues: Colleagues?
+    /// Whether this phone has a card reader.
+    @ObservationIgnored private let readsCards: @MainActor () -> Bool
     /// The sales that may have been paid without this phone knowing: the keypad shows them.
     public let openSales: OpenSales
     /// The open sale the screen follows.
     @ObservationIgnored private var onScreen: OpenSale?
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var autoTask: Task<Void, Never>?
+    @ObservationIgnored private var receiptTask: Task<Void, Never>?
+    /// The phone that takes the card of the sale on screen, and what it was asked.
+    @ObservationIgnored private var handedTo: (phone: CardPhone, asked: Asked)?
+    /// That sale as the other phone last said it stands, and the question to the platform about it.
+    @ObservationIgnored private var handedSale: OpenSale?
+    @ObservationIgnored private var asking: Task<PaymentIntent, Error>?
+    /// The sale of another phone that is on this screen, and what was being typed when it came: that is there again after it.
+    @ObservationIgnored private var taken: (sale: Colleagues.Taking, typed: Money)?
 
     /// sales keeps the sales without an end while the app is closed.
     public init(api: @escaping @MainActor () throws -> GoonersPayAPI.Authed, reader: @escaping @MainActor () throws -> CardReader,
@@ -181,7 +233,8 @@ public final class CheckoutController {
                 sales: SaleMemory = InMemorySales(), patience: Duration = .seconds(20),
                 clock: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970) },
                 connected: @escaping @MainActor () -> Bool = { true }, pixCode: @escaping @MainActor () -> PixCode? = { nil },
-                answer: Duration = GoonersPayAPI.answerTime, seen: @escaping @MainActor (PaymentIntent) -> Void = { _ in }) {
+                answer: Duration = GoonersPayAPI.answerTime, seen: @escaping @MainActor (PaymentIntent) -> Void = { _ in },
+                colleagues: Colleagues? = nil, readsCards: @escaping @MainActor () -> Bool = { true }) {
         self.api = api
         self.reader = reader
         self.stan = stan
@@ -198,6 +251,8 @@ public final class CheckoutController {
         self.pixCode = pixCode
         self.answer = answer
         self.seen = seen
+        self.colleagues = colleagues
+        self.readsCards = readsCards
         openSales = OpenSales(api: api, memory: sales, poll: pixPoll, clock: clock)
         state = entering()
         openSales.start { [weak self] sale, pi in self?.endedElsewhere(sale, pi) }
@@ -210,12 +265,17 @@ public final class CheckoutController {
 
     private var cardsOff: Bool { version?.cardsOff == true }
 
+    /// Whether this phone takes cards now, its own sales' and the other phones'.
+    public var takesCards: Bool { !cardsOff && version?.mustUpdate != true && readsCards() }
+
+    private var cardPhones: [CardPhone] { connected() ? colleagues?.cardPhones ?? [] : [] }
+
     /// The methods this phone offers, the last one used first.
     public func methods() -> [PayMethod] {
         let online = connected()
         let all = PayMethod.allCases.filter {
             switch $0 {
-            case .credit, .debit: online && !cardsOff
+            case .credit, .debit: online && (!cardsOff || !cardPhones.isEmpty)
             case .pix: online || pixCode() != nil
             case .cash: journal() != nil
             case .crypto: online && cryptoOffer() != nil
@@ -231,6 +291,7 @@ public final class CheckoutController {
 
     /// A static code's entry names the payment it brought; a code nobody paid has none, and no result.
     private func logResult(_ sale: OpenSale, _ result: String, _ pi: PaymentIntent) {
+        if sale.handed { return } // the phone that took the card writes it down
         if !sale.byCode {
             var fields = ["payment_intent_id": sale.intentID, "result": result]
             fields["stan"] = sale.stan
@@ -263,6 +324,7 @@ public final class CheckoutController {
         logResult(sale, result, pi)
         openSales.done(sale.intentID)
         onScreen = nil
+        handedTo = nil
     }
 
     /// The screen goes on to something else. A QR code is given up, so that a payment that comes
@@ -270,6 +332,14 @@ public final class CheckoutController {
     private func leave() {
         guard let sale = onScreen else { return }
         onScreen = nil
+        if let (phone, asked) = handedTo {
+            handedTo = nil
+            let sent = if case let .handed(_, _, answer) = state { answer.sent } else { false }
+            if !sent {
+                colleagues?.callOff(phone, asked)
+                return openSales.giveUp(sale.intentID)
+            }
+        }
         if sale.isCard || openSales.step(sale.intentID) != nil { openSales.release(sale.intentID) } else { openSales.giveUp(sale.intentID) }
     }
 
@@ -290,7 +360,9 @@ public final class CheckoutController {
     public func see(_ sale: OpenSale) {
         guard case .entering = state, let end = openSales.list.first(where: { $0.intentID == sale.intentID })?.end else { return }
         openSales.done(sale.intentID)
-        if case .approved = end { state = end }
+        guard case let .approved(paid) = end else { return }
+        state = end
+        awaitReceipt(paid)
     }
 
     // MARK: the screen
@@ -307,9 +379,14 @@ public final class CheckoutController {
         }
     }
 
-    /// Tap 1: Cobrar opens the method sheet.
+    /// Tap 1: Cobrar opens the method sheet. Meanwhile the platform says which of the shop's phones are open now.
     public func charge() {
-        if case let .entering(m, _) = state, !m.isZero { state = choosing(m) }
+        guard case let .entering(m, _) = state, !m.isZero else { return }
+        state = choosing(m)
+        guard let colleagues else { return }
+        Task {
+            if await colleagues.refresh(), case let .choosingMethod(s) = state { state = choosing(s.amount, s.phone) }
+        }
     }
 
     /// A long press on Cobrar: the last method straight away, one tap in all.
@@ -319,28 +396,48 @@ public final class CheckoutController {
         choose(last)
     }
 
-    private func choosing(_ amount: Money) -> CheckoutState { .choosingMethod(amount, methods: methods(), cardsOff: cardsOff, offline: !connected()) }
+    private func choosing(_ amount: Money, _ chosen: CardPhone? = nil) -> CheckoutState {
+        let phones = cardPhones
+        let here = !cardsOff && readsCards()
+        let phone = phones.first { $0.device == chosen?.device } ?? (here ? nil : phones.first { $0.device == memory.phone } ?? phones.first)
+        return .choosingMethod(MethodSheet(amount, methods: methods(), cardsOff: cardsOff, offline: !connected(), phones: phones, phone: phone, here: here))
+    }
+
+    /// "Passar o cartão em": one of the shop's other phones, or this one when nil.
+    public func cardOn(_ phone: CardPhone?) {
+        guard case var .choosingMethod(s) = state, phone != nil || s.here else { return }
+        s.phone = phone
+        state = .choosingMethod(s)
+    }
 
     /// Tap 2: the method. Credit in parcelas when installments > 1.
     public func choose(_ method: PayMethod, installments: Int = 1) {
-        guard case let .choosingMethod(amount, _, _, _) = state else { return }
+        guard case let .choosingMethod(s) = state else { return }
         guard methods().contains(method) else {
-            state = choosing(amount) // cards went off since the sheet opened: it says so
+            state = choosing(s.amount, s.phone) // cards went off since the sheet opened: it says so
             return
         }
         memory.last = method
         switch method {
-        case .credit: card(.credit, installments: installments)
-        case .debit: card(.debit)
+        case .credit, .debit:
+            let application: EmvApplication = method == .credit ? .credit : .debit
+            if let phone = s.phone { hand(phone, application, installments) } else { card(application, installments: installments) }
         case .pix: pix()
         case .cash: cash()
         case .crypto: crypto()
         }
     }
 
+    /// What was being typed when another phone's sale took the screen.
+    private func takeTyped() -> Money? {
+        defer { taken = nil }
+        return taken?.typed
+    }
+
     public func back() {
         task?.cancel()
         leave()
+        if let typed = takeTyped() { return state = entering(typed) }
         switch state {
         // After .checking too: that sale may have been charged, so the next one starts afresh.
         case .checking, .approved, .undoing, .cancelled, .arriving, .reviewing: state = entering()
@@ -353,7 +450,7 @@ public final class CheckoutController {
         leave()
         autoTask?.cancel()
         risk.cleared()
-        state = entering()
+        state = entering(takeTyped() ?? .zero)
     }
 
     /// Re-reads the methods on offer (the merchant changed a setting); a sale in progress is left alone.
@@ -372,17 +469,39 @@ public final class CheckoutController {
 
     /// A sale's result. stays: it took a while, so it waits until the cashier has read it.
     private func show(_ end: CheckoutState, stays: Bool = false) {
-        guard case var .approved(shown) = end, !shown.held, !stays else {
-            state = end
+        guard case var .approved(shown) = end else {
+            state = if case let .declined(m, message, _) = end { .declined(m, message: message, from: taken?.sale.asked.from) } else { end }
             return
         }
+        defer { awaitReceipt(shown) }
+        guard !shown.held, !stays else { return state = end }
         shown.returnsIn = autoReturn
         state = .approved(shown)
         autoTask?.cancel()
-        autoTask = Task { [weak self, autoReturn, shown] in
+        autoTask = Task { [weak self, autoReturn, id = shown.intentID] in
             try? await Task.sleep(for: autoReturn)
-            guard let self, !Task.isCancelled, self.state == .approved(shown) else { return }
-            self.nextSale()
+            guard let self, !Task.isCancelled, case let .approved(s) = state, s.intentID == id, s.returnsIn != nil else { return }
+            nextSale()
+        }
+    }
+
+    /// The platform says that a sale is paid a moment before it has signed the receipt. The tick does not
+    /// wait for that: the customer's code comes onto the screen after it.
+    private func awaitReceipt(_ sale: Sale) {
+        receiptTask?.cancel()
+        guard sale.claimURL == nil, sale.paidWith != .cash else { return }
+        receiptTask = Task { [weak self, pixPoll, id = sale.intentID] in
+            var wait = pixPoll / 4
+            while true {
+                try? await Task.sleep(for: wait)
+                guard let self, !Task.isCancelled, case let .approved(s) = state, s.intentID == id else { return }
+                let url = await openSales.receipt(id)
+                if let url, case var .approved(s) = state, s.intentID == id {
+                    s.claimURL = url
+                    return state = .approved(s)
+                }
+                wait = min(wait * 2, OpenSales.maxWait)
+            }
         }
     }
 
@@ -446,72 +565,220 @@ public final class CheckoutController {
     }
 
     public func card(_ application: EmvApplication, installments: Int = 1) {
-        guard case let .choosingMethod(amount, _, _, _) = state else { return }
+        guard case let .choosingMethod(s) = state else { return }
+        state = .preparing(s.amount)
+        task = Task { await read(s.amount, application, Self.parcelas(application, installments)) }
+    }
+
+    private nonisolated static func parcelas(_ application: EmvApplication, _ count: Int) -> Installments? {
+        count > 1 && application == .credit ? Installments(count: count) : nil
+    }
+
+    private nonisolated static func label(_ parcelas: Installments?) -> String { parcelas.map { "\($0.count)×" } ?? "" }
+
+    /// Reads a card and has it charged: for a new payment, or for the one that another phone of the shop made.
+    private func read(_ amount: Money, _ application: EmvApplication, _ parcelas: Installments?, for given: PaymentIntent? = nil, _ taking: Colleagues.Taking? = nil) async {
+        var unused = given?.id // a payment no card was sent for
+        var sent = false
+        do {
+            let authed = try api()
+            guard let terminal = await authed.session.terminalId else { throw CardReadError("Este aparelho não tem terminal de cartão. Nenhum valor foi cobrado. Use Pix.") }
+            let r = try reader()
+            // The bank may ask for the card's PIN (pin_required). That sale is over, so the
+            // checkout starts one more on a new intent: the customer taps again and types the PIN.
+            var pin = false
+            while true {
+                let intent: PaymentIntent
+                if let given, !pin {
+                    intent = given
+                } else {
+                    intent = try await authed.createIntent(IntentCreate(amount: amount.centavos, channel: "card_present", description: given?.description, installments: parcelas))
+                }
+                unused = intent.id
+                try Task.checkCancellation()
+                state = .waitingForCard(amount, readerName: r.name, pin: pin)
+                taking?.says(.charging, goesOnAs: pin ? intent.id : nil)
+                let card = try await r.read(amount: amount, application: application, pin: pin)
+                try Task.checkCancellation()
+                let report = risk.tapped(amount)
+                state = .authorizing(amount)
+                let stanValue = stan.next()
+                let tap = try? journal()?.append("tap_started", fields: ["payment_intent_id": .string(intent.id), "amount": Journal.amount(amount),
+                                                                        "terminal_id": .string(terminal), "stan": .string(stanValue)])
+                let sale = open(OpenSale(intentID: intent.id, centavos: amount.centavos, method: application == .debit ? .debit : .credit,
+                                         at: clock(), label: Self.label(parcelas), stan: stanValue))
+                sent = true
+                taking?.says(.authorizing)
+                var asked: PaymentIntent? // what the platform said of it, when the answer was lost
+                let result: TerminalResult
+                do {
+                    result = try await authed.authorize(TerminalAuthorization(
+                        paymentIntentId: intent.id, terminalId: terminal, stan: stanValue, emvApplication: application.rawValue,
+                        localTime: Self.utcNow(), sred: Sred(format: card.format, ksn: card.ksn.isEmpty ? nil : card.ksn,
+                                                             ciphertext: card.ciphertext.base64EncodedString()),
+                        journalEventId: tap?.id, deviceRisk: DeviceRisk(score: Double(report.milli) / 1000, model: report.model, signals: report.signals),
+                        pin: card.pin.map { OnlinePIN(format: $0.format, ksn: $0.ksn, ciphertext: $0.block.base64EncodedString()) }))
+                } catch {
+                    try Task.checkCancellation()
+                    // No answer, or one that settles nothing: the customer may have been charged,
+                    // so the platform says what became of the sale (docs/02 §4.5).
+                    let refused = (error as? APIError).flatMap { (400..<500).contains($0.status) ? Self.refusal($0) : nil }
+                    let now = try await check(sale)
+                    asked = now
+                    result = Self.answer(now, refused: refused)
+                }
+                try Task.checkCancellation()
+                risk.result(result.status)
+                close(sale, Self.journalResult(result.status), asked ?? Self.paid(intent, result, debit: application == .debit))
+                // Once a PIN went with the card, asking again would only repeat the answer.
+                if result.status == "pin_required" && !pin && card.pin == nil {
+                    (pin, sent, unused) = (true, false, nil) // that payment is over, and the next one has no card yet
+                    continue
+                }
+                show(Self.cardEnd(sale, result), stays: asked != nil)
+                taking?.says(result.status == "approved" ? .approved : .declined)
+                return
+            }
+        } catch {
+            if !sent {
+                if taking?.calledOff != true { abandon(unused) } // else the phone that made it ends it
+                taking?.says(.ended)
+            }
+            fail(amount, Self.notCharged(error))
+        }
+    }
+
+    /// Why a card sale ended before anything was charged.
+    private static func notCharged(_ error: Error) -> String {
+        switch error {
+        case let e as CardReadError: e.message
+        case let e as APIError: refusal(e)
+        default: "Sem conexão com a goonersPAY. Nenhum valor foi cobrado. Confira a internet e tente de novo."
+        }
+    }
+
+    // MARK: a card on another phone of the shop (docs/05 §2.11)
+
+    /// Has `phone` take the card. This phone makes the payment, says who takes it, and follows it at the platform.
+    private func hand(_ phone: CardPhone, _ application: EmvApplication, _ installments: Int) {
+        guard case let .choosingMethod(s) = state, let team = colleagues else { return }
+        let amount = s.amount
+        memory.phone = phone.device
         state = .preparing(amount)
         task = Task {
-            var unused: String? // a payment no card was sent for
+            let parcelas = Self.parcelas(application, installments)
+            let made: PaymentIntent
             do {
-                let authed = try api()
-                guard let terminal = await authed.session.terminalId else {
-                    return fail(amount, "Este aparelho não tem terminal de cartão. Nenhum valor foi cobrado. Use Pix.")
-                }
-                let parcelas = installments > 1 && application == .credit ? Installments(count: installments) : nil
-                let r = try reader()
-                // The bank may ask for the card's PIN (pin_required). That sale is over, so the
-                // checkout starts one more on a new intent: the customer taps again and types the PIN.
-                var pin = false
-                while true {
-                    let intent = try await authed.createIntent(IntentCreate(amount: amount.centavos, channel: "card_present", installments: parcelas))
-                    unused = intent.id
-                    try Task.checkCancellation()
-                    state = .waitingForCard(amount, readerName: r.name, pin: pin)
-                    let card = try await r.read(amount: amount, application: application, pin: pin)
-                    try Task.checkCancellation()
-                    let report = risk.tapped(amount)
-                    state = .authorizing(amount)
-                    let stanValue = stan.next()
-                    let tap = try? journal()?.append("tap_started", fields: ["payment_intent_id": .string(intent.id), "amount": Journal.amount(amount),
-                                                                            "terminal_id": .string(terminal), "stan": .string(stanValue)])
-                    let sale = open(OpenSale(intentID: intent.id, centavos: amount.centavos, method: application == .debit ? .debit : .credit,
-                                             at: clock(), label: parcelas.map { "\($0.count)×" } ?? "", stan: stanValue))
-                    unused = nil
-                    var asked: PaymentIntent? // what the platform said of it, when the answer was lost
-                    let result: TerminalResult
-                    do {
-                        result = try await authed.authorize(TerminalAuthorization(
-                            paymentIntentId: intent.id, terminalId: terminal, stan: stanValue, emvApplication: application.rawValue,
-                            localTime: Self.utcNow(), sred: Sred(format: card.format, ksn: card.ksn.isEmpty ? nil : card.ksn,
-                                                                 ciphertext: card.ciphertext.base64EncodedString()),
-                            journalEventId: tap?.id, deviceRisk: DeviceRisk(score: Double(report.milli) / 1000, model: report.model, signals: report.signals),
-                            pin: card.pin.map { OnlinePIN(format: $0.format, ksn: $0.ksn, ciphertext: $0.block.base64EncodedString()) }))
-                    } catch {
-                        try Task.checkCancellation()
-                        // No answer, or one that settles nothing: the customer may have been charged,
-                        // so the platform says what became of the sale (docs/02 §4.5).
-                        let refused = (error as? APIError).flatMap { (400..<500).contains($0.status) ? Self.refusal($0) : nil }
-                        let now = try await check(sale)
-                        asked = now
-                        result = Self.answer(now, refused: refused)
-                    }
-                    try Task.checkCancellation()
-                    risk.result(result.status)
-                    close(sale, Self.journalResult(result.status), asked ?? Self.paid(intent, result, debit: application == .debit))
-                    // Once a PIN went with the card, asking again would only repeat the answer.
-                    if result.status == "pin_required" && !pin && card.pin == nil {
-                        pin = true
-                        continue
-                    }
-                    show(Self.cardEnd(sale, result), stays: asked != nil)
-                    return
-                }
+                made = try await api().createIntent(IntentCreate(amount: amount.centavos, channel: "card_present", installments: parcelas))
             } catch {
-                abandon(unused)
-                switch error {
-                case let e as CardReadError: fail(amount, e.message)
-                case let e as APIError: fail(amount, Self.refusal(e))
-                default: fail(amount, "Sem conexão com a goonersPAY. Nenhum valor foi cobrado. Confira a internet e tente de novo.")
-                }
+                return fail(amount, Self.notCharged(error))
             }
+            if Task.isCancelled { return abandon(made.id) } // the cashier left
+            let method: PayMethod = application == .debit ? .debit : .credit
+            let asked = Asked(payment: made.id, amount: amount, method: method, installments: parcelas?.count ?? 1)
+            var sale = open(OpenSale(intentID: made.id, centavos: amount.centavos, method: method, at: clock(), label: Self.label(parcelas), handed: true))
+            sale.onScreen = true
+            handedSale = sale
+            handedTo = (phone, asked)
+            state = .handed(amount, phone: phone.name)
+            let talk = Task { await team.hand(phone, asked) { [weak self] in self?.heard($0, of: made.id) } }
+            defer { talk.cancel() }
+            guard let (last, pi) = try? await handedEnd(made) else { return } // the cashier went on to something else
+            let said: ChargeMessage.State? = if case let .handed(_, _, answer) = state { answer.state } else { nil }
+            close(last, "", pi)
+            show(last.intentID != made.id && !Self.continues(made, pi) ? .declined(amount, message: Wording.notThisSale)
+                 : pi.status == "canceled" ? .declined(amount, message: Wording.notTaken(phone.name, said))
+                 : Self.cardEnd(last, Self.answer(pi)))
+        }
+    }
+
+    /// What the other phone says of the sale on screen.
+    private func heard(_ a: Answer, of payment: String) {
+        guard handedTo?.asked.payment == payment, var sale = handedSale, case let .handed(amount, phone, _) = state else { return }
+        if let next = a.goesOnAs, next != sale.intentID {
+            openSales.goesOn(sale.intentID, as: next)
+            sale.intentID = next
+            onScreen = sale
+        }
+        state = .handed(amount, phone: phone, answer: a)
+        switch a.state {
+        // Nothing was charged there, and nobody will charge it: the platform is told, and says whether it is so.
+        case .busy, .unable, .refused, .declined, .ended: sale.givenUp = true
+        case .approved: openSales.nudge()
+        default: break
+        }
+        if sale != handedSale {
+            handedSale = sale
+            asking?.cancel() // and asked anew
+        }
+    }
+
+    /// The payment of a sale handed over, once it has ended; the one that goes on with a PIN, if the other phone made one.
+    private func handedEnd(_ made: PaymentIntent) async throws -> (OpenSale, PaymentIntent) {
+        while let sale = handedSale {
+            let question = Task {
+                let pi = try await openSales.follow(sale) { _ in }
+                // The other phone names that payment in a moment, unless it gave up.
+                if sale.intentID == made.id, !sale.givenUp, Self.answer(pi).status == "pin_required" { try await Task.sleep(for: Self.pinWait) }
+                return pi
+            }
+            asking = question
+            let answer = await withTaskCancellationHandler { await question.result } onCancel: { question.cancel() }
+            try Task.checkCancellation()
+            if case let .success(pi) = answer, sale == handedSale { return (sale, pi) }
+        }
+        throw CancellationError()
+    }
+
+    /// Whether a payment the other phone named is the same sale once more: made after the first one, for the same amount.
+    private nonisolated static func continues(_ made: PaymentIntent, _ pi: PaymentIntent) -> Bool {
+        pi.amount == made.amount && pi.channel == made.channel && (pi.createdAt ?? "") >= (made.createdAt ?? "")
+    }
+
+    /// Takes the card of a sale that another phone of the shop made, as somebody here accepted. The
+    /// platform's word on the payment counts, not that phone's: its amount, and that it waits for a card.
+    public func take(_ taking: Colleagues.Taking) {
+        guard state.idle else { return taking.says(.busy) }
+        let asked = taking.asked
+        let typed: Money = switch state {
+        case let .entering(m, _): m
+        case let .choosingMethod(s): s.amount
+        default: .zero
+        }
+        task?.cancel()
+        leave() // a crypto payment may still be arriving on the screen: the keypad says when it has
+        taken = (taking, typed)
+        risk.cleared()
+        state = .preparing(asked.amount)
+        taking.onCallOff = { [weak self, weak taking] in
+            guard let self, let taking else { return }
+            takenBack(taking)
+        }
+        task = Task {
+            let pi: PaymentIntent
+            do {
+                pi = try await api().intent(asked.payment)
+                try Task.checkCancellation()
+            } catch {
+                taking.says(.ended)
+                return fail(asked.amount, (error as? APIError)?.status == 404 ? Wording.notThisCharge : Self.notCharged(error))
+            }
+            guard pi.status == "requires_payment_method", pi.channel == "card_present", pi.amount == asked.amount.centavos else {
+                taking.says(.ended)
+                return fail(asked.amount, pi.status == "canceled" ? Wording.calledOff(asked.from) : Wording.notThisCharge)
+            }
+            await read(asked.amount, asked.method == .debit ? .debit : .credit, pi.installments.flatMap { $0.count > 1 ? $0 : nil }, for: pi, taking)
+        }
+    }
+
+    /// The phone that asked took the sale back. Once its card was read, the platform decides.
+    private func takenBack(_ sale: Colleagues.Taking) {
+        guard taken?.sale === sale else { return }
+        switch state {
+        case .preparing, .waitingForCard:
+            task?.cancel()
+            state = .declined(sale.asked.amount, message: Wording.calledOff(sale.asked.from), from: sale.asked.from)
+        default: break
         }
     }
 
@@ -528,7 +795,8 @@ public final class CheckoutController {
     }
 
     public func pix() {
-        guard case let .choosingMethod(amount, _, _, _) = state else { return }
+        guard case .choosingMethod = state else { return }
+        let amount = state.amount
         state = .preparing(amount)
         task = Task {
             do {
@@ -581,14 +849,16 @@ public final class CheckoutController {
 
     /// A sale in cash: the phone's journal keeps it, and needs no connection for that (docs/03 §7.1).
     public func cash() {
-        guard case let .choosingMethod(amount, _, _, _) = state else { return }
+        guard case .choosingMethod = state else { return }
+        let amount = state.amount
         guard let entry = try? journal()?.cashSale(amount) else { return state = .declined(amount, message: Wording.cashNotKept) }
         show(.approved(Sale(amount: amount, method: PayMethod.cash.label, claimURL: nil, netAvailable: nil, instant: false, intentID: entry.id, paidWith: .cash)))
     }
 
     /// A crypto charge: the customer sends a stablecoin; the merchant receives reais (docs/09).
     public func crypto() {
-        guard case let .choosingMethod(amount, _, _, _) = state, let choice = cryptoOffer() else { return }
+        guard case .choosingMethod = state, let choice = cryptoOffer() else { return }
+        let amount = state.amount
         state = .preparing(amount)
         task = Task {
             do {
@@ -654,8 +924,11 @@ public final class CheckoutController {
     private static func refusal(_ e: APIError) -> String { stopped(e) ?? Wording.saleRefused(code: e.problem?.code, detail: e.problem?.detail) }
 
     private func fail(_ amount: Money, _ message: String) {
-        if !Task.isCancelled { state = .declined(amount, message: message) }
+        if !Task.isCancelled { state = .declined(amount, message: message, from: taken?.sale.asked.from) }
     }
+
+    /// How long after the bank asked for the PIN the phone that has the card takes to say so.
+    private nonisolated static let pinWait = Duration.seconds(10)
 
     public nonisolated static let pinAgain = "O banco do cliente pediu a senha de novo. Nenhum valor foi cobrado. Tente outro cartão ou Pix."
     public nonisolated static let cryptoReview =

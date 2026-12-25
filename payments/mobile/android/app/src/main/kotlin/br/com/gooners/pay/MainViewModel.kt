@@ -47,6 +47,7 @@ import br.com.gooners.pay.core.nostr.Event
 import br.com.gooners.pay.core.nostr.NostrKeys
 import br.com.gooners.pay.core.records.DaySales
 import br.com.gooners.pay.core.records.RecordedDay
+import br.com.gooners.pay.core.remote.Colleagues
 import br.com.gooners.pay.core.risk.RiskMonitor
 import br.com.gooners.pay.core.toHex
 import br.com.gooners.pay.core.wording.Wording
@@ -62,6 +63,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -187,7 +189,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** The session, for what the merchant asked for and cannot do without one. */
     private fun authed(): GoonersPayApi.Authed = authed ?: error(Wording.NO_SESSION)
 
-    val checkout = CheckoutController(
+    /** The shop's other phones: a card sale made on one is paid on another (docs/05 §2.11). */
+    val colleagues = Colleagues(
+        me = c.me,
+        line = c.line,
+        scope = viewModelScope,
+        root = { settings.merchantRootPub },
+        phonesNow = { authed?.takeIf { it.live }?.devices() },
+        busy = { !checkout.state.value.idle },
+        takesCards = { checkout.takesCards },
+    )
+
+    val checkout: CheckoutController = CheckoutController(
         api = { authed() },
         reader = { c.reader() },
         stan = settings.stan,
@@ -201,6 +214,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         connected = { authed != null },
         pixCode = { settings.pixCode },
         seen = { p -> viewModelScope.launch(Dispatchers.IO) { runCatching { c.records.seen(p) } } },
+        colleagues = colleagues,
+        readsCards = { runCatching { c.reader() }.isSuccess },
     )
 
     /** What the app says while the platform does not answer, or while it has no session. */
@@ -209,6 +224,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** While the app is on screen and the platform does not answer, asks now and then whether it does again. */
     suspend fun lookForPlatform() = watchConnection(c.reached) { c.api() }
+
+    /** While the app is on screen, the shop's other phones reach it, and it them. */
+    suspend fun stayInTouch() = colleagues.stay(session.map { it?.session?.relays.orEmpty() })
+
+    /** "Cobrar" on what another phone asks: the sale takes this phone's screen. */
+    fun takeAsked() {
+        val taking = colleagues.accept() ?: return // it was called off just now
+        select(Tab.CHARGE)
+        checkout.take(taking)
+    }
 
     /** Operations stopped this version of the app: the update screen, once no sale is under way (docs/05 §2.4). */
     val stopped: StateFlow<Boolean> = combine(c.version.mustUpdate, checkout.state) { stop, sale -> stop && sale.idle }
@@ -319,6 +344,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun stoppedPhone(e: ApiException): Screen {
         forgetRecords() // whoever holds it now reads nothing of the shop
+        leaveTheOthers()
         return awaitingApproval().copy(stopped = Wording.removed(e.problem?.revokedAt, e.problem?.revokedBy, isOwner), comesBack = isOwner)
     }
 
@@ -341,16 +367,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             runCatching { journal()?.signPending(key) } // before the login: without a connection the finger still signs what was sold
             val deviceId = settings.deviceId.ifEmpty { null }
             try {
-                api.login(key, dpop, deviceId, within = within)
+                api.login(key, dpop, deviceId, within = within, me = c.me)
             } catch (e: ApiException) {
                 // A phone the owner added (or a platform that turned strict attestation on)
                 // proves itself at login: once, with its key attestation.
                 if (e.status != 401 || e.problem?.detail?.contains("attestation_required") != true) throw e
-                api.login(key, dpop, deviceId, c.integrity.evidence(key.publicKeyHex), within)
+                api.login(key, dpop, deviceId, c.integrity.evidence(key.publicKeyHex), within, c.me)
             }
         }
         val a = api.Authed({ unlocker.withKeys { c.vault.load(KeyVault.DEVICE) } }, dpop, logged,
-            onKey = { journal()?.signPending(it) }, integrity = c.playIntegrity, terminal = { c.terminalCertificates.link() })
+            onKey = { journal()?.signPending(it) }, integrity = c.playIntegrity, terminal = { c.terminalCertificates.link() }, me = c.me)
         session.value = a
         // Play prepares its token provider in seconds; doing it now spares the first sale the wait.
         c.playIntegrity?.let { play -> viewModelScope.launch { runCatching { play.prepare() } } }
@@ -822,8 +848,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun refreshPhones() = run { loadPhones(authed ?: return@run) }
 
     private suspend fun loadPhones(a: GoonersPayApi.Authed) {
-        val phones = ShopPhone.of(a.devices(), c.vault.publicKey(KeyVault.DEVICE).orEmpty())
-        if (authed === a) _phones.value = phones
+        val devices = a.devices()
+        if (authed !== a) return
+        colleagues.know(devices)
+        _phones.value = ShopPhone.of(devices, c.vault.publicKey(KeyVault.DEVICE).orEmpty())
     }
 
     /**
@@ -925,6 +953,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** The shop's other phones neither reach this one any more, nor it them. */
+    private fun leaveTheOthers() {
+        colleagues.forget()
+        c.me.forget()
+    }
+
     private fun forget() {
         pairing?.root?.wipe()
         pairing = null
@@ -932,6 +966,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         forgetRecords()
         c.terminalCertificates.forget()
         session.value = null
+        leaveTheOthers()
         journal = null
         journalStarted = false
         c.journalStore.delete()

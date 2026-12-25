@@ -8,6 +8,8 @@ import br.com.gooners.pay.core.hexToBytes
 import br.com.gooners.pay.core.mpoc.EmulatedMpoc
 import br.com.gooners.pay.core.mpoc.MpocCardReader
 import br.com.gooners.pay.core.records.Records
+import br.com.gooners.pay.core.remote.MessageIdentity
+import br.com.gooners.pay.core.remote.RelayLine
 import br.com.gooners.pay.core.sandbox.CardReadException
 import br.com.gooners.pay.core.sandbox.CardReader
 import br.com.gooners.pay.core.sandbox.SandboxCardReader
@@ -47,6 +49,11 @@ class AppContainer(context: Context) {
     /** The terminal's mutual-TLS key and certificate (docs/05 §2.4). */
     val terminalCertificates by lazy { TerminalCertificates(context) }
     val feedback = br.com.gooners.pay.ui.Feedback(context, settings)
+
+    /** The key other phones of the shop write to: a new one each time the app starts, vouched for at each login (docs/03 §4.6). */
+    val me = MessageIdentity()
+    /** Their relays, while the app is on screen. */
+    val line = RelayLine(me.keys)
 
     /** What this phone runs, for the platform's kill switch (docs/05 §2.4). */
     val version = AppVersion {

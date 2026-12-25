@@ -56,6 +56,8 @@ data class OpenSale(
     val byCode: Boolean = false,
     /** The platform says that the Pix of a static code has not come, long after it should have. */
     val missing: Boolean = false,
+    /** Its card is taken on another phone of the shop, which keeps the journal of it (docs/05 §2.11). */
+    val handed: Boolean = false,
     /** The checkout screen follows it. */
     @Transient val onScreen: Boolean = false,
     /** How it ended while the cashier was doing something else. */
@@ -169,6 +171,9 @@ class OpenSales(
     /** The cashier went on to another sale while this one had no answer. */
     fun release(id: String) = change(id) { it.copy(onScreen = false) }
 
+    /** The bank asked for the card's PIN, which ends a payment: another one goes on for the same sale. */
+    fun goesOn(id: String, next: String) = change(id) { it.copy(intentId = next) }
+
     /** Where the crypto payment of a sale stands; null while none was seen. */
     fun step(id: String): String? = _list.value.firstOrNull { it.intentId == id }?.step
 
@@ -184,7 +189,9 @@ class OpenSales(
         check(mayAsk || a.live) { "the session expired" }
         if (s.byCode) return byCode(s, a.paidWith(s.intentId))
         var pi = a.intent(s.intentId)
-        if (pi.status == "requires_payment_method" || (s.givenUp && pi.status == "requires_action")) {
+        // The phone it was handed to may be about to take the card; after a while without this one, it will not.
+        val waits = s.handed && !s.givenUp && (s.onScreen || clock.now() - s.at < HANDED_ENDS)
+        if ((pi.status == "requires_payment_method" && !waits) || (s.givenUp && pi.status == "requires_action")) {
             // The card never reached the platform, or nobody wants this QR code paid. It ends
             // here, so that nothing still on its way charges anybody.
             pi = try {
@@ -201,6 +208,14 @@ class OpenSales(
         val step = pi.latestAttempt?.status?.takeIf { it in ARRIVING } ?: return pi
         if (step(s.intentId) != step) change(s.intentId) { it.copy(step = step) }
         return null
+    }
+
+    /** The link of a paid sale's receipt; null while the platform has not signed it. Nobody is asked for a finger for it. */
+    suspend fun receipt(id: String): String? = try {
+        api().takeIf { it.live }?.intent(id)?.receipt?.claimUrl
+    } catch (_: Exception) {
+        currentCoroutineContext().ensureActive()
+        null
     }
 
     /**
@@ -284,13 +299,15 @@ class OpenSales(
     /** A static code is asked about ever less often: its Pix comes within seconds, or perhaps never. */
     private fun due(s: OpenSale, askedAt: Long?): Boolean = askedAt == null || clock.now().let { it - askedAt >= (it - s.at) / 20 }
 
-    private companion object {
-        val json = Json { ignoreUnknownKeys = true }
-        val ARRIVING = setOf("confirming", "selling")
-        val UNDECIDED = setOf("requires_payment_method", "requires_confirmation", "requires_action", "processing", "authorized")
+    internal companion object {
+        private val json = Json { ignoreUnknownKeys = true }
+        private val ARRIVING = setOf("confirming", "selling")
+        private val UNDECIDED = setOf("requires_payment_method", "requires_confirmation", "requires_action", "processing", "authorized")
         const val MAX_WAIT_MILLIS = 15_000L
         /** After so many seconds a Pix by a static code should have come, and after so many it never will. */
-        const val CODE_LATE = 10 * 60L
-        const val CODE_ENDS = 24 * 3600L
+        private const val CODE_LATE = 10 * 60L
+        private const val CODE_ENDS = 24 * 3600L
+        /** How long a card sale left with another phone waits for its card. */
+        private const val HANDED_ENDS = 10 * 60L
     }
 }

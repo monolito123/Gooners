@@ -114,6 +114,10 @@ stateDiagram-v2
   StaticQr --> Approved: the Pix came
   StaticQr --> Entering: "Vi o Pix feito" or "Não pagou", looked for all the same
   Method --> Approved: Dinheiro ("Venda anotada")
+  Preparing --> Handed: a card, on another phone of the shop (§2.11)
+  Handed --> Approved: it was approved there
+  Handed --> Declined: declined there, or not taken
+  Handed --> Entering: "Cancelar" (the charge is canceled)
   Preparing --> CryptoQr: Cripto
   CryptoQr --> Arriving: the transfer was seen
   CryptoQr --> Entering: "Cancelar" (the charge is canceled)
@@ -194,6 +198,7 @@ class CheckoutViewModel @Inject constructor(
 - **Asked twice is done once.** "Cancelar venda", a payout, a conversion and the creation of a QR code keep their `Idempotency-Key` until the platform has answered, so "Tente de novo" is the same request. "Cancelar venda" reverses a card sale on its day and refunds it afterwards.
 - **No surprise fingerprint.** An expired session is renewed, for which the phone asks for a finger or a face, only for the sale on screen or when the cashier taps "Conferir agora". What runs in the background never asks.
 - **One tap, one sale.** The sheet gives way to "Preparando a venda…" at the first tap, so a second one starts nothing.
+- **The receipt after the tick.** The platform says that a sale is paid a moment before it has signed the receipt. A phone that reads the payment in that moment shows the approval at once, and the customer's code appears as soon as it is signed.
 
 What the counter sells when the platform does not answer at all is in §2.5.
 
@@ -383,6 +388,18 @@ Built in both apps, with the same tests (`ShopLinks.kt`, `ShopLinks.swift`). Wha
 - **Closing.** The app asks first. When the customer had just paid, it says that, and the link shows as paid.
 - **The shop's name and profile**, in *Ajustes* on the owner's phone. The owner can choose the name the addresses begin with. Before the profile is signed, the app shows every line it will say in public. It does not sign one of a version it does not know, nor, in a build that carries the platform's keys, one that names somebody else as the signer of the receipts. Then come a fresh biometric confirmation and the root key.
 
+### 2.11 A card on another phone of the shop
+
+Built in both apps, with the same tests (`Colleagues.kt`, `Checkout.kt` and their Swift versions). What the phones say to each other: [03 §4.6](03-nostr-layer.md#46-a-card-sale-on-another-phone-of-the-shop).
+
+- **Choosing it.** When the shop has other phones that can take a card, the method sheet has one more line above the methods: *Passar o cartão em*, and the phone's name. A phone that reads cards itself starts with *Este aparelho*. One that cannot, such as an iPad, starts with the phone that took its last card. Without any other phone the line is not there.
+- **On the other phone** the request comes over whatever screen is open, with a knock and one firm tick: who asks, the amount, credit or debit, the instalments. *Cobrar* takes it, and the card screen is the usual one ([§2.7](#27-tap-ergonomics)). *Agora não* sends it back. An amount that was being typed there is back on the keypad afterwards. A phone in the middle of a sale is not disturbed, and the one that asks is told that it is busy.
+- **On the phone that asked**, one screen says how it goes in one sentence: being called, on that phone's screen, hold the card there, the card was read. *Cancelar* takes the sale back until the card was read. Then both show the result, and both show the customer's receipt.
+- **When the connection fails.** After 10 seconds without a word the screen says so and what to do: open the app on that phone. When it is this phone that reaches nobody, it says that instead. The result comes from the platform, so it arrives also when the other phone has gone quiet.
+- **Declined.** The phone that took the card says why, and that the sale belongs to the other phone. That one offers another try or another method.
+- **What it needs.** Both apps are open on the screen, logged in and online. There is nothing to pair and no local network to be on: a phone on 4G and an iPad on the shop's Wi-Fi reach each other. Nothing wakes a phone whose screen is off. That would take the push services of Apple and Google, and accounts with them.
+- **The screen stays on** while a sale waits on it: for a card, for the PIN, for a Pix or a crypto payment, for another phone. Otherwise the phone would lock under the customer's card, or miss its colleague's answer.
+
 ---
 
 ## 3. iOS architecture
@@ -407,15 +424,15 @@ flowchart TD
   Q1 -->|No| Q2{"BLE reader paired<br/>and battery > 10%?"}
   Q2 -->|Yes| BLE["BLE mPOS reader<br/>(PCI PTS, SRED)"]
   Q2 -->|"No / iPad"| Q3{"Another device of this merchant<br/>online (Android or iPhone)?"}
-  Q3 -->|Yes| REM["Remote charge via Nostr 27710<br/>to that terminal"]
+  Q3 -->|Yes| REM["Ask that phone (Nostr 27710)"]
   Q3 -->|No| PIX["Pix dynamic QR on screen<br/>or payment link"]
   TTP --> AUTH["POST /v1/terminal/authorizations"]
   BLE --> AUTH
-  REM --> WAIT["Wait for the 27710 status from the terminal"]
+  REM --> WAIT["Somebody there taps 'Cobrar';<br/>its terminal takes the card"] --> AUTH
   PIX --> PIXN["Pix notification"]
 ```
 
-"Multi-app terminal switching" in this design means one checkout that can be completed by whichever acceptance device is best at that moment. An iPad on the counter builds the order, and the charge is sent to the cashier's Android phone as an encrypted, ephemeral kind 27710 event ([`nostr/examples/27710-remote-charge.json`](../nostr/examples/27710-remote-charge.json)). The iPad shows live status from the 27710 replies, and both devices see the receipt. No pairing server and no local-network discovery are needed, so it works across Wi-Fi and 4G.
+One checkout, completed by whichever device can take the card at that moment: an iPad on the counter builds the order, and the cashier's Android phone reads the card. That part is built, in both directions and on both platforms ([§2.11](#211-a-card-on-another-phone-of-the-shop)). The cashier can choose another phone also when this one reads cards.
 
 ### 3.3 SwiftUI architecture
 

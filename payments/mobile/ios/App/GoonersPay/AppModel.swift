@@ -79,6 +79,7 @@ private final class SessionBox {
     var authed: GoonersPayAPI.Authed?
     @ObservationIgnored var reader: SandboxCardReader?
     @ObservationIgnored let journal = JournalRef()
+    @ObservationIgnored weak var checkout: CheckoutController?
     @ObservationIgnored private var readerKey = ""
 
     /// The session, for what the merchant asked for and cannot do without one.
@@ -158,6 +159,10 @@ final class AppModel {
     @ObservationIgnored private let integrity: IntegrityProvider = AppAttestIntegrity()
     @ObservationIgnored private let box: SessionBox
     @ObservationIgnored let checkout: CheckoutController
+    /// The shop's other phones: a card sale made on one is paid on another (docs/05 §2.11).
+    @ObservationIgnored let colleagues: Colleagues
+    /// The key they write to: a new one each time the app starts, vouched for at each login (docs/03 §4.6).
+    @ObservationIgnored private let me = MessageIdentity()
     @ObservationIgnored let sounds: Sounds
     /// What this phone runs, for the platform's kill switch (docs/05 §2.4).
     @ObservationIgnored private let version: AppVersion
@@ -175,6 +180,15 @@ final class AppModel {
             ["ios/\(build)", box.sandboxReader(key: settings.sandboxCardKey)?.product].compactMap { $0 }.joined(separator: " ")
         }
         self.version = version
+        let colleagues = Colleagues(
+            me: me,
+            line: RelayLine(me: me.keys),
+            root: { settings.merchantRootPub },
+            phonesNow: { if let a = box.authed, await a.live { try await a.devices() } else { nil } },
+            busy: { box.checkout?.state.idle != true },
+            takesCards: { box.checkout?.takesCards == true }
+        )
+        self.colleagues = colleagues
         checkout = CheckoutController(
             api: { try box.session() },
             reader: {
@@ -193,8 +207,11 @@ final class AppModel {
             sales: StoredSales(),
             connected: { box.authed != nil },
             pixCode: { settings.pixCode },
-            seen: { [records] p in Task { try? await records.seen(p) } }
+            seen: { [records] p in Task { try? await records.seen(p) } },
+            colleagues: colleagues,
+            readsCards: { box.sandboxReader(key: settings.sandboxCardKey) != nil }
         )
+        box.checkout = checkout
         Task { [weak self, records] in
             for await days in records.changes { self?.recorded = days }
         }
@@ -205,6 +222,17 @@ final class AppModel {
 
     /// While the app is on screen and the platform does not answer, asks now and then whether it does again.
     func lookForPlatform() async { await Connection.watch(reach) { api(settings.apiURL) } }
+
+    /// "Cobrar" on what another phone asks: the sale takes this phone's screen.
+    func takeAsked() {
+        guard let taking = colleagues.accept() else { return } // it was called off just now
+        tab = .charge
+        leaveLink()
+        checkout.take(taking)
+    }
+
+    /// Somebody waits for a card, a payment or an answer: the screen stays on.
+    var staysOn: Bool { checkout.state.waits || colleagues.request != nil }
 
     /// Operations stopped this version of the app: the update screen, once no sale is under way (docs/05 §2.4).
     var stopped: Bool { version.mustUpdate && checkout.state.idle }
@@ -355,7 +383,10 @@ final class AppModel {
     }
 
     private func stoppedPhone(_ error: Error, _ why: String?) -> Screen {
-        if (error as? APIError)?.deviceNotListed == true { forgetRecords() } // whoever holds it now reads nothing of the shop
+        if (error as? APIError)?.deviceNotListed == true { // whoever holds it now reads nothing of the shop
+            forgetRecords()
+            leaveTheOthers()
+        }
         return awaitingApproval(stopped: why)
     }
 
@@ -371,21 +402,23 @@ final class AppModel {
         startJournal()
         let ref = box.journal
         let integrity = integrity
+        let me = me
         let session: Session = try await withKey(.device) { key in
             _ = try? ref.journal?.signPending(key) // before the login: without a connection the face still signs what was sold
             do {
-                return try await api.login(device: key, dpop: dpop, deviceID: deviceID, signer: integrity.signer(), within: GoonersPayAPI.loginTime)
+                return try await api.login(device: key, dpop: dpop, deviceID: deviceID, signer: integrity.signer(), within: GoonersPayAPI.loginTime, me: me)
             } catch let e as APIError where e.attestationRequired {
                 // A phone the owner added proves itself at its first login, once, with App Attest.
                 let evidence = await integrity.evidence(devicePubkeyHex: key.publicKeyHex, challenge: e.problem?.attestationChallenge ?? "")
-                return try await api.login(device: key, dpop: dpop, deviceID: deviceID, attestation: evidence, within: GoonersPayAPI.loginTime)
+                return try await api.login(device: key, dpop: dpop, deviceID: deviceID, attestation: evidence, within: GoonersPayAPI.loginTime, me: me)
             }
         }
         let vault = vault
         let certificates = terminalCertificates
         let a = api.authed(deviceKey: { try await Task.detached { try vault.load(.device) }.value }, dpop: dpop, session: session,
-                           signer: integrity.signer(), onKey: { _ = try? ref.journal?.signPending($0) }, terminal: { certificates.link() })
+                           signer: integrity.signer(), onKey: { _ = try? ref.journal?.signPending($0) }, terminal: { certificates.link() }, me: me)
         box.authed = a
+        colleagues.relays = session.relays ?? []
         keepUpToDate(api, a)
         keepRecords(a)
         settings.deviceID = session.deviceId
@@ -703,7 +736,6 @@ final class AppModel {
     }
 
     /// The keys the platform signs receipts, statements and roots with, as this build knows them.
-    /// The keys the platform signs receipts, statements and roots with, as this build knows them.
     nonisolated private static let platformKeys = Set(((Bundle.main.infoDictionary?["GoonersPayPlatformKeys"] as? String) ?? "").split(separator: ",")
         .map { $0.trimmingCharacters(in: .whitespaces) }.filter { $0.count == 64 })
 
@@ -947,8 +979,10 @@ final class AppModel {
     }
 
     private func loadPhones(_ a: GoonersPayAPI.Authed) async throws {
-        let now = try await ShopPhone.of(a.devices(), own: settings.devicePubkey)
-        if box.authed === a { phones = now }
+        let devices = try await a.devices()
+        guard box.authed === a else { return }
+        colleagues.know(devices)
+        phones = try ShopPhone.of(devices, own: settings.devicePubkey)
     }
 
     /// Stops another phone, once somebody confirms it on this one. The owner's phone takes it off
@@ -1075,6 +1109,12 @@ final class AppModel {
         }
     }
 
+    /// The shop's other phones neither reach this one any more, nor it them.
+    private func leaveTheOthers() {
+        colleagues.forget()
+        me.forget()
+    }
+
     private func forget() {
         pairing?.root?.wipe()
         pairing = nil
@@ -1084,6 +1124,7 @@ final class AppModel {
         terminalCertificates.forget()
         journalStarted = false
         box.authed = nil
+        leaveTheOthers()
         box.reader = nil
         box.journal.journal = nil
         journalStore.delete()

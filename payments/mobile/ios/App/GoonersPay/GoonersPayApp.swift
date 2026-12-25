@@ -5,6 +5,8 @@ struct GoonersPayApp: App {
     @State private var model = AppModel()
     @Environment(\.scenePhase) private var phase
 
+    private var relays: [String] { phase == .background ? [] : model.colleagues.wanted }
+
     var body: some Scene {
         WindowGroup {
             RootView()
@@ -18,6 +20,8 @@ struct GoonersPayApp: App {
                 }
                 .task { model.resume() }
                 .task(id: phase) { if phase == .active { await model.lookForPlatform() } }
+                // The shop's other phones reach this one while its app is there, also under a system dialog.
+                .task(id: relays) { await model.colleagues.stay(on: relays) }
         }
     }
 }

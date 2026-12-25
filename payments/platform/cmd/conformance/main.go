@@ -6,10 +6,13 @@
 package main
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ecdh"
+	"crypto/hkdf"
+	"crypto/hmac"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
@@ -17,16 +20,19 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"flag"
 	"fmt"
 	"math/big"
 	"net/http"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/btcsuite/btcd/btcec/v2/schnorr"
+	"golang.org/x/crypto/chacha20"
 
 	"github.com/monolito123/Gooners/payments/platform/internal/attest"
 	"github.com/monolito123/Gooners/payments/platform/internal/carddata"
@@ -61,6 +67,119 @@ func must(err error) {
 		fmt.Fprintln(os.Stderr, "conformance:", err)
 		os.Exit(1)
 	}
+}
+
+// encryption is NIP-44 v2: what two keys and a nonce make of a text, and payloads that open nothing.
+func encryption() map[string]any {
+	a, b := testKey("nip44/a"), testKey("nip44/b")
+	shared, err := nostr.ConversationKey(a.Secret, b.PubHex)
+	must(err)
+	back, err := nostr.ConversationKey(b.Secret, a.PubHex)
+	must(err)
+	if !bytes.Equal(shared, back) {
+		must(errors.New("nip44: the two sides disagree"))
+	}
+	pair := map[string]string{"secret_a": a.SecretHex(), "public_a": a.PubHex, "secret_b": b.SecretHex(), "public_b": b.PubHex, "conversation_key": hex.EncodeToString(shared)}
+
+	// The length of the text is hidden in steps: one text on each side of the first ones, and longer ones.
+	var valid []map[string]string
+	for i, text := range []string{"a", strings.Repeat("0", 31), strings.Repeat("x", 32), strings.Repeat("y", 33), strings.Repeat("z", 64), "Café: R$ 129,90 à vista 😀 ﷽",
+		strings.Repeat("á", 128), strings.Repeat("0123456789abcdef", 16) + "!", strings.Repeat("Venda. ", 190)} {
+		nonce := det(fmt.Sprintf("nip44/nonce/%d", i))
+		payload, err := nostr.Encrypt(text, shared, nonce)
+		must(err)
+		valid = append(valid, map[string]string{"nonce": hex.EncodeToString(nonce), "plaintext": text, "payload": payload})
+	}
+
+	raw, err := base64.StdEncoding.DecodeString(valid[1]["payload"])
+	must(err)
+	altered := func(f func(b []byte) []byte) string { return base64.StdEncoding.EncodeToString(f(bytes.Clone(raw))) }
+	flip := func(at int) string { return altered(func(b []byte) []byte { b[at] ^= 1; return b }) }
+	// Whoever holds the key can authenticate a text whose padding lies: its length, or a byte that is not zero.
+	padded := func(padded []byte) string {
+		nonce := det("nip44/nonce/padding")
+		keys, err := hkdf.Expand(sha256.New, shared, string(nonce), 76)
+		must(err)
+		c, err := chacha20.NewUnauthenticatedCipher(keys[:32], keys[32:44])
+		must(err)
+		c.XORKeyStream(padded, padded)
+		mac := hmac.New(sha256.New, keys[44:])
+		mac.Write(nonce)
+		mac.Write(padded)
+		return base64.StdEncoding.EncodeToString(slices.Concat([]byte{2}, nonce, padded, mac.Sum(nil)))
+	}
+	short := append([]byte("\x00\x05cinco"), make([]byte, 59)...) // 64 bytes where five letters take 32
+	long := append([]byte{0, 60}, bytes.Repeat([]byte{'x'}, 32)...)
+	invalid := map[string]string{"its authentication code changed": flip(len(raw) - 1), "its text changed": flip(40), "its nonce changed": flip(1), "another version": flip(0),
+		"not base64": "#" + valid[1]["payload"][1:], "cut short": valid[1]["payload"][:128], "empty": "", "no text": padded(make([]byte, 34)), "more padding than its length needs": padded(short), "longer than what is there": padded(long)}
+	for why, p := range invalid {
+		if _, err := nostr.Decrypt(p, shared); err == nil {
+			must(fmt.Errorf("nip44: opened although %s", why))
+		}
+	}
+	for _, bad := range []string{strings.Repeat("ff", 32), strings.Repeat("00", 32)} {
+		if _, err := nostr.ConversationKey(a.Secret, bad); err == nil {
+			must(errors.New("nip44: a key that is no point of the curve"))
+		}
+	}
+	return map[string]any{
+		// The example in the text of NIP-44.
+		"standard": map[string]string{"secret_a": strings.Repeat("0", 63) + "1", "secret_b": strings.Repeat("0", 63) + "2", "conversation_key": "c41c775356fd92eadc63ff5a0dc1da211b268cbea22316767095b2871ea1412d",
+			"nonce": strings.Repeat("0", 63) + "1", "plaintext": "a", "payload": "AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABee0G5VSK0/9YypIObAtDKfYEAjD35uVkHyB0F4DwrcNaCXlCWZKaArsGrY6M9wnuTMxWfp1RTN9Xga8no+kF5Vsb"},
+		"pair": pair, "valid": valid, "invalid": invalid, "not_a_key": []string{strings.Repeat("ff", 32), strings.Repeat("00", 32)},
+	}
+}
+
+// betweenPhones is what the phones of a shop bring at login to be heard, and what they say to each other
+// about a card sale: the signed examples of docs/03 §4.6, and one that the bank wanted a PIN for.
+func betweenPhones() (keys, messages []map[string]any) {
+	det32 := func(label string) *[32]byte { return (*[32]byte)(det(label)) }
+	until := time.Unix(1793355730, 0)
+	type phone struct {
+		device, message nostr.Keys
+		key             mobileauth.MessageKey
+	}
+	phones := map[string]phone{}
+	for _, name := range []string{"android", "ios"} {
+		p := phone{device: testKey("merchant-device-" + name), message: testKey("message-" + name)}
+		aux := det32("aux/vouch/message-" + name)
+		var err error
+		p.key, err = mobileauth.SignMessageKey(p.device, p.message.PubHex, until, aux)
+		must(err)
+		must(p.key.Verify(p.device.PubHex, time.Unix(1793295730, 0)))
+		phones[name] = p
+		keys = append(keys, map[string]any{"device_role": "merchant-device-" + name, "secret": p.message.SecretHex(), "aux": hex.EncodeToString(aux[:]), "until": until.Unix(), "message_key": p.key})
+	}
+	root := testKey("merchant-root")
+	for _, m := range []struct {
+		label, from, to string
+		at              int64
+		says            map[string]any
+	}{
+		{"remote-charge", "ios", "android", 1793295705, map[string]any{"action": "charge", "method": "credit", "display": "Mesa 4"}},
+		{"remote-charge-status", "android", "ios", 1793295721, map[string]any{"action": "status", "state": "charging"}},
+		{"remote-charge-parcelas", "ios", "android", 1793295730, map[string]any{"action": "charge", "method": "credit", "installments": 3}},
+		{"remote-charge-pin", "android", "ios", 1793295741, map[string]any{"action": "status", "state": "charging", "goes_on_as": "pi_01JBK4QF2M9V7T3X5R8N0C6HDA"}},
+		{"remote-charge-cancel", "ios", "android", 1793295742, map[string]any{"action": "cancel"}},
+	} {
+		from, to := phones[m.from], phones[m.to]
+		for k, x := range map[string]any{"v": 1, "payment_intent_id": "pi_01JBK3Z9Y8X7W6V5T4S3R2Q1P0", "amount": map[string]any{"value": 12990, "currency": "BRL", "exponent": 2}, "ttl_s": 20} {
+			m.says[k] = x
+		}
+		content, err := nostr.CanonicalJSON(m.says)
+		must(err)
+		inner := &nostr.Event{Kind: 27710, CreatedAt: m.at, Content: content, Tags: [][]string{{"p", to.message.PubHex}, {"merchant", root.PubHex},
+			{"device", from.device.PubHex, from.key.ExpiresAt, from.key.Sig}}}
+		aux := det32("aux/" + m.label)
+		must(inner.Sign(from.message, aux))
+		once, err := nostr.KeysFromSecret(det("wrap-ephemeral/" + m.label))
+		must(err)
+		_, wrap, err := nostr.Wrap(inner, from.message, to.message.PubHex, nostr.WrapOptions{WrapKind: 21059, SealNonce: det("seal-nonce/" + m.label), SealAux: det32("aux/seal/" + m.label),
+			WrapNonce: det("wrap-nonce/" + m.label), WrapAux: det32("aux/wrap/" + m.label), OneTimeKey: &once})
+		must(err)
+		messages = append(messages, map[string]any{"name": m.label, "from": m.from, "to": m.to, "root_role": "merchant-root", "aux": hex.EncodeToString(aux[:]), "says": m.says, "event": inner, "wrap": wrap})
+	}
+	return keys, messages
 }
 
 func main() {
@@ -112,6 +231,11 @@ func main() {
 		events = append(events, map[string]any{"name": c.name, "aux": hex.EncodeToString(a[:]), "event": ev, "serialization": string(ser)})
 	}
 	v["events"] = events
+
+	v["nip44"] = encryption()
+
+	// What an app reads its shop's messages with, vouched for by its phone's device key (docs/03 §4.6).
+	v["message_keys"], v["remote_charges"] = betweenPhones()
 
 	// NIP-98: a login event for an exact URL, method and body.
 	body := `{"dpop_jwk":{"kty":"EC","crv":"P-256","x":"f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU","y":"x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"}}`

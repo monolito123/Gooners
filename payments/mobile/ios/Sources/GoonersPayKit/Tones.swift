@@ -2,9 +2,10 @@ import Foundation
 
 /// The sounds of a sale (docs/06 §7), synthesized so the app ships no audio files, and the same on
 /// both phones: every terminal's success tone when the card was read (EMV Contactless Book A,
-/// chapter 9: 1500 Hz for half a second), two rising notes on approval, one low note on a decline.
+/// chapter 9: 1500 Hz for half a second), two rising notes on approval, one low note on a decline, and
+/// one note twice, as a knock, when another phone of the shop asks this one to take a card.
 public enum Tone: Sendable, CaseIterable, Hashable {
-    case cardRead, approved, declined
+    case cardRead, approved, declined, asked
 
     /// Mono samples in −1…1 at sampleRate.
     public func samples(sampleRate: Double = 44_100) -> [Float] {
@@ -15,6 +16,8 @@ public enum Tone: Sendable, CaseIterable, Hashable {
             Self.note(1_046.5, seconds: 0.12, rate: sampleRate) + Self.silence(0.03, rate: sampleRate) + Self.note(1_568, seconds: 0.16, rate: sampleRate)
         case .declined: // A3, low and short: noticed without alarm
             Self.note(220, seconds: 0.35, rate: sampleRate)
+        case .asked: // E5 twice
+            Self.note(659.3, seconds: 0.12, rate: sampleRate) + Self.silence(0.08, rate: sampleRate) + Self.note(659.3, seconds: 0.12, rate: sampleRate)
         }
     }
 

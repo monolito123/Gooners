@@ -25,13 +25,15 @@ public struct OpenSale: Codable, Sendable, Equatable, Identifiable {
     public var byCode = false
     /// The platform says that the Pix of a static code has not come, long after it should have.
     public var missing = false
+    /// Its card is taken on another phone of the shop, which keeps the journal of it (docs/05 §2.11).
+    public var handed = false
     /// The checkout screen follows it.
     public var onScreen = false
     /// How it ended while the cashier was doing something else.
     public var end: CheckoutState?
 
     /// What is written down: not what the screen is doing, nor a result that can be asked for again.
-    private enum CodingKeys: String, CodingKey { case intentID, centavos, method, at, label, stan, givenUp, logged, step, byCode, missing }
+    private enum CodingKeys: String, CodingKey { case intentID, centavos, method, at, label, stan, givenUp, logged, step, byCode, missing, handed }
 
     public var id: String { intentID }
     public var amount: Money { Money(centavos) }
@@ -58,7 +60,7 @@ public struct OpenSale: Codable, Sendable, Equatable, Identifiable {
         if byCode, end == nil { return missing ? Wording.codeMissing : Wording.codeWaiting }
         return switch end {
         case .approved?: Wording.openSale(card: isCard, givenUp: givenUp, approved: true, result: nil)
-        case let .declined(_, message)?, let .reviewing(_, message)?: Wording.openSale(card: isCard, givenUp: givenUp, approved: false, result: message)
+        case let .declined(_, message, _)?, let .reviewing(_, message)?: Wording.openSale(card: isCard, givenUp: givenUp, approved: false, result: message)
         default: Wording.openSale(card: isCard, givenUp: givenUp, approved: false, result: nil, step: step)
         }
     }
@@ -73,7 +75,8 @@ extension OpenSale {
                       label: c.decodeIfPresent(String.self, forKey: .label) ?? "", stan: c.decodeIfPresent(String.self, forKey: .stan),
                       givenUp: c.decodeIfPresent(Bool.self, forKey: .givenUp) ?? false, logged: c.decodeIfPresent(Bool.self, forKey: .logged) ?? false,
                       step: c.decodeIfPresent(String.self, forKey: .step),
-                      byCode: c.decodeIfPresent(Bool.self, forKey: .byCode) ?? false, missing: c.decodeIfPresent(Bool.self, forKey: .missing) ?? false)
+                      byCode: c.decodeIfPresent(Bool.self, forKey: .byCode) ?? false, missing: c.decodeIfPresent(Bool.self, forKey: .missing) ?? false,
+                      handed: c.decodeIfPresent(Bool.self, forKey: .handed) ?? false)
     }
 }
 
@@ -191,6 +194,9 @@ public final class OpenSales {
     /// The cashier went on to another sale while this one had no answer.
     func release(_ id: String) { change(id) { $0.onScreen = false } }
 
+    /// The bank asked for the card's PIN, which ends a payment: another one goes on for the same sale.
+    func goesOn(_ id: String, as next: String) { change(id) { $0.intentID = next } }
+
     /// Where the crypto payment of a sale stands; nil while none was seen.
     func step(_ id: String) -> String? { list.first { $0.intentID == id }?.step }
 
@@ -207,7 +213,9 @@ public final class OpenSales {
         guard mayAsk || live else { throw SessionExpired() }
         if s.byCode { return byCode(s, try await a.paid(with: s.intentID)) }
         var pi = try await a.intent(s.intentID)
-        if pi.status == "requires_payment_method" || (s.givenUp && pi.status == "requires_action") {
+        // The phone it was handed to may be about to take the card; after a while without this one, it will not.
+        let waits = s.handed && !s.givenUp && (s.onScreen || clock() - s.at < Self.handedEnds)
+        if (pi.status == "requires_payment_method" && !waits) || (s.givenUp && pi.status == "requires_action") {
             // The card never reached the platform, or nobody wants this QR code paid. It ends
             // here, so that nothing still on its way charges anybody.
             do {
@@ -223,6 +231,12 @@ public final class OpenSales {
         guard let step = pi.latestAttempt?.status, Self.arriving.contains(step) else { return pi }
         if !Task.isCancelled, self.step(s.intentID) != step { change(s.intentID) { $0.step = step } }
         return nil
+    }
+
+    /// The link of a paid sale's receipt; nil while the platform has not signed it. Nobody is asked for a face for it.
+    func receipt(_ id: String) async -> String? {
+        guard let a = try? api(), await a.live else { return nil }
+        return try? await a.intent(id).receipt?.claimUrl
     }
 
     /// The payment a static code brought: the first one of the amount asked, or else the first (each
@@ -331,8 +345,10 @@ public final class OpenSales {
 
     private static let arriving: Set<String> = ["confirming", "selling"]
     private static let undecided: Set<String> = ["requires_payment_method", "requires_confirmation", "requires_action", "processing", "authorized"]
-    private static let maxWait = Duration.seconds(15)
+    static let maxWait = Duration.seconds(15)
     /// After so many seconds a Pix by a static code should have come, and after so many it never will.
     private static let codeLate: Int64 = 10 * 60
     private static let codeEnds: Int64 = 24 * 3600
+    /// How long a card sale left with another phone waits for its card.
+    private static let handedEnds: Int64 = 10 * 60
 }

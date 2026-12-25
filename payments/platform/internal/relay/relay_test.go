@@ -224,3 +224,106 @@ func TestLiveDeliveryAndExpiration(t *testing.T) {
 		t.Fatalf("a forged event stored: %v", f)
 	}
 }
+
+// login authenticates the connection as a key (NIP-42).
+func (c *client) login(url, challenge string, k nostr.Keys) {
+	c.t.Helper()
+	auth := &nostr.Event{Kind: 22242, CreatedAt: time.Now().Unix(), Tags: [][]string{{"relay", url}, {"challenge", challenge}}}
+	auth.Sign(k, nil)
+	c.send("AUTH", auth)
+	if f := c.next(); f[0] != "OK" || f[2] != true {
+		c.t.Fatalf("auth: %v", f)
+	}
+}
+
+// Two phones of a shop talk through the relay (docs/03 §4.6): it takes a message from whoever said
+// who they are, hands it to its recipient alone, says when nobody waits for it, and keeps nothing.
+func TestEphemeralWrapsPassThrough(t *testing.T) {
+	r := &Relay{}
+	srv := httptest.NewServer(r)
+	defer srv.Close()
+	url := "ws" + strings.TrimPrefix(srv.URL, "http")
+	counter, _ := nostr.KeysFromHex(strings.Repeat("55", 32))
+	till, _ := nostr.KeysFromHex(strings.Repeat("66", 32))
+	stranger, _ := nostr.KeysFromHex(strings.Repeat("77", 32))
+	message := func() *nostr.Event {
+		t.Helper()
+		inner := &nostr.Event{Kind: 27710, CreatedAt: time.Now().Unix(), Tags: [][]string{{"p", till.PubHex}}, Content: `{"v":1}`}
+		if err := inner.Sign(counter, nil); err != nil {
+			t.Fatal(err)
+		}
+		_, wrap, err := nostr.Wrap(inner, counter, till.PubHex, nostr.WrapOptions{WrapKind: 21059})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return wrap
+	}
+	a, challenge := dial(t, url)
+	answer := func(want bool, why string) {
+		t.Helper()
+		a.send("EVENT", message())
+		if f := a.next(); f[0] != "OK" || f[2] != want || !strings.HasPrefix(f[3].(string), why) {
+			t.Fatalf("published: %v, want %v %q", f, want, why)
+		}
+	}
+	answer(false, "auth-required:") // whoever writes says who they are
+	a.login(url, challenge, counter)
+	answer(false, "mute:") // and hears that the other phone is not there
+
+	filter := map[string]any{"kinds": []int{21059}, "#p": []string{till.PubHex}}
+	s, sc := dial(t, url)
+	s.send("REQ", "x", filter)
+	if f := s.next(); f[0] != "CLOSED" || !strings.HasPrefix(f[2].(string), "auth-required:") {
+		t.Fatalf("a stranger's subscription: %v", f)
+	}
+	s.login(url, sc, stranger)
+	s.send("REQ", "x", filter)
+	if f := s.next(); f[0] != "CLOSED" {
+		t.Fatalf("a stranger who said who they are: %v", f)
+	}
+	s.send("REQ", "all", map[string]any{}) // everything there is to read
+	if f := s.next(); f[0] != "EOSE" {
+		t.Fatalf("the relay kept a message: %v", f)
+	}
+	answer(false, "mute:") // the stranger's subscription is none of its recipient's
+
+	b, bc := dial(t, url)
+	b.login(url, bc, till)
+	b.send("REQ", "in", filter)
+	if f := b.next(); f[0] != "EOSE" {
+		t.Fatalf("a message from before was kept: %v", f)
+	}
+	answer(true, "")
+	f := b.next()
+	if f[0] != "EVENT" || f[1] != "in" {
+		t.Fatalf("the till got %v", f)
+	}
+	raw, _ := json.Marshal(f[2])
+	var wrap nostr.Event
+	json.Unmarshal(raw, &wrap)
+	if inner, _, err := nostr.Unwrap(&wrap, till); err != nil || inner.Kind != 27710 || inner.PubKey != counter.PubHex {
+		t.Fatalf("the message: %v %v", inner, err)
+	}
+	b.send("REQ", "again", filter)
+	if f := b.next(); f[0] != "EOSE" {
+		t.Fatalf("the relay kept a message it had handed over: %v", f)
+	}
+	// Whoever wrote leaves while it is on its way: that takes nobody else off the line.
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	if n := r.deliver(gone, message()); n != 2 { // the till asked for it twice
+		t.Fatalf("handed over %d times", n)
+	}
+	for range 2 {
+		if f := b.next(); f[0] != "EVENT" {
+			t.Fatalf("the last message of a phone that left: %v", f)
+		}
+	}
+	a.ws.CloseNow()
+	c, cc := dial(t, url)
+	c.login(url, cc, counter)
+	c.send("EVENT", message())
+	if f := b.next(); f[0] != "EVENT" {
+		t.Fatalf("the next message: %v", f)
+	}
+}

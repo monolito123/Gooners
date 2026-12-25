@@ -103,7 +103,7 @@
             "description": "Exchange a NIP-98 event for a DPoP-bound session\n\nA device that has to attest first (a phone the owner added) is refused with 401 and\nattestation_required; it logs in again with its evidence in attestation. An iPhone's\nevidence covers the attestation_challenge the refusal brings, good for one login within\nfive minutes. Once attested with App Attest, an iPhone signs every login's exact body\n(App-Attest-Assertion); without it the login is refused with 403 assertion_invalid. A\nphone that was stopped is refused with 401, which says when and by whom (revoked_at,\nrevoked_by).\n",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"dpop_jwk\": {\n    \"kty\": \"EC\",\n    \"crv\": \"P-256\",\n    \"x\": \"f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU\",\n    \"y\": \"x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0\"\n  },\n  \"device_id\": \"dev_01JB9A2B3C4D5E6F7G8H9J0K1M\"\n}",
+              "raw": "{\n  \"dpop_jwk\": {\n    \"kty\": \"EC\",\n    \"crv\": \"P-256\",\n    \"x\": \"f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU\",\n    \"y\": \"x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0\"\n  },\n  \"device_id\": \"dev_01JB9A2B3C4D5E6F7G8H9J0K1M\",\n  \"message_key\": {\n    \"pubkey\": \"767ca94eb295d4e60d2cd21b408051b2cac6a0bc532666557f420f8c281a5731\",\n    \"expires_at\": \"2026-10-30T10:22:10Z\",\n    \"sig\": \"6fedfb9e30da6c222c24bcea7f9e0327ee27a33ebb9a65574bb770af90f70b8cdf754474ba3d3e0cbfd02b77dac4f546d0b0e0ef7983eab26f83cf011bdb497f\"\n  }\n}",
               "options": {
                 "raw": {
                   "language": "json"

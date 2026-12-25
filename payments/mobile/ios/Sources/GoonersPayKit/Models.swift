@@ -69,6 +69,11 @@ public struct Device: Codable, Sendable, Equatable {
     /// root_key, device, partner or operator; and the phone that asked, itself when it was unpaired.
     public var revokedBy: String?
     public var revokedByDevice: String?
+    /// What its app reads the messages of the shop's other phones with, while its device key vouches for it (docs/03 §4.6).
+    public var messageKey: MessageKey?
+
+    /// Its device key, in hex.
+    public var pubkey: String? { (try? Bech32.decode(hrp: "npub", deviceNpub))?.hex }
 }
 
 struct Devices: Codable, Sendable {
@@ -84,6 +89,8 @@ struct LoginBody: Codable, Sendable {
     var deviceId: String?
     /// Sent with a first login when the platform asks for it (attestation_required).
     var attestation: [String: String]?
+    /// So that the shop's other phones can say something to this one while its app is open.
+    var messageKey: MessageKey?
 }
 
 public struct Session: Codable, Sendable, Equatable {
@@ -99,6 +106,8 @@ public struct Session: Codable, Sendable, Equatable {
     public var scopes: [String]?
     /// What this version of the app may not do (AppVersion): no_card.
     public var restrictions: [String]?
+    /// Where the shop's phones reach each other (docs/03 §4.6).
+    public var relays: [String]?
 }
 
 public struct Merchant: Codable, Sendable, Equatable {

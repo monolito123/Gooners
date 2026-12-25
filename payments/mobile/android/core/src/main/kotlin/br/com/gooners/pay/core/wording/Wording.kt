@@ -20,6 +20,8 @@ import br.com.gooners.pay.core.invest.Investments
 import br.com.gooners.pay.core.records.OwnSale
 import br.com.gooners.pay.core.records.RecordedDay
 import br.com.gooners.pay.core.records.Records
+import br.com.gooners.pay.core.remote.Answer
+import br.com.gooners.pay.core.remote.ChargeMessage.State
 import br.com.gooners.pay.core.today.Today
 import java.time.Instant
 import java.time.LocalDate
@@ -216,6 +218,49 @@ object Wording {
         code == "integrity_refused" || code == "assertion_invalid" -> "Este aparelho não passou na verificação de segurança. Nenhum valor foi cobrado. Receba por Pix e atualize o app pela loja oficial."
         else -> "A goonersPAY não autorizou agora. Nenhum valor foi cobrado. Tente de novo ou use Pix."
     }
+
+    /** The method sheet, when the shop has other phones that can take the card (docs/05 §2.11). */
+    const val CARD_ON = "Passar o cartão em"
+    const val THIS_PHONE = "Este aparelho"
+
+    /** On the sheet of a phone whose own cards are off. */
+    const val CARDS_OFF_HERE = "O cartão está desligado nesta versão do app, por segurança. Outro aparelho da loja pode receber. Atualize este app para voltar a aceitar cartão aqui."
+
+    /** Under the name of the phone that takes the card, how it goes there. */
+    fun handed(a: Answer): String = when (a.state) {
+        null -> when {
+            a.apart -> "Este aparelho não alcança os outros agora. O app continua tentando. Se preferir, digite a venda direto no outro aparelho."
+            a.silent -> "Ainda sem resposta. Abra a goonersPAY nesse aparelho, com a tela ligada. O app continua chamando."
+            else -> "Chamando…"
+        }
+        State.SHOWN -> if (a.silent) UNHEARD else "A cobrança está na tela desse aparelho. Toque em Cobrar lá."
+        State.CHARGING -> when {
+            a.silent -> UNHEARD
+            a.goesOnAs != null -> "O banco pediu a senha. O cliente aproxima o cartão de novo nesse aparelho e digita a senha."
+            else -> "Aproxime o cartão nesse aparelho."
+        }
+        State.AUTHORIZING -> "O cartão já foi lido. Falta a resposta do banco."
+        else -> "Conferindo com a goonersPAY…"
+    }
+
+    private const val UNHEARD = "Sem notícias desse aparelho agora. A cobrança pode continuar lá, e o resultado aparece aqui."
+
+    /** Why another phone did not take the card. */
+    fun notTaken(phone: String, said: State?): String = when (said) {
+        State.BUSY -> "$phone está no meio de outra venda. Nenhum valor foi cobrado."
+        State.UNABLE -> "$phone não aceita cartão agora. Nenhum valor foi cobrado."
+        State.REFUSED -> "$phone não aceitou a cobrança. Nenhum valor foi cobrado."
+        State.ENDED -> "$phone não terminou a cobrança. Nenhum valor foi cobrado. Tente de novo ou use Pix."
+        else -> NOT_SENT
+    }
+
+    const val NOT_THIS_SALE = "A cobrança do outro aparelho não confere com esta venda. Veja em Vendas antes de cobrar de novo."
+
+    /** On the phone that is asked: who asks, and what became of it. */
+    fun asks(from: String): String = "$from pede uma cobrança"
+    fun calledOff(from: String): String = "$from cancelou a cobrança. Nenhum valor foi cobrado."
+    fun tryThere(from: String): String = "A venda é de $from. Para tentar de novo, cobre por lá."
+    const val NOT_THIS_CHARGE = "Esta cobrança não confere com a da goonersPAY. Nenhum valor foi cobrado. Peça para cobrar de novo."
 
     /** "Cancelar venda" (docs/06 §5): what became of it. */
     const val CANCELLED = "Venda cancelada. O cliente não será cobrado."

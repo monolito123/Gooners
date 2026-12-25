@@ -8,9 +8,9 @@ Every feature the specification describes, one row each: whether it exists, and 
 
 | State | Features | What it means |
 |-------|---------:|---------------|
-| **Built** | 56 | The code exists and tests exercise it. In the sandbox it runs against simulators; the last column says what the real thing needs |
+| **Built** | 57 | The code exists and tests exercise it. In the sandbox it runs against simulators; the last column says what the real thing needs |
 | **Partly** | 2 | Part of it works. The last column names the rest |
-| **To build** | 6 | Specified, no code yet, and nobody outside the project is needed |
+| **To build** | 5 | Specified, no code yet, and nobody outside the project is needed |
 | **Waiting** | 8 | It cannot be finished here: a contract, a licence, hardware, a certificate or real data has to come first |
 | **Later** | 7 | Planned for Phases 2 and 3 of the [roadmap](08-roadmap-risks.md#1-phases) |
 | **Total** | 79 | |
@@ -57,7 +57,7 @@ Two other measures:
 | Routing each card sale by expected margin, and to a second route when the first is down | [01 §6](01-acquiring-engine.md#6-smart-transaction-routing) | Partly | Each route has a fixed approval rate. The trained approval model and its experiments (§6.4) need real sales |
 | Pix QR without a connection, and cash sales | [03 §7.2](03-nostr-layer.md#72-what-works-offline), [05 §2.5](05-mobile.md#25-offline-first-queue-and-nostr-sync) | Built | |
 | Payment links, what one customer owes (a payment request), and the shop's public name and profile (kinds 37710, 7710, 17711; NIP-05) | [02 §4.8](02-api-reference.md#48-payment-links), [02 §8.11](02-api-reference.md#811-what-a-shop-shows-of-itself), [03 §4.5](03-nostr-layer.md#45-a-shops-public-name-links-and-profile) | Built | A public host for the page |
-| Charging on a colleague's phone (kind 27710) | [05 §3.2](05-mobile.md#32-acceptance-modes-and-fallback) | To build | |
+| A card on another phone of the shop (kind 27710) | [05 §2.11](05-mobile.md#211-a-card-on-another-phone-of-the-shop), [03 §4.6](03-nostr-layer.md#46-a-card-sale-on-another-phone-of-the-shop) | Built | Production relays that pass kind 21059 on |
 | Online card payments: 3-D Secure, network tokens, stored cards | [01 §4–5](01-acquiring-engine.md#4-emv-3-d-secure-card-not-present) | Waiting | A certified 3DS server; Visa and Mastercard token contracts |
 
 ### Money

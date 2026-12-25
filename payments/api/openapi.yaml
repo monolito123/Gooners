@@ -168,6 +168,9 @@ paths:
                   type: object
                   description: Platform attestation evidence, sent when a login is refused with `attestation_required` (a phone the owner added). Same forms as at enrollment.
                   additionalProperties: true
+                message_key:
+                  $ref: "#/components/schemas/MessageKey"
+                  description: What the app gets the messages of the shop's other phones with from now on. Without it the phone gets none.
       responses:
         "200":
           description: Session issued
@@ -3892,6 +3895,11 @@ components:
           type: array
           items:
             type: string
+        relays:
+          type: array
+          description: The Nostr relays where the shop's phones reach each other (docs/03 §4.6).
+          items:
+            type: string
         restrictions:
           type: array
           description: What operations turned off in the version this phone runs. With no_card it takes no card sales; Pix and the rest go on.
@@ -5909,6 +5917,9 @@ components:
         last_seen_at:
           $ref: "#/components/schemas/Timestamp"
           description: Its last login. Absent before the first.
+        message_key:
+          $ref: "#/components/schemas/MessageKey"
+          description: What its app gets the messages of the shop's other phones with, as its last login brought it. Absent when it brought none, once it has expired, and when the phone was stopped.
         listed:
           type: boolean
           description: |
@@ -5921,6 +5932,26 @@ components:
         revoked_by_device:
           $ref: "#/components/schemas/Id"
           description: With revoked_by device, the phone that asked. The same as id when the phone was unpaired.
+
+    MessageKey:
+      type: object
+      description: |
+        The key a running app signs and reads the messages of its shop's other phones with (docs/03
+        §4.6). The app makes one each time it starts and keeps it in memory; the phone's device key
+        says whose it is.
+      required: [pubkey, expires_at, sig]
+      properties:
+        pubkey:
+          type: string
+          description: The message key, x-only secp256k1, in hex.
+          pattern: "^[0-9a-f]{64}$"
+        expires_at:
+          $ref: "#/components/schemas/Timestamp"
+          description: Whole seconds, in UTC (Z), at most a day away.
+        sig:
+          type: string
+          description: The device key's BIP-340 signature of the SHA-256 of `goonerspay/v1/message-key:<device key>:<pubkey>:<expires_at>`, both keys in hex.
+          pattern: "^[0-9a-f]{128}$"
 
     Settlement:
       type: object

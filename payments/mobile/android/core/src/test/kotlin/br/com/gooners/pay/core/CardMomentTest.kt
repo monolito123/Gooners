@@ -82,6 +82,11 @@ class CardMomentTest {
         assertEquals(1_046.5, hertz(approved.take(960)), 60.0)
         assertEquals(1_568.0, hertz(approved.drop(1_200)), 60.0)
         assertEquals(220.0, hertz(Tone.DECLINED.samples(rate).toList()), 20.0)
+        val asked = Tone.ASKED.samples(rate).toList()
+        assertEquals(((0.12 + 0.08 + 0.12) * rate).toInt(), asked.size)
+        assertEquals(659.3, hertz(asked.take(960)), 60.0)
+        assertTrue(asked.subList(960, 1_600).all { it == 0f })
+        assertEquals(asked.take(960), asked.drop(1_600))
         for (t in Tone.entries) {
             val s = t.samples(rate)
             assertTrue("$t clips", s.maxOf(::abs) in 0.2f..0.5f)

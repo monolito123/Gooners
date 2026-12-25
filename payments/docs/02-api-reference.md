@@ -238,18 +238,25 @@ The app signs a NIP-98 event for this exact URL and method, with the SHA-256 of 
 ```http
 POST /v1/auth/nostr HTTP/2
 Host: api.goonerspay.example
-Authorization: Nostr eyJpZCI6ImE5Y2JmMmY4NGNmMThjMWJjMGM4Y2E2NGY1NDU0MWZjNzBiYTczOWFlOTBjNmU1NzJhZTRlM2UzNzVmZDEwZTgiLCJwdWJrZXkiOiI2YTIyZTQzY2M5YmRiZWZhZDdmNDdjZmEzMWQyYjRkYWE0YTE3NjI0NDViNjQ0MzA1YjhkOWE5MGZiN2VkZmUyIiwiY3JlYXRlZF9hdCI6MTc5MzI5NTEzMCwia2luZCI6MjcyMzUsInRhZ3MiOltbInUiLCJodHRwczovL2FwaS5nb29uZXJzcGF5LmV4YW1wbGUvdjEvYXV0aC9ub3N0ciJdLFsibWV0aG9kIiwiUE9TVCJdLFsicGF5bG9hZCIsImY2YzhhZTQ2YWM0NTYyNWJkMTE1NDE5Y2UwOTIyYTVmNzQwMGNjYjJjN2M1ZmVkZDhlZTIzODNiOGQ5MWZiZDUiXV0sImNvbnRlbnQiOiIiLCJzaWciOiJlMmQ3ZTc2NTMyZDkzZDhhMmNiMzg4ZjZjYTA4N2FiNTVkMjU3MDk4YzFhZWMzN2UxNmJhNTk0ZTg5ZTczMjk3YWJhMzMxYzQ4ZmU2NDIwNzQ0MTJiMTYwNjQwNmE5MjBlYzc2MjA3MmUxOGNiOGNkNjFkNWIxMjcwMzE0NDJiYyJ9
+Authorization: Nostr eyJpZCI6ImQxNTY2ZmE3MTllNDYxMzgzZjAzZGQ2OTVlYWUwY2UzNjcwYTg5YTg0ZjdhMDgyYjVmMWNhYjM3ZWMwMjk1OWUiLCJwdWJrZXkiOiI2YTIyZTQzY2M5YmRiZWZhZDdmNDdjZmEzMWQyYjRkYWE0YTE3NjI0NDViNjQ0MzA1YjhkOWE5MGZiN2VkZmUyIiwiY3JlYXRlZF9hdCI6MTc5MzI5NTEzMCwia2luZCI6MjcyMzUsInRhZ3MiOltbInUiLCJodHRwczovL2FwaS5nb29uZXJzcGF5LmV4YW1wbGUvdjEvYXV0aC9ub3N0ciJdLFsibWV0aG9kIiwiUE9TVCJdLFsicGF5bG9hZCIsIjk1YjVjMWJhMzI4MzgxMzM0MjA1MjRkNDFjYjM2NzI0NTI5M2E0MWIwMzRiYTc4MmMyNDAwZTljYzBhNGQxOGUiXV0sImNvbnRlbnQiOiIiLCJzaWciOiIwYjNlN2U0NWIzYmM1ZDIwMDJjNjA0OTQ3NTgxNjNlNDVjOWZlYjhlNDk5OTU4MThlYjQzZDlhNTYxNjhkNjc2YTRlOWFkYzIxNWY0ZmNjNTE0MGU2ZGQ5NzgyZTJiMDQ2MGM0OTQxZDU0N2Q2YWY2NmJkMzgzODMwMmZkZjg1MiJ9
 Content-Type: application/json
 ```
 
 ```json
 {
   "dpop_jwk": { "kty": "EC", "crv": "P-256", "x": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU", "y": "x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0" },
-  "device_id": "dev_01JB9A2B3C4D5E6F7G8H9J0K1M"
+  "device_id": "dev_01JB9A2B3C4D5E6F7G8H9J0K1M",
+  "message_key": {
+    "pubkey": "767ca94eb295d4e60d2cd21b408051b2cac6a0bc532666557f420f8c281a5731",
+    "expires_at": "2026-10-30T10:22:10Z",
+    "sig": "6fedfb9e30da6c222c24bcea7f9e0327ee27a33ebb9a65574bb770af90f70b8cdf754474ba3d3e0cbfd02b77dac4f546d0b0e0ef7983eab26f83cf011bdb497f"
+  }
 }
 ```
 
-The body goes on the wire in compact form, and the event's `payload` tag is the SHA-256 of exactly those bytes. The full signed event, the compact body and the complete header are in [`nostr/examples/27235-nip98-login.json`](../nostr/examples/27235-nip98-login.json). The header above is truncated for width.
+The body goes on the wire in compact form, and the event's `payload` tag is the SHA-256 of exactly those bytes. The full signed event, the compact body and the complete header are in [`nostr/examples/27235-nip98-login.json`](../nostr/examples/27235-nip98-login.json).
+
+`message_key` is what the shop's other phones reach this app with, to have a card read on it ([03 §4.6](03-nostr-layer.md#46-a-card-sale-on-another-phone-of-the-shop)). Its `sig` is the device key's, so a login with a key the device key does not vouch for, or vouches for longer than a day, is refused with `422`. Leave it out, and the others cannot reach this phone.
 
 ```json
 {
@@ -258,9 +265,12 @@ The body goes on the wire in compact form, and the event's `payload` tag is the 
   "expires_in": 900,
   "merchant_id": "mer_01JB8Z2K5D6F7G8H9J0K1M2N3P",
   "device_id": "dev_01JB9A2B3C4D5E6F7G8H9J0K1M",
-  "scopes": ["payments:write", "payments:read", "accounts:read", "settlements:read", "payouts:write"]
+  "scopes": ["payments:write", "payments:read", "accounts:read", "settlements:read", "payouts:write"],
+  "relays": ["wss://relay.goonerspay.example", "wss://relay2.goonerspay.example"]
 }
 ```
+
+`relays` are the ones the shop's phones reach each other over. A platform without relays names none, and then no phone offers another.
 
 When the platform verifies attestation and the device has not attested yet (a phone the owner added by its npub), the login is refused with `attestation_required`, and the app logs in again with its evidence in an `attestation` member next to `dpop_jwk`. From then on a copied device key opens no session on another phone:
 
@@ -1479,6 +1489,8 @@ A phone is lost or stolen, and the owner's root key is not at hand. `GET /v1/mer
 ```
 
 Its sessions end, its terminal takes no more sales, and enrollment codes it made are void. A phone that has already stopped answers `409`.
+
+An active phone in the list also has the `message_key` of its last login ([§3.2](#32-post-v1authnostr-merchant-apps)), until that expires. The shop's other phones ask it with that key to take a card ([03 §4.6](03-nostr-layer.md#46-a-card-sale-on-another-phone-of-the-shop)). A stopped phone has none.
 
 | Who stops it | `revoked_by` | The merchant's money |
 |--------------|--------------|----------------------|

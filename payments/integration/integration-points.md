@@ -42,7 +42,7 @@ The sandbox runs every point on a simulator or a stand-in, which is why the whol
 | 15 | Android card reading (licensed MPoC SDK) | Tap on Android | Built (the seam, and a DUKPT emulator for the sandbox); Contract (the vendor's SDK) | Required for cards on Android |
 | 16 | iPhone card reading (Tap to Pay on iPhone, or a BLE PCI PTS reader) | Tap on iPhone | Built (the Tap to Pay adapter, not offered); Contract (Apple's entitlement, a provider) | Required for cards on iPhone |
 | 17 | App release settings (API URL, pins, platform keys) and the stores | Shipping the apps | Built | Required |
-| 18 | Nostr relays | Customer receipts and what changes them, merchant copies, the public root | Built (client, archive and delivery queue, and `relaysim` for the sandbox); production relays to run or contract | Required |
+| 18 | Nostr relays | Customer receipts and what changes them, merchant copies, the public root, what a shop's phones say to each other | Built (client, archive and delivery queue, and `relaysim` for the sandbox); production relays to run or contract | Required |
 | 19 | Receipt claim page, payment links and NIP-05 file | Opening the receipt QR; paying a link | Built (served by the platform at `/c`, `/l` and `/.well-known/nostr.json`) | Required |
 | 20 | Timestamp anchoring (RFC 3161: an ICP-Brasil TSA, DigiCert, Sectigo; OpenTimestamps) | Dating the daily roots independently | Built | Optional |
 | 21 | Partners' webhook endpoints | Event delivery | Built | Per partner |
@@ -265,7 +265,8 @@ The relays must:
 - accept kind 1059;
 - serve wraps only to a NIP-42-authenticated reader whose key the wrap names;
 - take events of up to 64 KiB;
-- honour NIP-40 expiration.
+- honour NIP-40 expiration;
+- on their public address, take kind 21059 from whoever authenticated, hand it to its recipient when that one is connected, and never store it. The shop's phones ask each other to take a card that way ([03 §4.6](../docs/03-nostr-layer.md#46-a-card-sale-on-another-phone-of-the-shop)). A relay without it costs only that: the phone that asks hears nothing and says so.
 
 Run them yourself or contract them, at least two.
 
@@ -282,7 +283,7 @@ Without relays the customer's receipt QR leads nowhere, so production requires t
 
 See [03 §3.2](../docs/03-nostr-layer.md#32-claim-by-qr).
 
-What remains: route a public host to the platform and set `RECEIPT_CLAIM_BASE` to `https://<host>/c`. Production refuses the `goonerspay.example` placeholder. When the platform publishes to relays through private addresses, `RELAYS_PUBLIC` lists the addresses customers' browsers use.
+What remains: route a public host to the platform and set `RECEIPT_CLAIM_BASE` to `https://<host>/c`. Production refuses the `goonerspay.example` placeholder. When the platform publishes to relays through private addresses, `RELAYS_PUBLIC` lists the addresses that customers' browsers and the shop's phones use.
 
 Payment links ([02 §4.8](../docs/02-api-reference.md#48-payment-links)) begin at `PAYMENT_LINK_BASE`, `https://<host>/l`: by default on the host of `PUBLIC_API_URL`, and better on a short one of its own that customers learn to know. Route everything under `/l/` there to the platform. The two pages may share a host, as long as `/c`, `/l/` and `/.well-known/nostr.json` reach the platform. Keep the host for good: the addresses are printed on paper. Outside the sandbox only `https` is accepted. The shops' Nostr addresses end in `NOSTR_HOST`, by default the host of `PUBLIC_API_URL`; the brand's own domain reads better (`cafe-aurora@goonerspay.com.br`) and only has to pass `/.well-known/nostr.json` on to the platform, with its query.
 

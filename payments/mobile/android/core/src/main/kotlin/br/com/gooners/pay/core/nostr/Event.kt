@@ -5,6 +5,7 @@ import br.com.gooners.pay.core.randomBytes
 import br.com.gooners.pay.core.sha256
 import br.com.gooners.pay.core.toHex
 import fr.acinq.secp256k1.Secp256k1
+import fr.acinq.secp256k1.Secp256k1Exception
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -103,6 +104,17 @@ class NostrKeys(secret: ByteArray) {
     val npub: String get() = Bech32.npub(publicKeyHex)
 
     fun signSchnorr(message32: ByteArray, aux32: ByteArray): ByteArray = Secp256k1.signSchnorr(message32, secret, aux32)
+
+    /** What this key and the holder of [theirsHex] both reach, and nobody else (ECDH: the point's x, unhashed). */
+    fun sharedX(theirsHex: String): ByteArray {
+        val theirs = theirsHex.hexToBytes()
+        require(theirs.size == 32) { "a public key has 32 bytes" }
+        return try {
+            Secp256k1.pubKeyTweakMul(byteArrayOf(2) + theirs, secret).copyOfRange(1, 33)
+        } catch (e: Secp256k1Exception) {
+            throw IllegalArgumentException("not a public key", e)
+        }
+    }
 
     fun exportSecret(): ByteArray = secret.copyOf()
 

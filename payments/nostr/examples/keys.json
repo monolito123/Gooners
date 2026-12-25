@@ -40,6 +40,16 @@
       "role": "merchant-owner",
       "pubkey": "7f5276a9cb7d12aa79f74c30e19ae57200342a8bcd696af7397686536db766e2",
       "npub": "npub10af8d2wt05f2570hfscwrxh9wgqrg25te45k4aeew6r9xmdhvm3qgztlc5"
+    },
+    {
+      "role": "message-android",
+      "pubkey": "767ca94eb295d4e60d2cd21b408051b2cac6a0bc532666557f420f8c281a5731",
+      "npub": "npub1we72jn4jjh2wvrfv6gd5pqz3kt9vdg9u2vnxv4tlgg8cc2q62ucs547eyx"
+    },
+    {
+      "role": "message-ios",
+      "pubkey": "f9bd3636b5d73b64a43d9b924a73dc5d51958e7fe148882afd54be02908dd34f",
+      "npub": "npub1lx7nvd446uakffpanwfy5u7ut4getrnlu9ygs2ha2jlq9yyd6d8s2n8sw7"
     }
   ]
 }

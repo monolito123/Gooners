@@ -199,15 +199,18 @@ public final class GoonersPayAPI: Sendable {
     }
 
     /// POST /v1/auth/nostr: the body is sent exactly as its hash was signed, by the device key and,
-    /// with `signer`, by the key App Attest attested.
+    /// with `signer`, by the key App Attest attested. While it is unlocked the device key also vouches
+    /// for `me`, this app among the shop's phones (docs/03 §4.6).
     public func login(device: NostrKeys, dpop: P256Signer, deviceID: String? = nil, attestation: [String: String]? = nil,
-                      signer: AppAttest.Signer? = nil, within limit: Duration? = nil) async throws -> Session {
-        let body = try Self.encoder.encode(LoginBody(dpopJwk: dpop.publicJWK, deviceId: deviceID, attestation: attestation))
+                      signer: AppAttest.Signer? = nil, within limit: Duration? = nil, me: MessageIdentity? = nil) async throws -> Session {
+        let vouched = try me?.vouch(device, now: clock())
+        let body = try Self.encoder.encode(LoginBody(dpopJwk: dpop.publicJWK, deviceId: deviceID, attestation: attestation, messageKey: vouched?.key))
         let event = try NIP98.event(keys: device, method: "POST", url: baseURL + "/v1/auth/nostr", body: body, createdAt: clock())
         var headers = try await AppAttest.headers(signer, over: body)
         headers["Authorization"] = NIP98.header(event)
         let session: Session = try await send("POST", "/v1/auth/nostr", body: body, headers: headers, within: limit)
         await version?.loggedIn(session)
+        if let vouched { me?.accepted(vouched) }
         return session
     }
 
@@ -222,10 +225,11 @@ public final class GoonersPayAPI: Sendable {
     /// `signer` signs logins and card sales with the App Attest key. `onKey` runs while the device
     /// key is unwrapped for a login, whatever comes of that: it signs pending journal entries.
     /// `terminal` gives the terminal host once the terminal holds its certificate: card sales go there.
+    /// Each login vouches anew for `me`, this app among the shop's phones.
     public func authed(deviceKey: @escaping @Sendable () async throws -> NostrKeys, dpop: P256Signer, session: Session, signer: AppAttest.Signer? = nil,
                        onKey: @escaping @Sendable (NostrKeys) -> Void = { _ in },
-                       terminal: @escaping @Sendable () -> TerminalLink? = { nil }) -> Authed {
-        Authed(api: self, deviceKey: deviceKey, dpop: dpop, session: session, signer: signer, now: clock, onKey: onKey, terminal: terminal)
+                       terminal: @escaping @Sendable () -> TerminalLink? = { nil }, me: MessageIdentity? = nil) -> Authed {
+        Authed(api: self, deviceKey: deviceKey, dpop: dpop, session: session, signer: signer, now: clock, onKey: onKey, terminal: terminal, me: me)
     }
 
     /// A device session that logs in again when it expires or is refused.
@@ -240,12 +244,14 @@ public final class GoonersPayAPI: Sendable {
         private var expiresAt: Int64
         private var renewing: Task<Session, Error>?
         private let signer: AppAttest.Signer?
+        private let me: MessageIdentity?
         private var lastSigned: Task<Void, Never>?
 
         init(api: GoonersPayAPI, deviceKey: @escaping @Sendable () async throws -> NostrKeys, dpop: P256Signer, session: Session, signer: AppAttest.Signer?,
              now: @escaping @Sendable () -> Int64, onKey: @escaping @Sendable (NostrKeys) -> Void,
-             terminal: @escaping @Sendable () -> TerminalLink? = { nil }) {
+             terminal: @escaping @Sendable () -> TerminalLink? = { nil }, me: MessageIdentity? = nil) {
             self.api = api
+            self.me = me
             self.onKey = onKey
             self.terminal = terminal
             self.deviceKey = deviceKey
@@ -262,12 +268,12 @@ public final class GoonersPayAPI: Sendable {
         private func current(within limit: Duration?) async throws -> Session {
             if live { return session }
             if let r = renewing { return try await r.value } // one login, however many calls wait for it
-            let (api, deviceKey, dpop, deviceID, signer, onKey) = (api, deviceKey, dpop, session.deviceId, signer, onKey)
+            let (api, deviceKey, dpop, deviceID, signer, onKey, me) = (api, deviceKey, dpop, session.deviceId, signer, onKey, me)
             let task = Task<Session, Error> {
                 let key = try await deviceKey()
                 defer { key.wipe() }
                 onKey(key)
-                return try await inTurn { try await api.login(device: key, dpop: dpop, deviceID: deviceID, signer: signer, within: limit) }
+                return try await inTurn { try await api.login(device: key, dpop: dpop, deviceID: deviceID, signer: signer, within: limit, me: me) }
             }
             renewing = task
             defer { renewing = nil }

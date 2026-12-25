@@ -231,6 +231,49 @@ public enum Wording {
         return "A goonersPAY não autorizou agora. Nenhum valor foi cobrado. Tente de novo ou use Pix."
     }
 
+    /// The method sheet, when the shop has other phones that can take the card (docs/05 §2.11).
+    public static let cardOn = "Passar o cartão em"
+    public static let thisPhone = "Este aparelho"
+
+    /// On the sheet of a phone whose own cards are off.
+    public static let cardsOffHere = "O cartão está desligado nesta versão do app, por segurança. Outro aparelho da loja pode receber. Atualize este app para voltar a aceitar cartão aqui."
+
+    /// Under the name of the phone that takes the card, how it goes there.
+    public static func handed(_ a: Answer) -> String {
+        switch a.state {
+        case nil:
+            if a.apart { return "Este aparelho não alcança os outros agora. O app continua tentando. Se preferir, digite a venda direto no outro aparelho." }
+            return a.silent ? "Ainda sem resposta. Abra a goonersPAY nesse aparelho, com a tela ligada. O app continua chamando." : "Chamando…"
+        case .shown: return a.silent ? unheard : "A cobrança está na tela desse aparelho. Toque em Cobrar lá."
+        case .charging:
+            if a.silent { return unheard }
+            return a.goesOnAs != nil ? "O banco pediu a senha. O cliente aproxima o cartão de novo nesse aparelho e digita a senha." : "Aproxime o cartão nesse aparelho."
+        case .authorizing: return "O cartão já foi lido. Falta a resposta do banco."
+        default: return "Conferindo com a goonersPAY…"
+        }
+    }
+
+    private static let unheard = "Sem notícias desse aparelho agora. A cobrança pode continuar lá, e o resultado aparece aqui."
+
+    /// Why another phone did not take the card.
+    public static func notTaken(_ phone: String, _ said: ChargeMessage.State?) -> String {
+        switch said {
+        case .busy: "\(phone) está no meio de outra venda. Nenhum valor foi cobrado."
+        case .unable: "\(phone) não aceita cartão agora. Nenhum valor foi cobrado."
+        case .refused: "\(phone) não aceitou a cobrança. Nenhum valor foi cobrado."
+        case .ended: "\(phone) não terminou a cobrança. Nenhum valor foi cobrado. Tente de novo ou use Pix."
+        default: notSent
+        }
+    }
+
+    public static let notThisSale = "A cobrança do outro aparelho não confere com esta venda. Veja em Vendas antes de cobrar de novo."
+
+    /// On the phone that is asked: who asks, and what became of it.
+    public static func asks(_ from: String) -> String { "\(from) pede uma cobrança" }
+    public static func calledOff(_ from: String) -> String { "\(from) cancelou a cobrança. Nenhum valor foi cobrado." }
+    public static func tryThere(_ from: String) -> String { "A venda é de \(from). Para tentar de novo, cobre por lá." }
+    public static let notThisCharge = "Esta cobrança não confere com a da goonersPAY. Nenhum valor foi cobrado. Peça para cobrar de novo."
+
     /// "Cancelar venda" (docs/06 §5): what became of it.
     public static let cancelled = "Venda cancelada. O cliente não será cobrado."
     public static let returnedPix = "Venda cancelada. O valor volta ao cliente por Pix."

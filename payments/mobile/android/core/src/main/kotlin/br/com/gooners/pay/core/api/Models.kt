@@ -2,7 +2,10 @@ package br.com.gooners.pay.core.api
 
 import br.com.gooners.pay.core.Money
 import br.com.gooners.pay.core.auth.Jwk
+import br.com.gooners.pay.core.nostr.Bech32
 import br.com.gooners.pay.core.nostr.Event
+import br.com.gooners.pay.core.remote.MessageKey
+import br.com.gooners.pay.core.toHex
 import br.com.gooners.pay.core.wording.Wording
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -63,7 +66,12 @@ data class Device(
     /** root_key, device, partner or operator; and the phone that asked, itself when it was unpaired. */
     @SerialName("revoked_by") val revokedBy: String? = null,
     @SerialName("revoked_by_device") val revokedByDevice: String? = null,
-)
+    /** What its app reads the messages of the shop's other phones with, while its device key vouches for it (docs/03 §4.6). */
+    @SerialName("message_key") val messageKey: MessageKey? = null,
+) {
+    /** Its device key, in hex. */
+    val pubkey: String get() = Bech32.decode("npub", deviceNpub).toHex()
+}
 
 @Serializable
 data class Devices(val data: List<Device> = emptyList())
@@ -77,6 +85,8 @@ data class LoginBody(
     @SerialName("device_id") val deviceId: String? = null,
     /** Sent with a first login when the platform asks for it (attestation_required). */
     val attestation: JsonObject? = null,
+    /** So that the shop's other phones can say something to this one while its app is open. */
+    @SerialName("message_key") val messageKey: MessageKey? = null,
 )
 
 @Serializable
@@ -93,6 +103,8 @@ data class Session(
     val scopes: List<String> = emptyList(),
     /** What this version of the app may not do ([AppVersion]): no_card. */
     val restrictions: List<String> = emptyList(),
+    /** Where the shop's phones reach each other (docs/03 §4.6). */
+    val relays: List<String> = emptyList(),
 )
 
 @Serializable

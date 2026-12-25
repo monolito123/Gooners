@@ -44,7 +44,12 @@ class MainActivity : FragmentActivity() {
             val sunlightAuto by vm.sunlightAuto.collectAsStateWithLifecycle()
             GoonersPayTheme(sunlight = bright && sunlightAuto) { AppRoot(vm, bright) }
         }
-        lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) { vm.lookForPlatform() } }
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch { vm.lookForPlatform() }
+                launch { vm.stayInTouch() }
+            }
+        }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 vm.unlocker.request.collect { r -> if (r != null && r.second !== prompting) prompt(r.first, r.second) }

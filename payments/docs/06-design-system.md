@@ -136,6 +136,7 @@ Rules that keep it at two taps:
 - The keypad is the home screen. There is no menu to open before charging.
 - The method sheet remembers the last method and puts it first, under the thumb.
 - Installments (*parcelas*) default to 1×. Choosing more is one extra tap on the sheet, and only for credit.
+- The card can be read on another phone of the shop: one row on the sheet, *Passar o cartão em*, there only when the shop has such a phone ([05 §2.11](05-mobile.md#211-a-card-on-another-phone-of-the-shop)). A phone that reads cards starts with itself, so its two taps stay two. One that cannot starts with the phone it used last.
 - After approval the app returns to the keypad by itself after 4 seconds. The cashier's next action is always "type the next amount".
 - Nothing in the flow asks for confirmation. A wrong sale is undone with "Cancelar venda" on the result screen (a reversal on the day of the sale, a refund after it, [02 §4.6](02-api-reference.md#46-capture-cancel-refund)), which is faster than confirming every right one. A Pix sale cannot be reversed, so "Cancelar venda" refunds it to the payer (app sessions may refund their own merchant's sales only). A crypto sale is returned in crypto to an address the customer gives, which the app explains instead ([09 §3.2](09-digital-assets-international-b3.md#32-a-payment-in-crypto)).
 - A bar under the result shows the 4 seconds before the keypad returns, so the return is never a surprise; tapping the receipt QR (the customer is scanning it) keeps the result on screen.
@@ -184,11 +185,14 @@ The words, figures, axis steps and comparisons come from the same functions in t
 | Declined | Card shakes 2 px horizontally, once | One low note | Double pulse |
 | Under review (a crypto payment held while compliance checks who sent it) | None: plain text, neither the approval's mint nor the decline's coral | None | None. The screen says the payment arrived, is being checked and will reach the balance once cleared, and offers one action, Nova venda; it never says why ([09 §6.5](09-digital-assets-international-b3.md#65-screening-who-sends-each-deposit)) |
 | On its way (a crypto payment the network has not confirmed, or whose coins are being sold) | None: plain text and an even spinner | None | None. The screen says to wait with the goods until the confirmation, and offers Nova venda; the sound and the check come when it is approved |
+| Another phone of the shop asks this one to take a card | A card over whatever screen is open, with two buttons | A knock: the same note twice | One firm tick |
 | Warning banner | Slides in 200 ms | None | None |
+
+The screen stays on for as long as a sale or a colleague's request waits on it, and goes off by itself again afterwards.
 
 With "reduce motion" on, the motions become cross-fades. Sounds follow the device's ring mode, except the approval tone, which the merchant can force on in settings because a busy counter often needs it.
 
-As built: Android uses `HapticFeedbackConstants.CONFIRM`/`REJECT`/`CLOCK_TICK`, `AudioTrack` and the system animator scale for "reduce motion"; iOS uses `sensoryFeedback` (.success, .error, a light impact on card read), `AVAudioEngine` and `accessibilityReduceMotion`. Both apps synthesize the same tones (`Tone`: 1,500 Hz for the card, C6 then G6 for approval, A3 for a decline; soft attack and release, no audio files), and their tests measure each tone's frequencies. The tones follow the ring mode or the silent switch: on Android they play as notifications, on iOS in the ambient category. With the switch in Ajustes on, a silenced phone still plays the approval tone, as media on Android and in the playback category on iOS.
+As built: Android uses `HapticFeedbackConstants.CONFIRM`/`REJECT`/`CLOCK_TICK`/`LONG_PRESS`, `AudioTrack` and the system animator scale for "reduce motion"; iOS uses `sensoryFeedback` (.success, .error, a light impact on card read, a heavy one for a colleague's request), `AVAudioEngine` and `accessibilityReduceMotion`. Both apps synthesize the same tones (`Tone`: 1,500 Hz for the card, C6 then G6 for approval, A3 for a decline, E5 twice for a colleague's request; soft attack and release, no audio files), and their tests measure each tone's frequencies. The tones follow the ring mode or the silent switch: on Android they play as notifications, on iOS in the ambient category. With the switch in Ajustes on, a silenced phone still plays the approval tone, as media on Android and in the playback category on iOS.
 
 ---
 

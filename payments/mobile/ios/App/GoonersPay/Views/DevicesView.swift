@@ -99,6 +99,7 @@ private struct AddPhone: View {
                     }
                     .ignoresSafeArea()
                 }
+                .onChange(of: model.colleagues.request) { _, asked in if asked != nil { scanning = false } } // a customer waits
         }
         TextField("Código do aparelho (npub…)", text: $npub)
             .textInputAutocapitalization(.never)

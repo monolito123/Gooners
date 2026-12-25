@@ -89,6 +89,8 @@ func (s *Server) loginNostr(w http.ResponseWriter, r *http.Request) {
 		DPoPJWK     mobileauth.JWK `json:"dpop_jwk"`
 		DeviceID    string         `json:"device_id"`
 		Attestation map[string]any `json:"attestation"`
+		// MessageKey is what the phone gets its shop's messages with while its app runs (docs/03 §4.6).
+		MessageKey *mobileauth.MessageKey `json:"message_key"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
@@ -97,7 +99,7 @@ func (s *Server) loginNostr(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	assertion, _ := base64.StdEncoding.DecodeString(r.Header.Get("App-Attest-Assertion"))
-	sess, err := s.svc.Login(r.Context(), payments.LoginInput{Event: ev, DeviceID: in.DeviceID, DPoPJWK: in.DPoPJWK, Evidence: in.Attestation,
+	sess, err := s.svc.Login(r.Context(), payments.LoginInput{Event: ev, DeviceID: in.DeviceID, DPoPJWK: in.DPoPJWK, Evidence: in.Attestation, MessageKey: in.MessageKey,
 		Client: r.Header.Get(appHeader), Body: body, Assertion: assertion})
 	if errors.Is(err, mobileauth.ErrUnauthorized) || errors.Is(err, payments.ErrAssertion) {
 		var required *payments.AttestationRequired

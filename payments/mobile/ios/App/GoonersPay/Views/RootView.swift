@@ -1,5 +1,6 @@
 import GoonersPayKit
 import SwiftUI
+import UIKit
 
 struct RootView: View {
     @Environment(AppModel.self) private var model
@@ -31,13 +32,52 @@ struct RootView: View {
                 }
             }
         }
+        .overlay {
+            if model.screen == .home, !model.stopped, let asked = model.colleagues.request { AskedCard(asked: asked).id(asked.payment) }
+        }
         .overlay(alignment: .top) {
             if model.busy { ProgressView().padding(8) }
         }
+        .onChange(of: model.staysOn, initial: true) { _, on in UIApplication.shared.isIdleTimerDisabled = on }
         .alert("goonersPAY", isPresented: $model.showingMessage) {
             Button("OK", role: .cancel) {}
         } message: {
             Text(model.message ?? "")
+        }
+    }
+}
+
+/// Another phone of the shop asks this one to take a card (docs/05 §2.11), over whatever is on the
+/// screen. Only its two buttons answer.
+private struct AskedCard: View {
+    @Environment(AppModel.self) private var model
+    let asked: Asked
+    @State private var knocks = 0
+
+    private var how: String { asked.installments > 1 ? "Crédito em \(asked.installments)×" : asked.method.label }
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.5).ignoresSafeArea()
+            VStack(spacing: Space.lg) {
+                Text(Wording.asks(asked.from)).font(.title3.weight(.semibold)).multilineTextAlignment(.center)
+                AmountText(amount: asked.amount)
+                Text(how)
+                if let display = asked.display { Text(display).font(.footnote).foregroundStyle(Theme.textSecondary).multilineTextAlignment(.center) }
+                Button("Cobrar") { model.takeAsked() }.buttonStyle(.primary)
+                Button("Agora não") { model.colleagues.refuse() }.quietAction()
+            }
+            .frame(maxWidth: .infinity)
+            .card()
+            .padding()
+        }
+        .accessibilityAddTraits(.isModal)
+        .sensoryFeedback(.impact(weight: .heavy), trigger: knocks)
+        .onAppear {
+            knocks += 1
+            model.statement = nil // what lies over this screen would hide it
+            model.sounds.play(.asked)
+            AccessibilityNotification.Announcement("\(Wording.asks(asked.from)): \(asked.amount.spoken()), \(how)").post()
         }
     }
 }

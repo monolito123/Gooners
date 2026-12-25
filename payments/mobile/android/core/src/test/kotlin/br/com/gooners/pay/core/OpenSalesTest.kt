@@ -140,12 +140,12 @@ class OpenSalesTest {
 
     private fun phone(
         authed: () -> GoonersPayApi.Authed, unanswered: Long = 60_000, connected: () -> Boolean = { true }, code: PixCode? = null,
-        answer: Long = GoonersPayApi.ANSWER_MILLIS, clock: Clock = SystemClock,
+        answer: Long = GoonersPayApi.ANSWER_MILLIS, clock: Clock = SystemClock, returns: Long = 60_000,
     ): CheckoutController {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         scopes += scope
         return CheckoutController(authed, { SandboxCardReader(ByteArray(32)) }, { "000007" }, scope, pixPollMillis = 20,
-            journal = { journal }, cryptoOffer = { CryptoChoice() }, autoReturnMillis = 60_000, sales = memory, unansweredMillis = unanswered,
+            journal = { journal }, cryptoOffer = { CryptoChoice() }, autoReturnMillis = returns, sales = memory, unansweredMillis = unanswered,
             clock = clock, connected = connected, pixCode = { code }, answerMillis = answer, seen = { taken += "${it.id} ${it.status}" })
     }
 
@@ -291,7 +291,7 @@ class OpenSalesTest {
         assertTrue(results().isEmpty()) // nothing is known, so nothing is written
 
         // The connection is back: the sale had passed. Its result waits for the cashier.
-        payment = intent("captured", ""","receipt":{"claim_url":"https://r.example/c#k=1"}""")
+        payment = intent("captured")
         answers.remove("GET $PAYMENT")
         val found = c.ended()
         assertEquals("A venda foi aprovada.", found.words)
@@ -299,12 +299,47 @@ class OpenSalesTest {
         assertEquals(Money(7), (c.state.value as CheckoutState.Entering).amount)
         c.see(found)
         val shown = c.state.value as CheckoutState.Approved
-        assertEquals("https://r.example/c#k=1", shown.claimUrl)
+        assertNull(shown.claimUrl)
         assertNull(shown.returnsInMillis)
         assertTrue(c.openSales.list.value.isEmpty())
         assertEquals(listOf("approved"), results())
+        payment = intent("captured", RECEIPT) // signed only now
+        assertEquals(shown.copy(claimUrl = "https://r.example/c#k=1"), withTimeout(PATIENCE) { c.state.first { it != shown } })
         c.cancelSale() // and can still be taken back
         assertEquals(Wording.CANCELLED, c.reaches<CheckoutState.Cancelled>().message)
+    }
+
+    /** The platform says that a sale is paid a moment before it has signed the receipt: the tick does not wait, and the customer's code follows. */
+    @Test
+    fun theReceiptComesAfterTheTick() = runBlocking {
+        val a = authed()
+        val c = phone({ a }, returns = 2_000)
+        c.sell(PayMethod.PIX)
+        c.reaches<CheckoutState.PixQr>()
+        payment = intent("captured")
+        val paid = c.reaches<CheckoutState.Approved>()
+        assertNull(paid.claimUrl)
+        payment = intent("captured", RECEIPT)
+        assertEquals(paid.copy(claimUrl = "https://r.example/c#k=1"), withTimeout(PATIENCE) { c.state.first { it != paid } })
+        c.reaches<CheckoutState.Entering>() // the keypad comes back by itself all the same
+        // One that never comes is asked about while the sale is on the screen, and not after it.
+        payment = intent("requires_payment_method")
+        c.sell(PayMethod.PIX)
+        c.reaches<CheckoutState.PixQr>()
+        payment = intent("captured")
+        c.reaches<CheckoutState.Approved>()
+        val before = asked("GET $PAYMENT")
+        until { asked("GET $PAYMENT") > before + 2 }
+        assertNull((c.state.value as CheckoutState.Approved).claimUrl)
+        c.nextSale()
+        delay(50)
+        val after = asked("GET $PAYMENT")
+        delay(500)
+        assertEquals(after, asked("GET $PAYMENT"))
+        // Nobody is asked for a finger for it.
+        val over = again(api, expiresIn = 0)
+        assertNull(phone({ over }).openSales.receipt("pi_1"))
+        assertEquals(0, logins.get())
     }
 
     /** The app was closed while the bank was thinking. */
@@ -997,6 +1032,7 @@ class OpenSalesTest {
 
     private companion object {
         const val PAYMENT = "/v1/payment-intents/pi_1"
+        const val RECEIPT = ""","receipt":{"claim_url":"https://r.example/c#k=1"}"""
         fun pixCode(): String {
             fun f(id: String, value: String) = id + value.length.toString().padStart(2, '0') + value
             val body = f("00", "01") + f("01", "12") + f("26", f("00", "br.gov.bcb.pix") + f("25", "pix.example/qr/v2/1")) + f("52", "0000") + f("53", "986") +

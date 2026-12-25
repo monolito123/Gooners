@@ -7,7 +7,9 @@
 //     names, and the relay records that the receipt was claimed;
 //   - an event past its NIP-40 expiration is neither stored nor served;
 //   - of a kind that is replaced, such as a shop's profile or a payment link, only the newest
-//     event is kept.
+//     event is kept;
+//   - an ephemeral gift wrap (kind 21059), a message between two phones of a shop, is taken from
+//     whoever said who they are, handed to its recipient if that one is connected, and never kept.
 //
 // Production uses operated or contracted relays with the same rules (strfry, nostr-rs-relay
 // with authentication); this one keeps events in memory.
@@ -30,6 +32,9 @@ import (
 
 	"github.com/monolito123/Gooners/payments/platform/pkg/nostr"
 )
+
+// giftWraps are the kinds that only their recipient reads: a lasting one and an ephemeral one (NIP-59).
+var giftWraps = []int{1059, 21059}
 
 // Relay holds events in memory.
 type Relay struct {
@@ -143,6 +148,9 @@ type conn struct {
 
 func (c *conn) send(ctx context.Context, v ...any) {
 	b, _ := json.Marshal(v)
+	// What one connection wrote goes to others: they outlive it, and one that is stuck holds nobody up.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	_ = c.ws.Write(ctx, websocket.MessageText, b)
@@ -227,6 +235,10 @@ func (r *Relay) event(ctx context.Context, c *conn, raw json.RawMessage) {
 		c.send(ctx, "OK", e.ID, false, "invalid: expired")
 		return
 	}
+	if e.Kind >= 20000 && e.Kind < 30000 {
+		r.pass(ctx, c, &e)
+		return
+	}
 	r.mu.Lock()
 	if r.seen == nil {
 		r.seen, r.claimed = map[string]bool{}, map[string]time.Time{}
@@ -256,15 +268,36 @@ func (r *Relay) event(ctx context.Context, c *conn, raw json.RawMessage) {
 			r.events = r.events[1:]
 		}
 	}
+	r.mu.Unlock()
+	c.send(ctx, "OK", e.ID, true, map[bool]string{true: "duplicate:", false: ""}[dup])
+	if !dup {
+		r.deliver(ctx, &e)
+	}
+}
+
+// pass hands an ephemeral event to whoever waits for it now. Nothing of it stays.
+func (r *Relay) pass(ctx context.Context, c *conn, e *nostr.Event) {
+	c.mu.Lock()
+	known := len(c.authed) > 0
+	c.mu.Unlock()
+	switch {
+	case !known: // it is signed by a key of its own, so only the connection says who writes
+		c.send(ctx, "OK", e.ID, false, "auth-required: say who you are")
+	case r.deliver(ctx, e) == 0:
+		c.send(ctx, "OK", e.ID, false, "mute: nobody is waiting for it")
+	default:
+		c.send(ctx, "OK", e.ID, true, "")
+	}
+}
+
+// deliver sends an event to the connections that subscribed to it and may read it, and says to how many.
+func (r *Relay) deliver(ctx context.Context, e *nostr.Event) (n int) {
+	r.mu.Lock()
 	listeners := make([]*conn, 0, len(r.conns))
 	for l := range r.conns {
 		listeners = append(listeners, l)
 	}
 	r.mu.Unlock()
-	c.send(ctx, "OK", e.ID, true, map[bool]string{true: "duplicate:", false: ""}[dup])
-	if dup {
-		return
-	}
 	for _, l := range listeners {
 		l.mu.Lock()
 		subs := make(map[string][]Filter, len(l.subs))
@@ -274,19 +307,21 @@ func (r *Relay) event(ctx context.Context, c *conn, raw json.RawMessage) {
 		l.mu.Unlock()
 		for id, fs := range subs {
 			for _, f := range fs {
-				if f.match(&e) && r.readable(l, &e) {
-					l.send(ctx, "EVENT", id, &e)
-					r.markClaimed(l, &e)
+				if f.match(e) && r.readable(l, e) {
+					l.send(ctx, "EVENT", id, e)
+					r.markClaimed(l, e)
+					n++
 					break
 				}
 			}
 		}
 	}
+	return n
 }
 
 // readable: gift wraps only by an authenticated recipient.
 func (r *Relay) readable(c *conn, e *nostr.Event) bool {
-	if e.Kind != 1059 {
+	if !slices.Contains(giftWraps, e.Kind) {
 		return true
 	}
 	c.mu.Lock()
@@ -323,7 +358,7 @@ func (r *Relay) req(ctx context.Context, c *conn, args []json.RawMessage) {
 	}
 	// A filter that can reach gift wraps must name recipients the connection has proven.
 	for _, f := range filters {
-		if len(f.Kinds) == 0 || slices.Contains(f.Kinds, 1059) {
+		if len(f.Kinds) == 0 || slices.ContainsFunc(f.Kinds, func(k int) bool { return slices.Contains(giftWraps, k) }) {
 			c.mu.Lock()
 			ok := len(f.P) > 0
 			for _, p := range f.P {

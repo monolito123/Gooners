@@ -7,7 +7,7 @@ import FoundationNetworking
 /// canceled here. Who waited hears of it at once, and the request ends by itself.
 extension URLSession {
     func data(for request: URLRequest) async throws -> (Data, URLResponse) {
-        let answer = Answer()
+        let answer = Loaded()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { c in
                 answer.awaited(by: c)
@@ -20,7 +20,7 @@ extension URLSession {
 }
 
 /// The first thing that is known of a request; what comes after it is dropped.
-private final class Answer: @unchecked Sendable {
+private final class Loaded: @unchecked Sendable {
     typealias Outcome = Result<(Data, URLResponse), Error>
     private let lock = NSLock()
     private var outcome: Outcome?

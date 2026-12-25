@@ -128,6 +128,13 @@ public final class NostrKeys: @unchecked Sendable {
         return sig.dataRepresentation
     }
 
+    /// What this key and the holder of `theirs` both reach, and nobody else (ECDH: the point's x, unhashed).
+    func sharedX(_ theirs: String) throws -> Data {
+        guard let x = Data(hex: theirs), x.count == 32, let point = try? P256K.KeyAgreement.PublicKey(dataRepresentation: Data([2]) + x) else { throw Nip44.Refused() }
+        let key = try lock.withLock { try P256K.KeyAgreement.PrivateKey(dataRepresentation: secret) }
+        return key.sharedSecretFromKeyAgreement(with: point).withUnsafeBytes { Data($0.dropFirst()) } // its first byte says which of the two y
+    }
+
     public func exportSecret() -> Data { lock.withLock { Data(secret) } }
 
     public func nsec() -> String { Bech32.nsec(exportSecret()) }

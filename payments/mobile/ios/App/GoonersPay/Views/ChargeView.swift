@@ -36,9 +36,9 @@ struct ChargeView: View {
             Spacer()
             KeypadView(onDigit: co.digit, onBackspace: co.backspace)
             ChargeButton(enabled: !amount.isZero, repeating: last, charge: co.charge, repeatLast: co.repeatLast)
-        case let .choosingMethod(amount, methods, cardsOff, offline):
-            MethodSheet(amount: amount, methods: methods, cardsOff: cardsOff, offline: offline, sandboxReader: model.sandboxReader,
-                        choose: { co.choose($0, installments: $1) }, link: { model.writeLink(amount) }, back: co.back)
+        case let .choosingMethod(sheet):
+            MethodSheetView(sheet: sheet, sandboxReader: model.sandboxReader, cardOn: co.cardOn,
+                            choose: { co.choose($0, installments: $1) }, link: { model.writeLink(sheet.amount) }, back: co.back)
         case let .preparing(amount):
             Waiting(amount: amount, title: "Preparando a venda…", detail: nil)
             Button("Cancelar") { co.back() }.quietAction()
@@ -46,6 +46,10 @@ struct ChargeView: View {
             CardScreen(amount: amount, waiting: (readerName, pin), cancel: co.back)
         case let .authorizing(amount):
             CardScreen(amount: amount, waiting: nil, cancel: co.back)
+        case let .handed(amount, phone, answer):
+            Waiting(amount: amount, title: phone, detail: Wording.handed(answer))
+            // Once the card was read there the sale cannot be called off, and nobody has to wait here for its end.
+            if answer.sent { Button("Nova venda") { co.nextSale() }.buttonStyle(.secondary) } else { Button("Cancelar") { co.back() }.quietAction() }
         case let .checking(amount, unanswered):
             Waiting(amount: amount, title: "Conferindo a venda…", detail: unanswered ? Wording.unanswered : Wording.checking)
             if unanswered {
@@ -92,8 +96,8 @@ struct ChargeView: View {
             Spacer()
             if !done, sale != nil { Button("Tentar de novo") { co.cancelSale() }.buttonStyle(.primary) }
             if done { Button("Nova venda") { co.nextSale() }.buttonStyle(.primary) } else { Button("Voltar ao teclado") { co.nextSale() }.quietAction() }
-        case let .declined(amount, message):
-            DeclinedView(amount: amount, message: message, retry: co.back, next: co.nextSale)
+        case let .declined(amount, message, from):
+            DeclinedView(amount: amount, message: message, from: from, retry: co.back, next: co.nextSale)
         case let .arriving(amount, step, offline):
             // Paid by the customer, not yet a sale: no code to pay twice, no tone, and the cashier may go on.
             Text(Wording.arrivingTitle(step)).font(.largeTitle.bold()).foregroundStyle(Theme.textPrimary)
@@ -115,7 +119,8 @@ struct ChargeView: View {
     private func announce(_ s: CheckoutState) {
         switch s {
         case let .approved(sale): AccessibilityNotification.Announcement("\(ApprovedView.title(sale)), \(sale.amount.spoken())").post()
-        case let .declined(_, message): AccessibilityNotification.Announcement("Não aprovado. \(message)").post()
+        case let .handed(_, _, answer): AccessibilityNotification.Announcement(Wording.handed(answer)).post()
+        case let .declined(_, message, _): AccessibilityNotification.Announcement("Não aprovado. \(message)").post()
         case let .cancelled(_, _, message, _): AccessibilityNotification.Announcement(message).post()
         case let .arriving(_, step, offline):
             AccessibilityNotification.Announcement(offline ? Wording.arrivingOffline : "\(Wording.arrivingTitle(step)). \(Wording.arriving(step))").post()
@@ -288,12 +293,10 @@ private struct QuickAmounts: View {
 
 /// The method sheet: the last method first, under the thumb, and the only filled button;
 /// parcelas 1× unless the cashier taps another, and only for credit (docs/06 §5).
-private struct MethodSheet: View {
-    let amount: Money
-    let methods: [PayMethod]
-    let cardsOff: Bool
-    let offline: Bool
+private struct MethodSheetView: View {
+    let sheet: MethodSheet
     let sandboxReader: SandboxCardReader?
+    let cardOn: @MainActor (CardPhone?) -> Void
     let choose: @MainActor (PayMethod, Int) -> Void
     let link: @MainActor () -> Void
     let back: @MainActor () -> Void
@@ -308,16 +311,17 @@ private struct MethodSheet: View {
     }
 
     var body: some View {
-        AmountText(amount: amount)
+        AmountText(amount: sheet.amount)
         Text("Como o cliente vai pagar?").foregroundStyle(Theme.textSecondary)
         if let sandboxReader { TestCardPicker(reader: sandboxReader) }
         Spacer()
-        if methods.contains(.credit) {
+        if sheet.methods.contains(.credit) {
+            if !sheet.phones.isEmpty { phones }
             Text("Parcelas no crédito").font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, alignment: .leading)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach([1, 2, 3, 4, 6, 10, 12], id: \.self) { n in
-                        let label = n == 1 ? "À vista" : "\(n)× \(Money(amount.centavos / Int64(n)).format())"
+                        let label = n == 1 ? "À vista" : "\(n)× \(Money(sheet.amount.centavos / Int64(n)).format())"
                         Button(label) { parcelas = n }
                             .choice(selected: parcelas == n)
                             .accessibilityAddTraits(parcelas == n ? .isSelected : [])
@@ -325,20 +329,37 @@ private struct MethodSheet: View {
                 }
             }
         }
-        ForEach(Array(methods.enumerated()), id: \.element) { i, m in
+        ForEach(Array(sheet.methods.enumerated()), id: \.element) { i, m in
             if i == 0 {
                 Button(label(m)) { choose(m, parcelas) }.buttonStyle(.primary)
             } else {
                 Button(label(m)) { choose(m, parcelas) }.buttonStyle(.secondary)
             }
         }
-        if offline { Text(Wording.offlineSheet).font(.footnote).foregroundStyle(Theme.textSecondary).multilineTextAlignment(.center) }
-        if cardsOff {
-            Text(Wording.cardsOff).font(.footnote).foregroundStyle(Theme.textSecondary).multilineTextAlignment(.center)
+        if sheet.offline { Text(Wording.offlineSheet).font(.footnote).foregroundStyle(Theme.textSecondary).multilineTextAlignment(.center) }
+        if sheet.cardsOff {
+            Text(sheet.phones.isEmpty ? Wording.cardsOff : Wording.cardsOffHere).font(.footnote).foregroundStyle(Theme.textSecondary).multilineTextAlignment(.center)
             UpdateLink().buttonStyle(.secondary)
         }
-        if !offline { Button("Mandar um link de pagamento") { link() }.quietAction() }
+        if !sheet.offline { Button("Mandar um link de pagamento") { link() }.quietAction() }
         Button("Voltar") { back() }.quietAction()
+    }
+
+    /// Which phone of the shop takes the card (docs/05 §2.11).
+    @ViewBuilder private var phones: some View {
+        Text(Wording.cardOn).font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, alignment: .leading)
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                if sheet.here { choice(Wording.thisPhone, nil) }
+                ForEach(sheet.phones) { choice($0.name, $0) }
+            }
+        }
+    }
+
+    private func choice(_ name: String, _ phone: CardPhone?) -> some View {
+        Button(name) { cardOn(phone) }
+            .choice(selected: sheet.phone == phone)
+            .accessibilityAddTraits(sheet.phone == phone ? .isSelected : [])
     }
 }
 
@@ -435,6 +456,8 @@ private struct DeclinedView: View {
     @Environment(AppModel.self) private var model
     let amount: Money
     let message: String
+    /// The phone whose sale it was: to try again is up to it.
+    let from: String?
     let retry: @MainActor () -> Void
     let next: @MainActor () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -451,9 +474,14 @@ private struct DeclinedView: View {
                 withAnimation(.linear(duration: sunlight ? 0.1 : 0.2)) { shakes = 1 }
             }
         Text(message).multilineTextAlignment(.center)
+        if let from { Text(Wording.tryThere(from)).font(.footnote).foregroundStyle(Theme.textSecondary).multilineTextAlignment(.center) }
         Spacer()
-        Button("Tentar de novo") { retry() }.buttonStyle(.primary)
-        Button("Nova venda") { next() }.quietAction()
+        if from != nil {
+            Button("Voltar ao teclado") { next() }.buttonStyle(.primary)
+        } else {
+            Button("Tentar de novo") { retry() }.buttonStyle(.primary)
+            Button("Nova venda") { next() }.quietAction()
+        }
     }
 }
 

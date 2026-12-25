@@ -179,6 +179,117 @@ final class SandboxIntegrationTests: XCTestCase {
         XCTAssertEqual(sent.status, "paid")
     }
 
+    /// A card sale made at the counter, on a phone without a reader, is paid on the phone in the hall
+    /// (docs/05 §2.11). They know each other from the platform's list alone; their messages do without the
+    /// relay here, because Foundation has no WebSockets on Linux (RelaySocketTests has them on macOS).
+    @MainActor
+    func testACardIsTakenOnAColleaguesPhone() async throws {
+        guard let file = ProcessInfo.processInfo.environment["GOONERSPAY_SANDBOX"] else { throw XCTSkip("GOONERSPAY_SANDBOX not set") }
+        let info = try GoonersPayAPI.decoder.decode(Info.self, from: Data(contentsOf: URL(fileURLWithPath: file)))
+        func partner(_ path: String, _ body: String) async throws -> [String: Any] {
+            var req = URLRequest(url: URL(string: info.apiUrl + path)!)
+            req.httpMethod = "POST"
+            req.httpBody = Data(body.utf8)
+            for (k, v) in ["Authorization": "Bearer \(info.apiKey)", "Idempotency-Key": UUID().uuidString, "Content-Type": "application/json"] { req.setValue(v, forHTTPHeaderField: k) }
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            XCTAssertEqual((resp as! HTTPURLResponse).statusCode, 201, String(decoding: data, as: UTF8.self))
+            return try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        }
+        struct TooLate: Error, CustomStringConvertible { let description: String }
+        func until<T>(_ what: String, _ value: () -> T?) async throws -> T {
+            for _ in 0..<1200 {
+                if let v = value() { return v }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            throw TooLate(description: "waited in vain: \(what)")
+        }
+        let merchant = try await partner("/v1/merchants", #"{"legal":{"document":{"type":"cnpj","number":"12345678000195"},"legal_name":"Bar Swift Ltda","trade_name":"Bar Swift","mcc":"5812","city":"Olinda"},"settlement":{"default_speed":"instant"}}"#)["id"] as! String
+        let api = GoonersPayAPI(baseURL: info.apiUrl), at = Int64(Date().timeIntervalSince1970) - 10
+        let root = NostrKeys.generate(), counterKey = NostrKeys.generate(), hallKey = NostrKeys.generate()
+        let atCounter = DeviceList.Entry(pubkeyHex: counterKey.publicKeyHex, platform: "ios", label: "Balcão"), inHall = DeviceList.Entry(pubkeyHex: hallKey.publicKeyHex, platform: "ios", label: "Salão")
+        func create(_ k: NostrKeys, _ at: Int64, _ list: DeviceList.Entry...) throws -> DeviceCreate {
+            DeviceCreate(deviceNpub: k.npub, platform: "ios", model: "XCTest", attestation: ["type": "none"],
+                         authorizationEvent: try DeviceList.event(root: root, merchantID: merchant, devices: list, createdAt: at))
+        }
+        _ = try await api.enroll(code: partner("/v1/merchants/\(merchant)/enrollment-codes", "")["code"] as! String, create(counterKey, at, atCounter))
+        let air = Air(), stan = Counter()
+
+        @MainActor final class Phone {
+            let authed: GoonersPayAPI.Authed
+            let team: Colleagues
+            var checkout: CheckoutController!
+            var taken: [String] = []
+
+            init(_ api: GoonersPayAPI, _ key: NostrKeys, _ root: String, _ air: Air, _ stan: Counter, _ reader: SandboxCardReader?) async throws {
+                let me = MessageIdentity(), dpop = SoftwareP256Signer(), secret = key.exportSecret()
+                let authed = api.authed(deviceKey: { try NostrKeys(secret: secret) }, dpop: dpop, session: try await api.login(device: key, dpop: dpop, me: me), me: me)
+                self.authed = authed
+                weak var phone: Phone?
+                team = Colleagues(me: me, line: AirLine(air, me.keys.publicKeyHex), root: { root }, phonesNow: { try await authed.devices() },
+                                  busy: { phone?.checkout.state.idle != true }, takesCards: { phone?.checkout.takesCards == true })
+                team.relays = await authed.session.relays ?? []
+                checkout = CheckoutController(api: { authed }, reader: {
+                    if let reader { return reader }
+                    throw CardReadError("Nenhum leitor de cartão disponível neste aparelho. Use Pix.")
+                }, stan: stan, seen: { phone?.taken.append($0.id) }, colleagues: team, readsCards: { reader != nil })
+                phone = self
+            }
+        }
+        let counter = try await Phone(api, counterKey, root.publicKeyHex, air, stan, nil)
+        _ = try await counter.authed.registerDevice(create(hallKey, at + 1, atCounter, inHall))
+        let hall = try await Phone(api, hallKey, root.publicKeyHex, air, stan, SandboxCardReader(devKey: Data(hex: info.devCardKey)!))
+        for p in [counter, hall] {
+            XCTAssertTrue(p.team.relays.count == 1 && p.team.relays[0].hasPrefix("ws://"), "\(p.team.relays)")
+            p.team.know(try await p.authed.devices()) // as the app does at each login
+            XCTAssertEqual(p.team.relays, p.team.wanted)
+        }
+
+        // R$ 129,90 in three parcelas, then an amount for which the bank wants the PIN.
+        for (amount, parcelas) in [(Int64(12_990), 3), (25_065, 1)] {
+            counter.checkout.set(Money(amount))
+            counter.checkout.charge()
+            guard case let .choosingMethod(sheet) = counter.checkout.state else { return XCTFail("\(counter.checkout.state)") }
+            XCTAssertEqual("Salão", sheet.phone?.name)
+            counter.checkout.choose(.credit, installments: parcelas)
+            let asked = try await until("the hall is asked") { hall.team.request }
+            XCTAssertTrue(asked.amount == Money(amount) && asked.installments == parcelas && asked.from == "Balcão", "\(asked)")
+            hall.checkout.take(try XCTUnwrap(hall.team.accept()))
+            func approved(_ p: Phone) async throws -> Sale {
+                try await until("approved") { () -> Sale? in
+                    if case let .approved(s) = p.checkout.state { return s }
+                    if case let .declined(_, message, _) = p.checkout.state { XCTFail(message) }
+                    return nil
+                }
+            }
+            let here = try await approved(hall), there = try await approved(counter)
+            XCTAssertEqual(here.method, there.method)
+            let code = try await until("the receipt, signed a moment later") { counter.checkout.receipt }
+            XCTAssertEqual(here.claimURL, code)
+            let pi = try await counter.authed.intent(XCTUnwrap(there.intentID))
+            XCTAssertTrue(pi.sold && pi.amount == amount && (pi.installments?.count ?? 1) == parcelas, "\(pi)")
+            XCTAssertEqual(pi.id, hall.taken.last)
+            XCTAssertEqual(amount == 25_065, pi.id != asked.payment, "a PIN makes one payment more")
+            for p in [counter, hall] {
+                p.checkout.nextSale()
+                XCTAssertTrue(p.checkout.openSales.list.isEmpty)
+            }
+        }
+        XCTAssertTrue(counter.taken.isEmpty, "the phone that asked wrote nothing down")
+
+        // Taken back while it waits for somebody there: both phones and the platform know.
+        counter.checkout.set(Money(700))
+        counter.checkout.charge()
+        counter.checkout.choose(.debit)
+        let asked = try await until("the hall is asked") { hall.team.request }
+        counter.checkout.back()
+        _ = try await until("it leaves the screen") { hall.team.request == nil ? true : nil }
+        for _ in 0..<600 {
+            if try await counter.authed.intent(asked.payment).status == "canceled" { return }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTFail("the platform was not told")
+    }
+
     /// What a shop shows on the internet (docs/05 §2.10): links customers pay, signed by the phone that made them, and a profile signed by the owner.
     @MainActor
     func testAShopOnTheInternet() async throws {
@@ -313,9 +424,9 @@ final class SandboxIntegrationTests: XCTestCase {
         let checkout = CheckoutController(api: { authed }, reader: { reader }, stan: stans, pixPoll: .milliseconds(200), version: version)
         for d in [1, 5, 0, 0] { checkout.digit(d) }
         checkout.charge()
-        XCTAssertEqual(checkout.state, .choosingMethod(Money(1_500), methods: [.pix], cardsOff: true))
+        XCTAssertEqual(checkout.state, .choosingMethod(MethodSheet(Money(1_500), methods: [.pix], cardsOff: true, here: false)))
         checkout.choose(.credit)
-        XCTAssertEqual(checkout.state, .choosingMethod(Money(1_500), methods: [.pix], cardsOff: true))
+        XCTAssertEqual(checkout.state, .choosingMethod(MethodSheet(Money(1_500), methods: [.pix], cardsOff: true, here: false)))
         checkout.choose(.pix)
         let shown = try await until(checkout) { if case .pixQR = $0 { true } else { $0.isFinal } }
         guard case let .pixQR(_, waiting, _, _) = shown else { return XCTFail("\(shown)") }
@@ -456,7 +567,7 @@ final class SandboxIntegrationTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(100))
             ended = unread.state
         }
-        guard case let .declined(_, message) = ended else { return XCTFail("\(ended)") }
+        guard case let .declined(_, message, _) = ended else { return XCTFail("\(ended)") }
         XCTAssertEqual(message, Unread.message)
 
         // The terminal's certificate (docs/05 §2.4): a CSR for a key of its own (the Secure
@@ -552,7 +663,8 @@ final class SandboxIntegrationTests: XCTestCase {
         alone.see(try XCTUnwrap(alone.openSales.list.first))
         guard case let .approved(byCode) = alone.state else { return XCTFail("\(alone.state)") }
         XCTAssertEqual(byCode.intentID, brought.id)
-        XCTAssertTrue(byCode.amount == Money(4_500) && byCode.claimURL?.contains("#k=") == true, "\(byCode)")
+        for _ in 0..<100 where alone.receipt == nil { try await Task.sleep(for: .milliseconds(100)) } // signed a moment later
+        XCTAssertTrue(byCode.amount == Money(4_500) && alone.receipt?.contains("#k=") == true, "\(alone.state)")
         XCTAssertEqual(journal.cashNotCounted(from: before.date, to: before.date), CashTotal(sales: 1, gross: 1_250))
 
         // The journal: signed with the key unwrapped for login, uploaded in order, linked from the sale.
@@ -688,4 +800,9 @@ final class SandboxIntegrationTests: XCTestCase {
         }
         for k in [root, device, cashier] { k.wipe() }
     }
+}
+
+private extension CheckoutController {
+    /// The receipt's link on the screen of a sale.
+    var receipt: String? { if case let .approved(s) = state { s.claimURL } else { nil } }
 }

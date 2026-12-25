@@ -71,6 +71,12 @@ final class AppSettings: @unchecked Sendable {
         set { defaults.set(newValue, forKey: "last_method") }
     }
 
+    /// The shop's phone that took the last card handed over, by its device key (docs/05 §2.11).
+    var cardPhone: String {
+        get { string("card_phone") }
+        set { defaults.set(newValue, forKey: "card_phone") }
+    }
+
     /// The approval tone plays even in silent mode: a busy counter often needs it (docs/06 §7).
     var approvalTone: Bool {
         get { defaults.bool(forKey: "approval_tone") }
@@ -103,7 +109,7 @@ final class AppSettings: @unchecked Sendable {
 
     func clear() {
         for k in ["api_url", "sandbox_card_key", "merchant_id", "device_id", "device_pubkey", "merchant_root_pub", "trade_name", "root_backed_up",
-                  "device_list", "device_list_at", "stan", "last_method", "accepts_crypto", "approval_tone", "pix_code"] {
+                  "device_list", "device_list_at", "stan", "last_method", "card_phone", "accepts_crypto", "approval_tone", "pix_code"] {
             defaults.removeObject(forKey: k)
         }
     }
@@ -123,5 +129,9 @@ final class StoredMethods: MethodMemory {
     var last: PayMethod? {
         get { PayMethod(rawValue: settings.lastMethod) }
         set { settings.lastMethod = newValue?.rawValue ?? "" }
+    }
+    var phone: String? {
+        get { settings.cardPhone.isEmpty ? nil : settings.cardPhone }
+        set { settings.cardPhone = newValue ?? "" }
     }
 }

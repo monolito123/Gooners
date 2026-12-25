@@ -55,6 +55,9 @@ type Device struct {
 	CreatedAt    string         `json:"created_at"`
 	// LastSeenAt is its last login.
 	LastSeenAt string `json:"last_seen_at,omitempty"`
+	// MessageKey is what its app gets the messages of the shop's other phones with, as long as its
+	// device key vouches for it (docs/03 §4.6).
+	MessageKey *mobileauth.MessageKey `json:"message_key,omitempty"`
 	// Listed says whether the merchant's device list names it. A phone stopped while the list
 	// still does waits for the root key: to be taken off, or brought back.
 	Listed bool `json:"listed"`
@@ -391,7 +394,7 @@ func (s *Service) tellStopped(ctx context.Context, tx pgx.Tx, tenantID, merchant
 const listedDevice = `EXISTS (SELECT 1 FROM merchants m WHERE m.id = devices.merchant_id AND m.device_list->'tags' @> jsonb_build_array(jsonb_build_array('device', devices.pubkey::text)))`
 
 const deviceCols = `id, merchant_id, pubkey, platform, COALESCE(label, ''), COALESCE(model, ''), status, integrity, COALESCE(terminal_id, ''), created_at,
-	app_seen_at, revoked_at, COALESCE(revoked_by, ''), COALESCE(revoked_by_device, ''), ` + listedDevice
+	app_seen_at, revoked_at, COALESCE(revoked_by, ''), COALESCE(revoked_by_device, ''), CASE WHEN status = 'active' THEN message_key END, ` + listedDevice
 
 // GetDevice loads a device.
 func (s *Service) GetDevice(ctx context.Context, tenantID, id string) (*Device, error) {
@@ -399,7 +402,7 @@ func (s *Service) GetDevice(ctx context.Context, tenantID, id string) (*Device, 
 	if err != nil {
 		return nil, err
 	}
-	d, err := pgx.CollectExactlyOneRow(rows, scanDevice)
+	d, err := pgx.CollectExactlyOneRow(rows, s.scanDevice)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -417,21 +420,21 @@ func (s *Service) MerchantDevices(ctx context.Context, tenantID, merchantID stri
 	if err != nil {
 		return nil, err
 	}
-	out, err := pgx.CollectRows(rows, scanDevice)
+	out, err := pgx.CollectRows(rows, s.scanDevice)
 	if out == nil {
 		out = []Device{}
 	}
 	return out, err
 }
 
-func scanDevice(row pgx.CollectableRow) (Device, error) {
+func (s *Service) scanDevice(row pgx.CollectableRow) (Device, error) {
 	d := Device{Object: "device"}
 	var pub string
-	var integrity []byte
+	var integrity, message []byte
 	var created time.Time
 	var seen, revoked *time.Time
 	if err := row.Scan(&d.ID, &d.MerchantID, &pub, &d.Platform, &d.Label, &d.Model, &d.Status, &integrity, &d.TerminalID, &created,
-		&seen, &revoked, &d.RevokedBy, &d.RevokedByDevice, &d.Listed); err != nil {
+		&seen, &revoked, &d.RevokedBy, &d.RevokedByDevice, &message, &d.Listed); err != nil {
 		return d, err
 	}
 	var v struct {
@@ -447,6 +450,10 @@ func scanDevice(row pgx.CollectableRow) (Device, error) {
 	}
 	if revoked != nil {
 		d.RevokedAt = revoked.UTC().Format(time.RFC3339)
+	}
+	var k mobileauth.MessageKey
+	if json.Unmarshal(message, &k) == nil && k.Verify(pub, s.cfg.Now()) == nil {
+		d.MessageKey = &k
 	}
 	return d, nil
 }
@@ -580,7 +587,7 @@ func (s *Service) LookupEnrollment(ctx context.Context, code string) (*Enrollmen
 	if err != nil {
 		return nil, err
 	}
-	devices, err := pgx.CollectRows(rows, scanDevice)
+	devices, err := pgx.CollectRows(rows, s.scanDevice)
 	for _, d := range devices {
 		e.Devices = append(e.Devices, EnrolledDevice{DeviceNpub: d.DeviceNpub, Platform: d.Platform, Label: d.Label})
 	}
@@ -627,6 +634,8 @@ type Session struct {
 	// the new one in its journal from here on.
 	RootNpub string   `json:"root_npub,omitempty"`
 	Scopes   []string `json:"scopes"`
+	// Relays are where the shop's phones reach each other (docs/03 §4.6).
+	Relays []string `json:"relays,omitempty"`
 	// Restrictions are what this version of the app may not do (versions.go): no_card.
 	Restrictions []string `json:"restrictions,omitempty"`
 }
@@ -650,6 +659,8 @@ type LoginInput struct {
 	DeviceID string // "" for the device's newest merchant
 	DPoPJWK  mobileauth.JWK
 	Evidence map[string]any // its attestation, when the last login was refused for lack of it
+	// MessageKey is what the app gets its shop's messages with from now on; nil when it takes none.
+	MessageKey *mobileauth.MessageKey
 	// Client is what the phone runs (GoonersPay-App): it is kept with the device, and a
 	// stopped version is refused.
 	Client string
@@ -664,6 +675,13 @@ func (s *Service) Login(ctx context.Context, in LoginInput) (*Session, error) {
 	ev, deviceID, jwk, client := in.Event, in.DeviceID, in.DPoPJWK, in.Client
 	if _, err := jwk.PublicKey(); err != nil {
 		return nil, err
+	}
+	var message []byte
+	if in.MessageKey != nil {
+		if err := in.MessageKey.Verify(ev.PubKey, s.cfg.Now()); err != nil {
+			return nil, invalid("message_key: %v", err)
+		}
+		message, _ = json.Marshal(in.MessageKey)
 	}
 	if ok, err := s.ConsumeNonce(ctx, "nip98:"+ev.ID, 2*mobileauth.MaxSkew); err != nil || !ok {
 		if err != nil {
@@ -727,13 +745,14 @@ func (s *Service) Login(ctx context.Context, in LoginInput) (*Session, error) {
 	// One session for each device key: a copy of it that logs in puts the phone out, which puts the
 	// copy out in turn, and the shop notices. The one before has a minute to finish what it is doing.
 	token := randomToken(s.cfg.Env)
-	if _, err := s.pool.Exec(ctx, `WITH before AS (UPDATE sessions SET expires_at = $9 WHERE device_id = $5 AND revoked_at IS NULL AND expires_at > $9)
+	if _, err := s.pool.Exec(ctx, `WITH before AS (UPDATE sessions SET expires_at = $9 WHERE device_id = $5 AND revoked_at IS NULL AND expires_at > $9),
+			hears AS (UPDATE devices SET message_key = $10 WHERE id = $5)
 		INSERT INTO sessions (token_hash, id, tenant_id, merchant_id, device_id, jkt, scopes, expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-		hashToken(token), ids.New("ses"), tenantID, merchantID, deviceID, jwk.Thumbprint(), SessionScopes, s.cfg.Now().Add(SessionTTL), s.cfg.Now().Add(time.Minute)); err != nil {
+		hashToken(token), ids.New("ses"), tenantID, merchantID, deviceID, jwk.Thumbprint(), SessionScopes, s.cfg.Now().Add(SessionTTL), s.cfg.Now().Add(time.Minute), message); err != nil {
 		return nil, err
 	}
 	sess := &Session{Token: token, TokenType: "DPoP", ExpiresIn: int(SessionTTL.Seconds()), MerchantID: merchantID, DeviceID: deviceID,
-		TerminalID: terminal, AccountID: account, Scopes: SessionScopes, Restrictions: restrictions}
+		TerminalID: terminal, AccountID: account, Scopes: SessionScopes, Relays: s.cfg.PublicRelays, Restrictions: restrictions}
 	if root != "" {
 		sess.RootNpub, _ = nostr.EncodeNpub(root)
 	}

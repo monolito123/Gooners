@@ -19,6 +19,11 @@ import br.com.gooners.pay.core.api.TerminalResult
 import br.com.gooners.pay.core.base64
 import br.com.gooners.pay.core.journal.Journal
 import br.com.gooners.pay.core.pix.BrCode
+import br.com.gooners.pay.core.remote.Answer
+import br.com.gooners.pay.core.remote.Asked
+import br.com.gooners.pay.core.remote.CardPhone
+import br.com.gooners.pay.core.remote.ChargeMessage
+import br.com.gooners.pay.core.remote.Colleagues
 import br.com.gooners.pay.core.risk.RiskMonitor
 import br.com.gooners.pay.core.sandbox.CardReadException
 import br.com.gooners.pay.core.sandbox.CardReader
@@ -27,13 +32,18 @@ import br.com.gooners.pay.core.sandbox.base64Ciphertext
 import br.com.gooners.pay.core.wording.Wording
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -50,9 +60,11 @@ enum class PayMethod(val label: String) { CREDIT("Crédito"), DEBIT("Débito"), 
 /** Remembers the last method, so the sheet puts it first and a long press repeats it (docs/06 §5). */
 interface MethodMemory {
     var last: PayMethod?
+    /** The shop's phone that took the last card handed over, by its device key: a phone that reads no card itself starts with it. */
+    var phone: String?
 }
 
-class InMemoryMethods(override var last: PayMethod? = null) : MethodMemory
+class InMemoryMethods(override var last: PayMethod? = null, override var phone: String? = null) : MethodMemory
 
 /** The stablecoin and network a crypto charge asks for. */
 data class CryptoChoice(val asset: String = "USDT", val network: String = "tron") {
@@ -66,13 +78,23 @@ sealed interface CheckoutState {
     /**
      * The method sheet, the last method first. cardsOff: this version may not take cards
      * (AppVersion). offline: the phone has no session, so only what works without one is here.
+     * phones: the shop's other phones that can take the card, and phone the one it goes to; null is
+     * this one, when it is here: that it takes cards itself.
      */
-    data class ChoosingMethod(val amount: Money, val methods: List<PayMethod>, val cardsOff: Boolean = false, val offline: Boolean = false) : CheckoutState
+    data class ChoosingMethod(
+        val amount: Money, val methods: List<PayMethod>, val cardsOff: Boolean = false, val offline: Boolean = false,
+        val phones: List<CardPhone> = emptyList(), val phone: CardPhone? = null, val here: Boolean = true,
+    ) : CheckoutState
     /** The sale is being opened at the platform; a second tap on the sheet finds nothing to start. */
     data class Preparing(val amount: Money) : CheckoutState
     /** pin: the bank asked for the card's PIN, so the customer taps again and types it. */
     data class WaitingForCard(val amount: Money, val readerName: String, val pin: Boolean = false) : CheckoutState
     data class Authorizing(val amount: Money) : CheckoutState
+    /**
+     * Another phone of the shop takes the card (docs/05 §2.11) and says how it goes there. How the
+     * sale ends is what the platform says of its payment.
+     */
+    data class Handed(val amount: Money, val phone: String, val answer: Answer = Answer()) : CheckoutState
     /**
      * The card was sent and no answer came: the app asks the platform what became of the sale.
      * unanswered: it has not said for a while, and the cashier may go on (Wording.UNANSWERED).
@@ -106,7 +128,8 @@ sealed interface CheckoutState {
     data class Undoing(val amount: Money) : CheckoutState
     /** The outcome of "Cancelar venda"; when it failed, sale is the sale to try again. */
     data class Cancelled(val amount: Money, val done: Boolean, val message: String, val sale: Approved? = null) : CheckoutState
-    data class Declined(val amount: Money, val message: String) : CheckoutState
+    /** from: the phone of the shop whose sale this one took. To try again is up to that phone. */
+    data class Declined(val amount: Money, val message: String, val from: String? = null) : CheckoutState
     /**
      * The customer has sent the crypto payment: the network confirms it, then the coins are sold
      * (step, docs/02 §11.1). The screen follows it, and the cashier may go on: the keypad does then.
@@ -120,6 +143,9 @@ sealed interface CheckoutState {
 
     /** No sale is under way or just made: another screen may take this one's place. */
     val idle: Boolean get() = this is Entering || this is ChoosingMethod || this is Declined || this is Arriving || this is Reviewing
+
+    /** It waits for a card, a payment or an answer: the screen stays on. */
+    val waits: Boolean get() = !idle && this !is Approved && this !is Cancelled
 }
 
 /** Issues the terminal's trace numbers, 000001..999999; the app persists the counter. */
@@ -164,6 +190,10 @@ class CheckoutController(
     private val answerMillis: Long = GoonersPayApi.ANSWER_MILLIS,
     /** Told of each payment this phone took, when it is approved and again when it is undone (Records). */
     private val seen: (PaymentIntent) -> Unit = {},
+    /** The shop's other phones: they take a card for this one, and it for them. */
+    private val colleagues: Colleagues? = null,
+    /** Whether this phone has a card reader. */
+    private val readsCards: () -> Boolean = { true },
 ) {
     private val _state = MutableStateFlow<CheckoutState>(entering())
     val state: StateFlow<CheckoutState> = _state.asStateFlow()
@@ -173,17 +203,25 @@ class CheckoutController(
     private var onScreen: OpenSale? = null
     private var job: Job? = null
     private var autoReturn: Job? = null
+    private var receipt: Job? = null
+    /** The phone that takes the card of the sale on screen, and what it was asked. */
+    private var handedTo: Pair<CardPhone, Asked>? = null
+    /** The phone whose sale is on this screen, and what was being typed when it came: that is there again after it. */
+    private var taken: Pair<String, Money>? = null
 
     private fun entering(amount: Money = Money.zero()) = CheckoutState.Entering(amount, memory.last?.takeIf { it in methods() })
 
     private val cardsOff: Boolean get() = version?.cardsOff?.value == true
+
+    /** Whether this phone takes cards now, its own sales' and the other phones'. */
+    val takesCards: Boolean get() = !cardsOff && version?.mustUpdate?.value != true && readsCards()
 
     /** The methods this phone offers, the last one used first. */
     fun methods(): List<PayMethod> {
         val online = connected()
         val all = PayMethod.entries.filter {
             when (it) {
-                PayMethod.CREDIT, PayMethod.DEBIT -> online && !cardsOff
+                PayMethod.CREDIT, PayMethod.DEBIT -> online && (!cardsOff || cardPhones().isNotEmpty())
                 PayMethod.PIX -> online || pixCode() != null
                 PayMethod.CASH -> journal() != null
                 PayMethod.CRYPTO -> online && cryptoOffer() != null
@@ -207,10 +245,14 @@ class CheckoutController(
         }
     }
 
-    /** Tap 1: Cobrar opens the method sheet. */
+    /** Tap 1: Cobrar opens the method sheet. Meanwhile the platform says which of the shop's phones are open now. */
     fun charge() {
         val s = _state.value
-        if (s is CheckoutState.Entering && !s.amount.isZero) _state.value = choosing(s.amount)
+        if (s !is CheckoutState.Entering || s.amount.isZero) return
+        _state.value = choosing(s.amount)
+        scope.launch {
+            if (colleagues?.refresh() == true) _state.update { if (it is CheckoutState.ChoosingMethod) choosing(it.amount, it.phone) else it }
+        }
     }
 
     /** A long press on Cobrar: the last method straight away, one tap in all. */
@@ -222,19 +264,35 @@ class CheckoutController(
         choose(last)
     }
 
-    private fun choosing(amount: Money) = CheckoutState.ChoosingMethod(amount, methods(), cardsOff, offline = !connected())
+    private fun cardPhones(): List<CardPhone> = if (connected()) colleagues?.cardPhones().orEmpty() else emptyList()
+
+    private fun choosing(amount: Money, chosen: CardPhone? = null): CheckoutState.ChoosingMethod {
+        val phones = cardPhones()
+        val here = !cardsOff && readsCards()
+        val phone = phones.find { it.device == chosen?.device } ?: if (here) null else phones.find { it.device == memory.phone } ?: phones.firstOrNull()
+        return CheckoutState.ChoosingMethod(amount, methods(), cardsOff, offline = !connected(), phones, phone, here)
+    }
+
+    /** "Passar o cartão em": one of the shop's other phones, or this one when null. */
+    fun cardOn(phone: CardPhone?) {
+        val s = _state.value as? CheckoutState.ChoosingMethod ?: return
+        if (phone == null && !s.here) return
+        _state.value = s.copy(phone = phone)
+    }
 
     /** Tap 2: the method. Credit in parcelas when installments > 1. */
     fun choose(method: PayMethod, installments: Int = 1) {
         val s = _state.value as? CheckoutState.ChoosingMethod ?: return
         if (method !in methods()) {
-            _state.value = choosing(s.amount) // cards went off since the sheet opened: it says so
+            _state.value = choosing(s.amount, s.phone) // cards went off since the sheet opened: it says so
             return
         }
         memory.last = method
         when (method) {
-            PayMethod.CREDIT -> card(EmvApplication.CREDIT, installments)
-            PayMethod.DEBIT -> card(EmvApplication.DEBIT)
+            PayMethod.CREDIT, PayMethod.DEBIT -> {
+                val application = if (method == PayMethod.CREDIT) EmvApplication.CREDIT else EmvApplication.DEBIT
+                if (s.phone == null) card(application, installments) else hand(s.phone, application, installments)
+            }
             PayMethod.PIX -> pix()
             PayMethod.CASH -> cash()
             PayMethod.CRYPTO -> crypto()
@@ -244,8 +302,10 @@ class CheckoutController(
     fun back() {
         job?.cancel()
         leave()
-        _state.value = entering(amountOf(_state.value))
+        _state.value = entering(takeTyped() ?: amountOf(_state.value))
     }
+
+    private fun takeTyped(): Money? = taken?.second.also { taken = null }
 
     private fun log(type: String, amount: Money, vararg fields: Pair<String, String>) {
         val j = journal() ?: return
@@ -257,7 +317,7 @@ class CheckoutController(
         leave()
         autoReturn?.cancel()
         risk.cleared()
-        _state.value = entering()
+        _state.value = entering(takeTyped() ?: Money.zero())
     }
 
     /** Re-reads the methods on offer (the merchant changed a setting); a sale in progress is left alone. */
@@ -275,13 +335,37 @@ class CheckoutController(
 
     /** A sale's result. stays: it took a while, so it waits until the cashier has read it. */
     private fun show(end: CheckoutState, stays: Boolean = false) {
-        val r = if (end is CheckoutState.Approved && !end.held && !stays) end.copy(returnsInMillis = autoReturnMillis) else end
+        val r = when {
+            end is CheckoutState.Approved && !end.held && !stays -> end.copy(returnsInMillis = autoReturnMillis)
+            end is CheckoutState.Declined -> end.copy(from = taken?.first)
+            else -> end
+        }
         _state.value = r
-        if (r is CheckoutState.Approved && r.returnsInMillis != null) {
-            autoReturn?.cancel()
-            autoReturn = scope.launch {
-                delay(autoReturnMillis)
-                if (_state.value == r) nextSale()
+        if (r !is CheckoutState.Approved) return
+        awaitReceipt(r)
+        if (r.returnsInMillis == null) return
+        autoReturn?.cancel()
+        autoReturn = scope.launch {
+            delay(autoReturnMillis)
+            if ((_state.value as? CheckoutState.Approved)?.let { it.intentId == r.intentId && it.returnsInMillis != null } == true) nextSale()
+        }
+    }
+
+    /**
+     * The platform says that a sale is paid a moment before it has signed the receipt. The tick does not
+     * wait for that: the customer's code comes onto the screen after it.
+     */
+    private fun awaitReceipt(sale: CheckoutState.Approved) {
+        receipt?.cancel()
+        if (sale.claimUrl != null || sale.paidWith == PayMethod.CASH) return
+        receipt = scope.launch {
+            var wait = pixPollMillis / 4
+            while (true) {
+                delay(wait)
+                if ((_state.value as? CheckoutState.Approved)?.intentId != sale.intentId) return@launch
+                val url = openSales.receipt(sale.intentId)
+                if (url != null) return@launch _state.update { if (it is CheckoutState.Approved && it.intentId == sale.intentId) it.copy(claimUrl = url) else it }
+                wait = (wait * 2).coerceAtMost(OpenSales.MAX_WAIT_MILLIS)
             }
         }
     }
@@ -345,65 +429,183 @@ class CheckoutController(
 
     fun card(application: EmvApplication, installments: Int = 1) {
         val s = _state.value as? CheckoutState.ChoosingMethod ?: return
-        val amount = s.amount
+        _state.value = CheckoutState.Preparing(s.amount)
+        job = scope.launch { read(s.amount, application, parcelas(application, installments)) }
+    }
+
+    private fun parcelas(application: EmvApplication, count: Int): Installments? = count.takeIf { it > 1 && application == EmvApplication.CREDIT }?.let { Installments(it) }
+
+    /** Reads a card and has it charged: for a new payment, or for the one that another phone of the shop made. */
+    private suspend fun read(amount: Money, application: EmvApplication, parcelas: Installments?, given: PaymentIntent? = null, taking: Colleagues.Taking? = null) {
         val method = if (application == EmvApplication.DEBIT) PayMethod.DEBIT else PayMethod.CREDIT
+        var unused: String? = given?.id // a payment no card was sent for
+        var sent = false
+        try {
+            val authed = api()
+            val terminal = authed.session.terminalId ?: throw CardReadException("Este aparelho não tem terminal de cartão. Nenhum valor foi cobrado. Use Pix.")
+            val r = reader()
+            // The bank may ask for the card's PIN (pin_required). That sale is over, so the
+            // checkout starts one more on a new intent: the customer taps again and types the PIN.
+            var pin = false
+            while (true) {
+                val intent = given.takeIf { !pin } ?: authed.createIntent(IntentCreate(amount = amount.centavos, channel = "card_present", description = given?.description, installments = parcelas))
+                unused = intent.id
+                _state.value = CheckoutState.WaitingForCard(amount, r.name, pin)
+                taking?.says(ChargeMessage.State.CHARGING, goesOnAs = intent.id.takeIf { pin })
+                val card = r.read(amount, application, pin)
+                // Posture reads files (root, hooks): off the main thread.
+                val report = withContext(Dispatchers.Default) { risk.tapped(amount) }
+                _state.value = CheckoutState.Authorizing(amount)
+                val stanValue = stan.next()
+                val tap = journal()?.let { runCatching { it.append("tap_started", JsonObject(mapOf("payment_intent_id" to JsonPrimitive(intent.id),
+                    "amount" to Journal.amount(amount.centavos), "terminal_id" to JsonPrimitive(terminal), "stan" to JsonPrimitive(stanValue)))) }.getOrNull() }
+                val sale = open(OpenSale(intent.id, amount.centavos, method, clock.now(), label(parcelas), stanValue))
+                sent = true
+                taking?.says(ChargeMessage.State.AUTHORIZING)
+                var asked: PaymentIntent? = null // what the platform said of it, when the answer was lost
+                val result = try {
+                    authed.authorize(TerminalAuthorization(intent.id, terminal, stanValue, application.wire,
+                        localTime(Instant.now()), Sred(card.format, card.ksn, card.base64Ciphertext()), tap?.id,
+                        DeviceRisk(report.milli / 1000.0, report.model, report.signals),
+                        card.pin?.let { OnlinePin(it.format, it.ksn, base64(it.block)) }))
+                } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    // No answer, or one that settles nothing: the customer may have been charged,
+                    // so the platform says what became of the sale (docs/02 §4.5).
+                    asked = check(sale)
+                    answer(asked, (e as? ApiException)?.takeIf { it.status in 400..499 }?.let(::refusal))
+                }
+                risk.result(result.status)
+                close(sale, journalResult(result.status), asked ?: paid(intent, result, method))
+                // Once a PIN went with the card, asking again would only repeat the answer.
+                if (result.status == "pin_required" && !pin && card.pin == null) {
+                    pin = true
+                    sent = false // that payment is over, and the next one has no card yet
+                    unused = null
+                    continue
+                }
+                show(cardEnd(sale, result), stays = asked != null)
+                taking?.says(if (result.status == "approved") ChargeMessage.State.APPROVED else ChargeMessage.State.DECLINED)
+                break
+            }
+        } catch (e: Exception) {
+            if (!sent) {
+                if (taking?.calledOff?.value != true) abandon(unused) // else the phone that made it ends it
+                taking?.says(ChargeMessage.State.ENDED)
+            }
+            currentCoroutineContext().ensureActive() // the cashier left, and the screen is not this sale's any more
+            fail(amount, notCharged(e))
+        }
+    }
+
+    private fun label(parcelas: Installments?): String = parcelas?.let { "${it.count}×" }.orEmpty()
+
+    /** Why a card sale ended before anything was charged. */
+    private fun notCharged(e: Exception): String = when (e) {
+        is CardReadException -> e.message ?: "Não deu para ler o cartão. Nenhum valor foi cobrado. Tente de novo."
+        is ApiException -> refusal(e)
+        else -> "Sem conexão com a goonersPAY. Nenhum valor foi cobrado. Confira a internet e tente de novo."
+    }
+
+    // ---- a card on another phone of the shop (docs/05 §2.11) ----
+
+    /** Has [phone] take the card. This phone makes the payment, says who takes it, and follows it at the platform. */
+    private fun hand(phone: CardPhone, application: EmvApplication, installments: Int) {
+        val s = _state.value as? CheckoutState.ChoosingMethod ?: return
+        val team = colleagues ?: return
+        val amount = s.amount
+        memory.phone = phone.device
         _state.value = CheckoutState.Preparing(amount)
         job = scope.launch {
-            var unused: String? = null // a payment no card was sent for
-            try {
-                val authed = api()
-                val terminal = authed.session.terminalId
-                    ?: return@launch fail(amount, "Este aparelho não tem terminal de cartão. Nenhum valor foi cobrado. Use Pix.")
-                val parcelas = installments.takeIf { it > 1 && application == EmvApplication.CREDIT }?.let { Installments(it) }
-                val r = reader()
-                // The bank may ask for the card's PIN (pin_required). That sale is over, so the
-                // checkout starts one more on a new intent: the customer taps again and types the PIN.
-                var pin = false
-                while (true) {
-                    val intent = authed.createIntent(IntentCreate(amount = amount.centavos, channel = "card_present", installments = parcelas))
-                    unused = intent.id
-                    _state.value = CheckoutState.WaitingForCard(amount, r.name, pin)
-                    val card = r.read(amount, application, pin)
-                    // Posture reads files (root, hooks): off the main thread.
-                    val report = withContext(Dispatchers.Default) { risk.tapped(amount) }
-                    _state.value = CheckoutState.Authorizing(amount)
-                    val stanValue = stan.next()
-                    val tap = journal()?.let { runCatching { it.append("tap_started", JsonObject(mapOf("payment_intent_id" to JsonPrimitive(intent.id),
-                        "amount" to Journal.amount(amount.centavos), "terminal_id" to JsonPrimitive(terminal), "stan" to JsonPrimitive(stanValue)))) }.getOrNull() }
-                    val sale = open(OpenSale(intent.id, amount.centavos, method, clock.now(), parcelas?.let { "${it.count}×" }.orEmpty(), stanValue))
-                    unused = null
-                    var asked: PaymentIntent? = null // what the platform said of it, when the answer was lost
-                    val result = try {
-                        authed.authorize(TerminalAuthorization(intent.id, terminal, stanValue, application.wire,
-                            localTime(Instant.now()), Sred(card.format, card.ksn, card.base64Ciphertext()), tap?.id,
-                            DeviceRisk(report.milli / 1000.0, report.model, report.signals),
-                            card.pin?.let { OnlinePin(it.format, it.ksn, base64(it.block)) }))
-                    } catch (e: Exception) {
-                        ensureActive()
-                        // No answer, or one that settles nothing: the customer may have been charged,
-                        // so the platform says what became of the sale (docs/02 §4.5).
-                        asked = check(sale)
-                        answer(asked, (e as? ApiException)?.takeIf { it.status in 400..499 }?.let(::refusal))
-                    }
-                    risk.result(result.status)
-                    close(sale, journalResult(result.status), asked ?: paid(intent, result, method))
-                    // Once a PIN went with the card, asking again would only repeat the answer.
-                    if (result.status == "pin_required" && !pin && card.pin == null) {
-                        pin = true
-                        continue
-                    }
-                    show(cardEnd(sale, result), stays = asked != null)
-                    break
-                }
+            val parcelas = parcelas(application, installments)
+            val method = if (application == EmvApplication.DEBIT) PayMethod.DEBIT else PayMethod.CREDIT
+            val made = try {
+                api().createIntent(IntentCreate(amount = amount.centavos, channel = "card_present", installments = parcelas))
             } catch (e: Exception) {
-                abandon(unused)
-                ensureActive() // the cashier left, and the screen is not this sale's any more
-                fail(amount, when (e) {
-                    is CardReadException -> e.message ?: "Não deu para ler o cartão. Nenhum valor foi cobrado. Tente de novo."
-                    is ApiException -> refusal(e)
-                    else -> "Sem conexão com a goonersPAY. Nenhum valor foi cobrado. Confira a internet e tente de novo."
-                })
+                ensureActive()
+                return@launch fail(amount, notCharged(e))
             }
+            val asked = Asked(made.id, amount, method, parcelas?.count ?: 1)
+            val sale = open(OpenSale(made.id, amount.centavos, method, clock.now(), label(parcelas), handed = true))
+            handedTo = phone to asked
+            _state.value = CheckoutState.Handed(amount, phone.name)
+            val followed = MutableStateFlow(sale.copy(onScreen = true))
+            val talk = launch {
+                team.hand(phone, asked).collect { a ->
+                    a.goesOnAs?.takeIf { it != followed.value.intentId }?.let { next ->
+                        openSales.goesOn(followed.value.intentId, next)
+                        followed.update { it.copy(intentId = next) }
+                        onScreen = followed.value
+                    }
+                    _state.update { if (it is CheckoutState.Handed) it.copy(answer = a) else it }
+                    when (a.state) {
+                        // Nothing was charged there, and nobody will charge it: the platform is told, and says whether it is so.
+                        ChargeMessage.State.BUSY, ChargeMessage.State.UNABLE, ChargeMessage.State.REFUSED, ChargeMessage.State.DECLINED, ChargeMessage.State.ENDED -> followed.update { it.copy(givenUp = true) }
+                        ChargeMessage.State.APPROVED -> openSales.nudge()
+                        else -> {}
+                    }
+                }
+            }
+            val (last, pi) = handedEnd(made, followed)
+            talk.cancel()
+            val said = (_state.value as? CheckoutState.Handed)?.answer?.state
+            close(last, "", pi)
+            show(when {
+                last.intentId != made.id && !continues(made, pi) -> CheckoutState.Declined(amount, Wording.NOT_THIS_SALE)
+                pi.status == "canceled" -> CheckoutState.Declined(amount, Wording.notTaken(phone.name, said))
+                else -> cardEnd(last, answer(pi))
+            })
+        }
+    }
+
+    /** The payment of a sale handed over, once it has ended; the one that goes on with a PIN, if the other phone made one. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private suspend fun handedEnd(made: PaymentIntent, followed: StateFlow<OpenSale>): Pair<OpenSale, PaymentIntent> = followed.mapLatest { s ->
+        val pi = openSales.follow(s) {}
+        // The other phone names that payment in a moment, unless it gave up.
+        if (s.intentId == made.id && !s.givenUp && answer(pi).status == "pin_required") delay(PIN_WAIT_MILLIS)
+        s to pi
+    }.first()
+
+    /** Whether a payment the other phone named is the same sale once more: made after the first one, for the same amount. */
+    private fun continues(made: PaymentIntent, pi: PaymentIntent): Boolean = pi.amount == made.amount && pi.channel == made.channel && pi.createdAt >= made.createdAt
+
+    /**
+     * Takes the card of a sale that another phone of the shop made, as somebody here accepted. The
+     * platform's word on the payment counts, not that phone's: its amount, and that it waits for a card.
+     */
+    fun take(taking: Colleagues.Taking) {
+        val s = _state.value
+        if (!s.idle) return taking.says(ChargeMessage.State.BUSY)
+        val asked = taking.asked
+        job?.cancel()
+        leave() // a crypto payment may still be arriving on the screen: the keypad says when it has
+        taken = asked.from to ((s as? CheckoutState.Entering)?.amount ?: (s as? CheckoutState.ChoosingMethod)?.amount ?: Money.zero())
+        risk.cleared()
+        _state.value = CheckoutState.Preparing(asked.amount)
+        job = scope.launch {
+            val sale = launch {
+                val pi = try {
+                    api().intent(asked.payment)
+                } catch (e: Exception) {
+                    taking.says(ChargeMessage.State.ENDED)
+                    ensureActive()
+                    return@launch fail(asked.amount, if (e is ApiException && e.status == 404) Wording.NOT_THIS_CHARGE else notCharged(e))
+                }
+                if (pi.status != "requires_payment_method" || pi.channel != "card_present" || pi.amount != asked.amount.centavos) {
+                    taking.says(ChargeMessage.State.ENDED)
+                    return@launch fail(asked.amount, if (pi.status == "canceled") Wording.calledOff(asked.from) else Wording.NOT_THIS_CHARGE)
+                }
+                read(asked.amount, if (asked.method == PayMethod.DEBIT) EmvApplication.DEBIT else EmvApplication.CREDIT, pi.installments?.takeIf { it.count > 1 }, pi, taking)
+            }
+            val takenBack = launch {
+                taking.calledOff.first { it }
+                if (_state.value !is CheckoutState.Preparing && _state.value !is CheckoutState.WaitingForCard) return@launch // its card was read: the platform decides
+                sale.cancelAndJoin()
+                fail(asked.amount, Wording.calledOff(asked.from))
+            }
+            sale.join()
+            if (!taking.calledOff.value) takenBack.cancel()
         }
     }
 
@@ -548,6 +750,7 @@ class CheckoutController(
         logResult(sale, result, pi)
         openSales.done(sale.intentId)
         onScreen = null
+        handedTo = null
     }
 
     /**
@@ -557,6 +760,13 @@ class CheckoutController(
     private fun leave() {
         val sale = onScreen ?: return
         onScreen = null
+        handedTo?.let { (phone, asked) ->
+            handedTo = null
+            if ((_state.value as? CheckoutState.Handed)?.answer?.sent != true) {
+                colleagues?.callOff(phone, asked)
+                return openSales.giveUp(sale.intentId)
+            }
+        }
         if (sale.isCard || openSales.step(sale.intentId) != null) openSales.release(sale.intentId) else openSales.giveUp(sale.intentId)
     }
 
@@ -575,11 +785,14 @@ class CheckoutController(
         val end = openSales.list.value.firstOrNull { it.intentId == sale.intentId }?.end ?: return
         if (_state.value !is CheckoutState.Entering) return
         openSales.done(sale.intentId)
-        if (end is CheckoutState.Approved) _state.value = end
+        if (end !is CheckoutState.Approved) return
+        _state.value = end
+        awaitReceipt(end)
     }
 
     /** A static code's entry names the payment it brought; a code nobody paid has none, and no result. */
     private fun logResult(sale: OpenSale, result: String, pi: PaymentIntent) {
+        if (sale.handed) return // the phone that took the card writes it down
         when {
             !sale.byCode -> log("auth_result", sale.amount, "payment_intent_id" to sale.intentId, "result" to result, *listOfNotNull(sale.stan?.let { "stan" to it }).toTypedArray())
             pi.id.isNotEmpty() -> log("auth_result", Money(pi.amount), "payment_intent_id" to pi.id, "result" to result, "txid" to sale.intentId)
@@ -599,7 +812,7 @@ class CheckoutController(
     private fun refusal(e: ApiException): String = stopped(e) ?: Wording.saleRefused(e.problem?.code, e.problem?.detail)
 
     private fun fail(amount: Money, message: String) {
-        _state.value = CheckoutState.Declined(amount, message)
+        _state.value = CheckoutState.Declined(amount, message, taken?.first)
     }
 
     companion object {
@@ -610,6 +823,9 @@ class CheckoutController(
          */
         fun localTime(at: Instant): String =
             DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(at.atOffset(ZoneOffset.UTC).withNano(0))
+
+        /** How long after the bank asked for the PIN the phone that has the card takes to say so. */
+        private const val PIN_WAIT_MILLIS = 10_000L
 
         const val PIN_AGAIN = "O banco do cliente pediu a senha de novo. Nenhum valor foi cobrado. Tente outro cartão ou Pix."
         const val CRYPTO_REVIEW = "O pagamento chegou e passa por uma verificação de segurança. A venda entra no saldo assim que ela terminar; acompanhe em Vendas. Pode seguir atendendo."
@@ -683,6 +899,7 @@ class CheckoutController(
             is CheckoutState.Preparing -> s.amount
             is CheckoutState.WaitingForCard -> s.amount
             is CheckoutState.Authorizing -> s.amount
+            is CheckoutState.Handed -> s.amount
             is CheckoutState.Checking -> Money.zero() // it may have been charged: the next sale starts afresh
             is CheckoutState.PixQr -> s.amount
             is CheckoutState.StaticQr -> s.amount

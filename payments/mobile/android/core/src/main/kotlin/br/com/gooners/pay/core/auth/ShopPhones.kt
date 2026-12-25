@@ -26,7 +26,7 @@ data class ShopPhone(
         /** What the platform says of the shop's phones: those that wait for the owner's answer, this one, then the others. */
         fun of(devices: List<Device>, ownPubkeyHex: String, zone: ZoneId = ZoneId.systemDefault()): List<ShopPhone> =
             devices.filter { it.status == "active" || it.listed }.map { d ->
-                val pub = Bech32.decode("npub", d.deviceNpub).toHex()
+                val pub = d.pubkey
                 val stopped = d.status != "active"
                 ShopPhone(d.id, pub, d.platform, Wording.phone(d), Wording.phoneLine(d, devices, zone), pub == ownPubkeyHex, stopped,
                     stopped && d.revokedBy == "device" && d.revokedByDevice != d.id)

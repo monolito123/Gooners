@@ -85,6 +85,16 @@ export function canonicalJson(value) {
  * Receipts deliberately keep the inner signature: they must be non-repudiable (03 §2.3). Private
  * messages (kind 14) have none.
  */
+const vouchText = (device, key) => sha256(utf8ToBytes(`goonerspay/v1/message-key:${device}:${key.pubkey}:${key.expires_at}`));
+
+/** A phone's device key says until when a message key is its app's (03 §4.6), as the apps do at login. */
+export function vouch(device, pubkey, expires_at, label) {
+  return { pubkey, expires_at, sig: bytesToHex(schnorr.sign(vouchText(device.pk, { pubkey, expires_at }), device.sk, det('aux/vouch/' + label))) };
+}
+
+/** Whether a device key vouches for a message key. */
+export const vouches = (devicePk, key) => schnorr.verify(hexToBytes(key.sig), vouchText(devicePk, key), hexToBytes(devicePk));
+
 export function giftWrap(inner, authorKey, recipientPk, label, { wrapKind = 1059, sealAt, wrapAt, wrapTags = [] } = {}) {
   const sealKey = nip44.v2.utils.getConversationKey(authorKey.sk, recipientPk);
   const seal = signEvent(

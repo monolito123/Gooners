@@ -61,6 +61,8 @@ private final class Story: @unchecked Sendable {
         #"{"id":"pi_1","status":"\#(status)","amount":4500,"merchant_id":"mer_1"\#(extra)}"#
     }
 
+    static let receipt = #","receipt":{"claim_url":"https://r.example/c#k=1"}"#
+
     static let pixCode: String = {
         func f(_ id: String, _ value: String) -> String { id + String(format: "%02d", value.count) + value }
         let body = f("00", "01") + f("01", "12") + f("26", f("00", "br.gov.bcb.pix") + f("25", "pix.example/qr/v2/1")) + f("52", "0000") + f("53", "986")
@@ -170,11 +172,12 @@ private final class Clock: @unchecked Sendable {
 
     /// Starts the app; memory is what an earlier one left behind.
     func open(_ memory: InMemorySales? = nil, patience: Duration = .seconds(60), connected: @escaping @MainActor () -> Bool = { true }, code: PixCode? = nil,
-              answer: Duration = GoonersPayAPI.answerTime, clock: Clock? = nil, api: (@MainActor () throws -> GoonersPayAPI.Authed)? = nil) -> CheckoutController {
+              answer: Duration = GoonersPayAPI.answerTime, clock: Clock? = nil, returns: Duration = .seconds(60),
+              api: (@MainActor () throws -> GoonersPayAPI.Authed)? = nil) -> CheckoutController {
         let usual = session()
         let journal = journal
         let c = CheckoutController(api: api ?? { usual }, reader: { SandboxCardReader(devKey: Data(count: 32)) }, stan: Traces(), pixPoll: .milliseconds(20),
-                                   journal: { journal }, cryptoOffer: { CryptoChoice() }, autoReturn: .seconds(60), sales: memory ?? self.memory, patience: patience,
+                                   journal: { journal }, cryptoOffer: { CryptoChoice() }, autoReturn: returns, sales: memory ?? self.memory, patience: patience,
                                    clock: { clock?.now ?? Int64(Date().timeIntervalSince1970) }, connected: connected, pixCode: { code }, answer: answer,
                                    seen: { [weak self] p in self?.taken.append(p) })
         apps.append(c)
@@ -240,7 +243,7 @@ final class OpenSalesTests: XCTestCase {
     }
 
     @MainActor private func declined(_ c: CheckoutController) async throws -> String {
-        try await until("declined") { if case let .declined(_, m) = c.state { m } else { nil } }
+        try await until("declined") { if case let .declined(_, m, _) = c.state { m } else { nil } }
     }
 
     @MainActor private func onQR(_ c: CheckoutController, offline: Bool = false) async throws {
@@ -398,20 +401,60 @@ final class OpenSalesTests: XCTestCase {
         XCTAssertEqual(try shop.results(), []) // nothing is known, so nothing is written
 
         // The connection is back: the sale had passed. Its result waits for the cashier.
-        story.intent = Story.intent("captured", #","receipt":{"claim_url":"https://r.example/c#k=1"}"#)
+        story.intent = Story.intent("captured")
         story.on("GET \(payment)", nil)
         let found = try await ended(c)
         XCTAssertEqual(found.words, "A venda foi aprovada.")
         c.digit(7)
         XCTAssertEqual(c.state.amount, Money(7))
         c.see(found)
-        guard case let .approved(shown) = c.state else { return XCTFail("\(c.state)") }
-        XCTAssertEqual(shown.claimURL, "https://r.example/c#k=1")
+        guard case var .approved(shown) = c.state else { return XCTFail("\(c.state)") }
+        XCTAssertNil(shown.claimURL)
         XCTAssertNil(shown.returnsIn)
         XCTAssertTrue(c.openSales.list.isEmpty)
         XCTAssertEqual(try shop.results(), ["approved"])
+        story.intent = Story.intent("captured", Story.receipt) // signed only now
+        try await until("the customer's code") { c.state == .approved(shown) ? nil : true }
+        shown.claimURL = "https://r.example/c#k=1"
+        XCTAssertEqual(c.state, .approved(shown))
         let undone = try await undo(c) // and can still be taken back
         XCTAssertEqual(undone.message, Wording.cancelled)
+    }
+
+    /// The platform says that a sale is paid a moment before it has signed the receipt: the tick does not wait, and the customer's code follows.
+    @MainActor
+    func testTheReceiptComesAfterTheTick() async throws {
+        let shop = Shop(), story = shop.story, c = shop.open(returns: .seconds(2))
+        defer { shop.shut() }
+        sell(c, .pix)
+        try await onQR(c)
+        story.intent = Story.intent("captured")
+        var paid = try await approved(c)
+        XCTAssertNil(paid.claimURL)
+        story.intent = Story.intent("captured", Story.receipt)
+        try await until("the customer's code") { c.state == .approved(paid) ? nil : true }
+        paid.claimURL = "https://r.example/c#k=1"
+        XCTAssertEqual(c.state, .approved(paid))
+        try await until("the keypad comes back by itself all the same") { if case .entering = c.state { true } else { nil } }
+        // One that never comes is asked about while the sale is on the screen, and not after it.
+        sell(c, .pix)
+        try await onQR(c)
+        story.intent = Story.intent("captured")
+        _ = try await approved(c)
+        let before = story.asked("GET \(payment)")
+        try await until("it is asked about") { story.asked("GET \(payment)") > before + 2 ? true : nil }
+        guard case let .approved(still) = c.state else { return XCTFail("\(c.state)") }
+        XCTAssertNil(still.claimURL)
+        c.nextSale()
+        try await Task.sleep(for: .milliseconds(50))
+        let after = story.asked("GET \(payment)")
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(story.asked("GET \(payment)"), after)
+        // Nobody is asked for a face for it.
+        let over = shop.session(expiresIn: 0)
+        let none = await shop.open(api: { over }).openSales.receipt("pi_1")
+        XCTAssertNil(none)
+        XCTAssertEqual(story.logins, 0)
     }
 
     /// The app was closed while the bank was thinking.
@@ -886,9 +929,9 @@ final class OpenSalesTests: XCTestCase {
         let c = shop.open(connected: { box.session != nil }, code: Shop.code, api: { try there() })
         for d in [4, 5, 0, 0] { c.digit(d) }
         c.charge()
-        XCTAssertEqual(c.state, .choosingMethod(Money(4_500), methods: [.pix, .cash], offline: true))
+        XCTAssertEqual(c.state, .choosingMethod(MethodSheet(Money(4_500), methods: [.pix, .cash], offline: true)))
         c.choose(.credit)
-        XCTAssertEqual(c.state, .choosingMethod(Money(4_500), methods: [.pix, .cash], offline: true))
+        XCTAssertEqual(c.state, .choosingMethod(MethodSheet(Money(4_500), methods: [.pix, .cash], offline: true)))
         c.choose(.pix)
         try await onCode(c)
         c.sawThePix()

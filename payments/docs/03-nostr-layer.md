@@ -35,7 +35,7 @@ The platform treats every relay the way the SMA messenger does ([`messenger/docs
 | **7716** | regular | Hourly head of the operations audit trail ([§6.3a](#63a-the-operations-audit-trail)) | Platform transparency key | **Public** | The same as 7715 |
 | **17710** | replaceable | Device authorization list | Merchant **root** key | Public | Platform relays |
 | **17711** | replaceable | Merchant payment profile ([§4.5](#45-a-shops-public-name-links-and-profile)) | Merchant root key | Public | Platform relays |
-| **27710** | ephemeral | Remote charge / checkout status | Merchant device | Gift-wrapped as kind **21059** | Another device of the same merchant |
+| **27710** | ephemeral | A card sale on another phone of the shop, and how it goes there ([§4.6](#46-a-card-sale-on-another-phone-of-the-shop)) | A merchant device's message key | Gift-wrapped as kind **21059** | The message key of another device of the same merchant |
 | **27711** | ephemeral | Reconciliation request | Merchant device | Gift-wrapped as 21059 | Platform inbox key |
 | **27712** | ephemeral | Reconciliation response | Platform inbox key | Gift-wrapped as 21059 | Requesting device |
 | **37710** | addressable (`d` tag) | Payment link ([§4.5](#45-a-shops-public-name-links-and-profile)) | Authorized merchant device | Public | Platform relays |
@@ -201,6 +201,9 @@ flowchart TD
   DAL --> D3["Web dashboard<br/>no key: NIP-46 remote signing via the phone"]
   D1 -->|"signs"| E1["NIP-98 logins, 7710 requests, 7714 journals, 37710 links"]
   D2 -->|"signs"| E1
+  D2 -->|"vouches for 24 h"| MK["Message key<br/>in memory only, new with each start of the app"]
+  D1 -->|"vouches for 24 h"| MK
+  MK -->|"signs"| E2["27710 between the shop's phones (§4.6)"]
   RK -->|"signs"| PROF["17711 profile"]
 ```
 
@@ -307,6 +310,72 @@ A real link, signed by the phone *Caixa 1* of [§4.2](#42-device-authorization):
 - **What a reader checks.** The signature; that the root key's device list (kind 17710) names the phone that signed; and, when the shop has a profile, that NIP-05 answers its address with that root key. The amount and the receiver of the money come from the page in any case, never from the event.
 - **When something changes.** A new version of the profile, or of a link after the shop took another name, replaces the one before on the relays (NIP-01). Closing a link leaves its event there: whoever follows it finds a page that says so and takes no money. The platform asks no relay to delete anything (NIP-09), because no relay has to.
 - **When a name is taken away** ([runbook §4.22](../integration/operations-runbook.md#422-a-public-name-that-passes-for-somebody-else)), what was signed under it leads nowhere. `published.current` turns false until the owner signs again, and the links lose their events and work on without them.
+
+### 4.6 A card sale on another phone of the shop
+
+The sale is typed on one phone and the card is read on another: the first has no reader, its card sales were turned off ([02 §3.3](02-api-reference.md#33-what-a-phone-runs-and-stopped-versions)), or the customer stands at the other till. Kind 27710 is what the two say to each other. How it looks is in [05 §2.11](05-mobile.md#211-a-card-on-another-phone-of-the-shop).
+
+**The phones only talk.** No message says that money was paid. The phone that asks makes the payment at the platform and follows it there. The phone that is asked looks the payment up before it reads a card, and charges it with its own terminal, as if the sale had been typed on it. Each of them shows what the platform says of the payment. So the worst a false message could do is to put a request on a screen.
+
+**A key for messages.** The two exchange something every 3 seconds, and the device key opens only behind a finger or a face. So the app makes a random *message key* each time it starts and keeps it in memory only. At each login, while the device key is open, that key vouches for the message key for 24 hours: a BIP-340 signature of the SHA-256 of
+
+```text
+goonerspay/v1/message-key:<device key>:<message key>:<expires_at>
+```
+
+with both keys in hex and `expires_at` in whole seconds, in UTC. It cannot be taken for the signature of an event, whose hash is that of a JSON array. The login hands key and signature to the platform ([02 §3.2](02-api-reference.md#32-post-v1authnostr-merchant-apps)), and the shop's other phones read them with the list of its phones ([02 §8.10](02-api-reference.md#810-stopping-a-phone)).
+
+**A message** names three keys: the message key it is for (`p`), the shop's root key, and the device key that vouches for its author, with the time and the signature of that. Here *iPad balcão* asks *Caixa 1* to take a card:
+
+```json
+{
+  "id": "04eab6404c1af8df72f78816e08126c1029faebd48efb28644483d6e1fd2d51c",
+  "pubkey": "f9bd3636b5d73b64a43d9b924a73dc5d51958e7fe148882afd54be02908dd34f",
+  "created_at": 1793295705,
+  "kind": 27710,
+  "tags": [
+    ["p", "767ca94eb295d4e60d2cd21b408051b2cac6a0bc532666557f420f8c281a5731"],
+    ["merchant", "f8a0ec16b67563d55336c381b5703960ef8b379c1e1a6ad2824efd26f1cfbfb0"],
+    ["device", "68c56c9650ef52109ce0b18e95f24b0082da5fcb8bb7aed70728b086960a0510", "2026-10-30T10:22:10Z", "11b41c588855daaefb8279c8bcea2adbdb960591ccb6e66a0b7208907686d05147f4069abe46c35f7fc2912883c2770841fac3cfbc0219d828b437ada9718e61"]
+  ],
+  "content": "{\"action\":\"charge\",\"amount\":{\"currency\":\"BRL\",\"exponent\":2,\"value\":12990},\"display\":\"Mesa 4\",\"method\":\"credit\",\"payment_intent_id\":\"pi_01JBK3Z9Y8X7W6V5T4S3R2Q1P0\",\"ttl_s\":20,\"v\":1}",
+  "sig": "914081572f32727b3b736b42fa57ccbb218501571909b5bcd66bdb3cc00e776f12e71c864cfbdf165f6110c059cccd94d76e2e3372c723af094c3e64001f1dcc"
+}
+```
+
+| `action` | Who says it | What it says |
+|----------|-------------|--------------|
+| `charge` | The phone that asks | The payment, its amount, `method` (`credit` or `debit`), `installments` above one, and in `display` what it is for |
+| `cancel` | The phone that asks | It takes the sale back. This stops it until the card has been read |
+| `status` | The phone that is asked | How the sale stands there, in `state` |
+
+| `state` | Meaning |
+|---------|---------|
+| `shown` | It is on the screen and waits for somebody to accept it |
+| `busy`, `unable`, `refused` | The phone is in the middle of another sale; it takes no cards now; somebody there said no |
+| `charging` | It waits for the card. `goes_on_as` names the payment that goes on after the bank asked for the PIN |
+| `authorizing` | The card has been read. The sale cannot be taken back any more |
+| `approved`, `declined`, `ended` | How it ended there. `ended` is a sale given up before a card was read |
+
+**What a phone listens to.** It ignores a message unless all of this holds:
+
+1. The wrap is for its own message key; the wrap, the seal and the message are signed, and the last two by the same key (NIP-59).
+2. The message names the shop's root key, and a device key that vouches for its author now. Two clocks may be 2 minutes apart.
+3. That device key is an active phone of the shop. When it is not in the list the phone has, it asks the platform for the list again, at most every 10 seconds.
+4. The message is no older than its `ttl_s`, 20 seconds, and was not heard before.
+
+**How it goes.**
+
+- **Asking.** The phone sends `charge` at once and again every 3 seconds, and the other answers each time how the sale stands, and by itself when that changes. So nothing depends on one message arriving. After 10 seconds of silence the cashier who waits is told. After 20 seconds in which nobody asked, the other phone takes the request off its screen.
+- **Accepting.** Somebody taps "Cobrar", and the phone asks the platform for the payment. It goes on only when that is a card sale of the shop, for the amount the message named, and not paid yet. From here on the sale does not need the phone that asked.
+- **Ending.** When the other phone says `busy`, `unable`, `refused`, `declined` or `ended`, the phone that asked cancels the payment at the platform. When the platform answers that a card got there first, it goes on following the payment.
+- **The PIN.** A bank that asks for the PIN ends the payment, and the next one is made by the phone that has the customer. It names it in `goes_on_as`. The phone that asked follows it only when the platform says it is a card sale for the same amount, made after the first.
+- **A phone that goes away.** A sale that was handed over waits 10 minutes for its card, whatever screen the first phone shows. Then the platform is told to cancel it.
+- **The books.** The phone that took the card writes the journal ([§7.1](#71-hash-chained-journal)) and keeps the sale. The other writes nothing.
+
+**On the way.** The wrap is ephemeral (kind 21059): a relay hands it to whoever reads for that key at that moment and keeps no copy. The apps use all the relays that the login names at once, so one that is down costs no time. They are connected only while the app is on the screen, somebody has logged in, and the shop has another phone. They say who they are with the message key (NIP-42), send a sign of life every 20 seconds, and dial again after 1 to 30 seconds. The relay learns that two random keys, new with each start of an app, talk to each other, and from where.
+
+**When a phone is stolen.** Once it is stopped, its login and its message key are gone at the platform. The other phones find that out the next time they load the list. Until then, for a day at most, it could make a request appear on a colleague's screen. No money can move that way: the request must name a payment of the shop that is waiting for a card, which a stopped phone cannot make, and somebody must tap "Cobrar" and hold a card to the phone.
 
 ---
 
@@ -565,10 +634,11 @@ strfry is chosen because it is a mature C++ relay with LMDB storage, built-in ne
 | Policy | Rule |
 |--------|------|
 | Accepted kinds | Top level: 0 (the platform inbox key's own profile), 1059, 21059, 10002, 10050, 7710, 7715, 7716, 17710, 17711, 37710. Kinds 13, 14 and 7711–7714 are accepted only *inside* gift wraps; published bare, they are rejected so private data cannot leak by mistake |
-| Writes | From the platform's own network (`RELAYS`): any accepted kind. A gift wrap is signed by a one-time key, so its author cannot tell the platform from anyone else; a relay outside that network can ask who is writing (NIP-42), and the platform logs in with its inbox key. On the public address (`RELAYS_PUBLIC`): authorized merchant devices may write 7710, 37710, 17710/17711 (root) and 1059/21059 addressed to platform or merchant keys. Anyone else: rejected |
+| Writes | From the platform's own network (`RELAYS`): any accepted kind. A gift wrap is signed by a one-time key, so its author cannot tell the platform from anyone else; a relay outside that network can ask who is writing (NIP-42), and the platform logs in with its inbox key. On the public address (`RELAYS_PUBLIC`): authorized merchant devices may write 7710, 37710, 17710/17711 (root) and 1059 addressed to platform or merchant keys. Anyone else: rejected |
+| 21059, between a shop's phones ([§4.6](#46-a-card-sale-on-another-phone-of-the-shop)) | On the public address, from any connection that said who it is (NIP-42), and only for a key that somebody connected there reads for at that moment. Otherwise the answer is `false` with `mute:`. Never stored. The relay cannot tell a shop's message key from a stranger's, because it is random and new with each start of an app; the limits below keep strangers from using it as a chat server |
 | Reads of 1059 / 21059 | Only by a NIP-42-authenticated client whose pubkey equals the wrap's `p` tag. The claim page authenticates *as* the claim key |
 | Public reads | 7715, 7716, 17710, 17711, 37710, and a 7710 a shop chooses to publish itself (the platform sends none) |
-| Limits | 64 KiB per event; per-pubkey rate limits; per-IP connection limits; NIP-13 proof of work required for unauthenticated publishing to the public mirror |
+| Limits | 64 KiB per event, 8 KiB for a 21059 (the largest message of [§4.6](#46-a-card-sale-on-another-phone-of-the-shop) takes 4); per-pubkey rate limits; per-IP connection limits; NIP-13 proof of work required for unauthenticated publishing to the public mirror |
 | Retention on relays | 1059 receipt wraps: 13 months (claim wraps 90 days). Statements: 13 months. 7715 roots: forever. 7716 heads: until they expire, after 31 days. Archive: 10 years, which covers Brazilian financial-record retention with margin |
 
 ### 8.3 Durability model
@@ -627,6 +697,7 @@ sequenceDiagram
 | Replay of payment requests | A link that is paid once has one open charge at a time and takes one payment, whoever opens it; NIP-40 `expiration` |
 | A shop that passes for another | The page and the profile show the trade name, CNPJ and city the platform checked, never what the event says. Names that pass for the platform or a bank cannot be had, a name never goes to a second shop, and operations can take one away (§4.5) |
 | Relay censorship or outage | Three providers plus merchant-chosen relays. The ledger and HTTPS APIs as fallback |
+| A false request on a colleague's phone | The message key is vouched for by a device key of the shop, for a day; the phone looks the payment up at the platform, and somebody must accept it and hold a card there (§4.6) |
 | Device clone | Fork detection in the journal chain (§7.1), after which the phone neither sells by card nor sends money; attestation; one session for each device key: a copy that logs in puts the phone out within a minute |
 | Stolen phone, unlocked | Money leaves only with a step-up: the device key signs that very request behind a finger, a face or the screen lock (§4.3). Any other phone, the partner or operations stops it at once (§4.2) |
 | Stolen phone, and its lock is known | It can stop the shop's other phones, but then the money waits for the root key, and the partner and the merchant are told at once (§4.2). The owner's phone holds the root key itself: stopped once, it does not come back by its own hand |

@@ -12,7 +12,7 @@ import { eventProblems, isEvent, kinds } from './kind-schemas.mjs';
 import YAML from 'yaml';
 import {
   testKey, verifyEventStrict, unwrap, canonicalJson, verifyInclusion, statementLeafData,
-  hexToBytes, bytesToHex, sha256, utf8ToBytes, nip19, fee,
+  hexToBytes, bytesToHex, sha256, utf8ToBytes, nip19, nip44, fee, vouches,
 } from './lib.mjs';
 import { checkCategorical, contrast, fmt, resolveTokens, simulate, deltaE } from './color.mjs';
 
@@ -109,6 +109,14 @@ for (const [file, value] of Object.entries(examples)) {
   const { inner, problems } = unwrap(value.wrap, recipient.sk);
   problems.length ? bad(`${file}: ${problems.join('; ')}`) : ok(`${file}: wrap → seal → inner verified for ${value.recipient}`);
   if (value.inner && inner.id !== value.inner.id) bad(`${file}: unwrapped inner event differs from "inner"`);
+}
+
+// Message keys (03 §4.6): the device key named beside one really vouches for it.
+{
+  const tagged = [...exampleById.values()].filter((e) => e.kind === 27710).map((e) => [e.tags.find((t) => t[0] === 'device'), e.pubkey]).map(([t, pubkey]) => [t[1], { pubkey, expires_at: t[2], sig: t[3] }]);
+  const written = docJson.flatMap(({ value }) => [...walk(value)]).filter((o) => o?.message_key).map((o) => [o.device_npub ? nip19.decode(o.device_npub).data : testKey('merchant-device-android').pk, o.message_key]);
+  const good = [...tagged, ...written].filter(([device, key]) => vouches(device, key)).length;
+  check(tagged.length === 2 && written.length > 0 && good === tagged.length + written.length, `${good} message keys in the examples and the documents are vouched for by their phone's device key`);
 }
 
 // JSON Schemas per kind.
@@ -532,6 +540,27 @@ if (existsSync(vecFile)) {
       'step-up vector: the request and its Idempotency-Key, signed as in the example of 02 §3.2');
   }
   check(verifyEventStrict(vec.device_list.event).length === 0, 'kind 17710 device list vector');
+  {
+    // What the shop's phones say to each other (03 §4.6), encrypted by a third hand.
+    const { standard, pair, valid, invalid, not_a_key: notKeys } = vec.nip44;
+    const { getConversationKey: shared } = nip44.v2.utils;
+    const refused = (f) => { try { f(); return false; } catch { return true; } };
+    const key = shared(hexToBytes(pair.secret_a), pair.public_b);
+    const same = (k, x) => nip44.v2.encrypt(x.plaintext, k, hexToBytes(x.nonce)) === x.payload && nip44.v2.decrypt(x.payload, k) === x.plaintext;
+    const first = shared(hexToBytes(standard.secret_a), bytesToHex(schnorr.getPublicKey(hexToBytes(standard.secret_b))));
+    check(bytesToHex(first) === standard.conversation_key && same(first, standard) && bytesToHex(key) === pair.conversation_key && bytesToHex(shared(hexToBytes(pair.secret_b), pair.public_a)) === pair.conversation_key
+      && valid.every((x) => same(key, x)), `${valid.length + 1} NIP-44 texts, the standard's own example among them, encrypt and open the same way`);
+    const opened = Object.entries(invalid).filter(([, payload]) => !refused(() => nip44.v2.decrypt(payload, key))).map(([why]) => why);
+    check(!opened.length && notKeys.every((k) => refused(() => shared(hexToBytes(pair.secret_a), k))), `${Object.keys(invalid).length} NIP-44 payloads and ${notKeys.length} keys are refused` + opened.map((w) => `\n  opened: ${w}`).join(''));
+    check(vec.message_keys.every((k) => vouches(testKey(k.device_role).pk, k.message_key)), `${vec.message_keys.length} message keys are vouched for by their device keys`);
+    const wrong = vec.remote_charges.flatMap((m) => {
+      const { inner, problems } = unwrap(m.wrap, testKey('message-' + m.to).sk);
+      return [...problems, ...eventProblems(m.event), ...(JSON.stringify(inner) === JSON.stringify(m.event) && inner.content === canonicalJson(m.says) ? [] : ['the wrap holds another event'])].map((p) => `${m.name}: ${p}`);
+    });
+    check(!wrong.length, `${vec.remote_charges.length} messages about a card sale on another phone open, and fit their schema` + wrong.map((p) => `\n  ${p}`).join(''));
+    check([['27710-remote-charge.json', 0], ['27710-remote-charge-status.json', 1]].every(([file, i]) => JSON.stringify([examples[file].inner, examples[file].wrap]) === JSON.stringify([vec.remote_charges[i].event, vec.remote_charges[i].wrap])),
+      'the signed examples of 03 §4.6 are made the same way in Go');
+  }
   check(vec.canonical_json.every((c) => canonicalJson(JSON.parse(c.json)) === c.canonical), `${vec.canonical_json.length} canonical JSON vectors match JavaScript's canonicalJson`);
   {
     const entries = vec.journal.entries;
