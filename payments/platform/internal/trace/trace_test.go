@@ -374,8 +374,10 @@ func TestNoCardNumberLeaves(t *testing.T) {
 	if len(spans) != 1 || spans[0].Name != "sale with [card number]" || spans[0].Attrs["note"] != "card [card number], end" || spans[0].Failed != "refused [card number]" {
 		t.Errorf("%+v", spans)
 	}
-	if strings.Contains(c.Raw(), "1111") || strings.Contains(c.Raw(), "5555") {
-		t.Error(c.Raw())
+	for _, number := range []string{"4111111111111111", "5555 5555 5555 4444", "4111-1111-1111-1111"} { // whole: the times and IDs beside them are digits too
+		if strings.Contains(c.Raw(), number) {
+			t.Error(c.Raw())
+		}
 	}
 }
 

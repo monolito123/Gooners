@@ -49,7 +49,7 @@ func TestHide(t *testing.T) {
 	const n = "4111111111111111"
 	log.With("before", n).Error("card "+n, "err", fmt.Errorf("vault: %w", errors.New("no "+n)), "map", map[string]any{"pan": n, "list": []string{n}},
 		"number", json.Number(n), "fine", map[string]int{"a": 1}, "count", 3, slog.Group("g", "in", n))
-	if s := out.String(); strings.Contains(s, "4111") || strings.Count(s, masked) != 7 || !strings.Contains(s, `"fine":{"a":1},"count":3`) || !strings.Contains(s, `"err":"vault: no [card number]"`) {
+	if s := out.String(); strings.Contains(s, n) || strings.Count(s, masked) != 7 || !strings.Contains(s, `"fine":{"a":1},"count":3`) || !strings.Contains(s, `"err":"vault: no [card number]"`) {
 		t.Fatal(s)
 	}
 	// An attribute that is not there stays so (trace.Attr without a trace).
