@@ -15,11 +15,12 @@ private final class Bank: @unchecked Sendable {
         var status = "requires_payment_method"
         var attempt = "null"
         var next = "null"
+        var channel = "card_present"
 
         var json: String {
             let parcelas = installments.map { #""installments":{"count":\#($0),"type":"merchant"},"# } ?? ""
             let receipt = status == "captured" ? #""receipt":{"claim_url":"https://r.example/c#k=\#(id.suffix(1))"},"# : ""
-            return #"{"id":"\#(id)","status":"\#(status)","amount":\#(amount),"merchant_id":"mer_1","channel":"card_present","created_at":"\#(at)",\#(parcelas)\#(receipt)"#
+            return #"{"id":"\#(id)","status":"\#(status)","amount":\#(amount),"merchant_id":"mer_1","channel":"\#(channel)","created_at":"\#(at)",\#(parcelas)\#(receipt)"#
                 + #""next_action":\#(next),"latest_attempt":\#(attempt)}"#
         }
     }
@@ -243,7 +244,9 @@ private struct Traces: StanSource {
         to.brings.yield(wrap)
     }
 
-    func wake() {}
+    /// How often a connection that was lost was to be tried again at once.
+    private(set) var woken = 0
+    func wake() { woken += 1 }
 
     func stay(_ relays: [String]) async {
         over = relays
@@ -301,12 +304,16 @@ private struct Traces: StanSource {
     let journal: Journal
     private let authed: GoonersPayAPI.Authed
     private let version = AppVersion { "ios/1" }
+    /// How often it asks the platform about a sale by itself.
+    private let poll: Duration
+    /// It has a connection.
+    var online = true
     private(set) var checkout: CheckoutController!
     private(set) var team: Colleagues!
 
     init(_ shop: Shop, _ name: String, terminal: String? = "T0000001", reads: Bool = true, opened: String = "2026-10-29T12:00:00Z", listed: Bool = true, noCards: Bool = false,
-         left: String = "") throws {
-        (self.shop, self.name, self.terminal, self.reads, self.opened) = (shop, name, terminal, reads, opened)
+         left: String = "", poll: Duration = .milliseconds(20)) throws {
+        (self.shop, self.name, self.terminal, self.reads, self.opened, self.poll) = (shop, name, terminal, reads, opened, poll)
         me.accepted(try me.vouch(device, now: shop.clock.now))
         line = AirLine(shop.air, me.keys.publicKeyHex)
         journal = Journal(store: MemoryJournalStore(), devicePubkeyHex: device.publicKeyHex, merchantRootPubHex: shop.root.publicKeyHex, appVersion: "1")
@@ -332,8 +339,8 @@ private struct Traces: StanSource {
         checkout = CheckoutController(api: { authed }, reader: { [reader, reads] in
             if reads { return reader }
             throw CardReadError("Nenhum leitor de cartão disponível neste aparelho. Use Pix.")
-        }, stan: Traces(), pixPoll: .milliseconds(20), journal: { journal }, memory: memory, cryptoOffer: { CryptoChoice() }, autoReturn: .milliseconds(300), version: version,
-           sales: sales, clock: { [clock = shop.clock] in clock.now }, seen: { [weak self] p in self?.taken.append(p.id) }, colleagues: team, readsCards: { [reads] in reads })
+        }, stan: Traces(), pixPoll: poll, journal: { journal }, memory: memory, cryptoOffer: { CryptoChoice() }, autoReturn: .milliseconds(300), version: version,
+           sales: sales, clock: { [clock = shop.clock] in clock.now }, connected: { [weak self] in self?.online == true }, seen: { [weak self] p in self?.taken.append(p.id) }, colleagues: team, readsCards: { [reads] in reads })
     }
 
     /// The app is closed and opened: what it had in memory is gone, its message key too.
@@ -448,6 +455,7 @@ final class ColleaguesTests: XCTestCase {
         let asks = try await asked(till)
         XCTAssertEqual(Asked(payment: Bank.id(1), amount: Money(12_990), method: .credit, installments: 3, display: nil, from: "Balcão"), asks)
         try await hears(counter, .shown)
+        XCTAssertEqual(1, counter.line.woken, "a connection that was lost is tried again now")
         XCTAssertEqual(.entering(.zero), till.state)
         try till.accept()
         XCTAssertNil(till.team.request)
@@ -610,6 +618,7 @@ final class ColleaguesTests: XCTestCase {
         defer { shop.shut() }
         let counter = try Phone(shop, "Balcão"), till = try Phone(shop, "Caixa 1")
         shop.bank.think()
+        till.checkout.set(Money(4_321))
         try counter.hands(9_900, .debit)
         _ = try await asked(till)
         try till.accept()
@@ -625,6 +634,63 @@ final class ColleaguesTests: XCTestCase {
         _ = try await approved(till)
         try await eventually("the keypad says how it ended") { counter.checkout.openSales.list.only?.words == "A venda foi aprovada." }
         XCTAssertTrue(counter.taken.isEmpty)
+        let typed = try await until("the till's keypad") { till.typed }
+        XCTAssertEqual(Money(4_321), typed, "what was being typed there is back")
+    }
+
+    /// "Cobrar" while a sale of its own has begun there: that one goes on, and the phone that asks hears it.
+    @MainActor
+    func testASaleUnderWayIsNotLeftForAnother() async throws {
+        let shop = Shop()
+        defer { shop.shut() }
+        let counter = try Phone(shop, "Balcão"), till = try Phone(shop, "Caixa 1")
+        try counter.hands(5_000)
+        _ = try await asked(till)
+        try till.charge(700)
+        till.checkout.choose(.credit)
+        try await eventually("the till waits for a card") { till.waitingForCard }
+        try till.accept()
+        let busy = try await declined(counter)
+        XCTAssertEqual("Caixa 1 está no meio de outra venda. Nenhum valor foi cobrado.", busy)
+        XCTAssertTrue(till.waitingForCard)
+        XCTAssertEqual(Money(700), till.state.amount)
+        till.reader.tap()
+        let own = try await approved(till)
+        XCTAssertEqual(Bank.id(2), own.intentID)
+    }
+
+    /// It is taken back just after the card was read: the card goes to the bank, and the platform decides.
+    @MainActor
+    func testACardThatWasReadIsNotTakenBack() async throws {
+        let shop = Shop()
+        defer { shop.shut() }
+        let counter = try Phone(shop, "Balcão"), till = try Phone(shop, "Caixa 1")
+        shop.bank.think()
+        try counter.hands(1_000)
+        _ = try await asked(till)
+        let taking = try XCTUnwrap(till.team.accept())
+        till.checkout.take(taking)
+        till.reader.tap()
+        try await hears(counter, .authorizing)
+        taking.onCallOff?()
+        XCTAssertEqual(.authorizing(Money(1_000)), till.state)
+        shop.bank.goOn()
+        let here = try await approved(till), there = try await approved(counter)
+        XCTAssertEqual([Bank.id(1), Bank.id(1)], [here.intentID, there.intentID])
+    }
+
+    /// Its word that the sale went through has the platform asked at once, not at the next turn.
+    @MainActor
+    func testTheResultIsThereAtOnce() async throws {
+        let shop = Shop()
+        defer { shop.shut() }
+        let counter = try Phone(shop, "Balcão", poll: .seconds(600)), till = try Phone(shop, "Caixa 1")
+        try counter.hands(1_000)
+        _ = try await asked(till)
+        try till.accept()
+        till.reader.tap()
+        let paid = try await approved(counter)
+        XCTAssertEqual(Bank.id(1), paid.intentID)
     }
 
     /// A crypto payment still on its way leaves the screen to the card, and is followed all the same.
@@ -693,9 +759,26 @@ final class ColleaguesTests: XCTestCase {
         XCTAssertEqual(.declined(Money(200), message: "Saldo insuficiente."), till.state, "its own is its own")
         till.checkout.nextSale()
 
-        // The payment for the PIN cannot be made: the sale is over on both, and the counter does not wait for it.
+        // The platform says it before the till can: the counter waits for its word.
         shop.bank.next("pin_required")
         try counter.hands(300)
+        _ = try await asked(till)
+        try till.accept()
+        try await hears(counter, .charging)
+        counter.line.goes(up: false)
+        till.reader.tap()
+        try await eventually("the till waits for the PIN") { till.waitingForPIN }
+        try await wait(200)
+        XCTAssertNotNil(counter.answer, "\(counter.state)")
+        counter.line.goes(up: true)
+        till.reader.tap()
+        let late = try await approved(counter)
+        XCTAssertEqual(Bank.id(6), late.intentID)
+        try await eventually("both keypads are back") { till.typed != nil && counter.typed != nil }
+
+        // The payment for the PIN cannot be made: the sale is over on both, and the counter does not wait for it.
+        shop.bank.next("pin_required")
+        try counter.hands(400)
         _ = try await asked(till)
         shop.bank.shut = true
         try till.accept()
@@ -706,6 +789,7 @@ final class ColleaguesTests: XCTestCase {
         let over = try await declined(counter)
         XCTAssertEqual(CheckoutController.pinAgain, over)
         XCTAssertLessThan(ContinuousClock.now - began, .seconds(5))
+        XCTAssertFalse(shop.bank.seen.contains { $0.hasSuffix("/cancel") }, "a payment that is over is left alone")
     }
 
     @MainActor
@@ -755,6 +839,8 @@ final class ColleaguesTests: XCTestCase {
         try await refused(52, 100, Wording.notThisCharge) // paid already
         shop.bank.put(.init(id: Bank.id(53), amount: 100, status: "canceled"))
         try await refused(53, 100, "Balcão cancelou a cobrança. Nenhum valor foi cobrado.")
+        shop.bank.put(.init(id: Bank.id(54), amount: 100, channel: "ecommerce"))
+        try await refused(54, 100, Wording.notThisCharge) // not for a card
         XCTAssertFalse(shop.bank.seen.contains("POST /v1/terminal/authorizations"))
     }
 
@@ -784,6 +870,18 @@ final class ColleaguesTests: XCTestCase {
         let again = try await declined(counter)
         XCTAssertEqual("Caixa 1 não terminou a cobrança. Nenhum valor foi cobrado. Tente de novo ou use Pix.", again)
         try await eventually("the platform is told") { shop.bank.status(2) == "canceled" }
+
+        // Even when the phone that asked cannot be told.
+        counter.checkout.back()
+        try counter.hands(800)
+        _ = try await asked(till)
+        try till.accept()
+        try await eventually("the till waits for the card") { till.waitingForCard }
+        counter.line.goes(up: false)
+        till.checkout.back()
+        let untold = try await declined(counter)
+        XCTAssertEqual(Wording.notSent, untold)
+        XCTAssertEqual("canceled", shop.bank.status(3))
     }
 
     @MainActor
@@ -826,6 +924,8 @@ final class ColleaguesTests: XCTestCase {
             return counter.answer?.silent == true
         }
         XCTAssertEqual("Sem notícias desse aparelho agora. A cobrança pode continuar lá, e o resultado aparece aqui.", Wording.handed(counter.answer!))
+        shop.clock.pass(700) // for as long as somebody here looks at it, too
+        try await wait(100)
         XCTAssertEqual("requires_payment_method", shop.bank.status(1))
         till.reader.tap()
         let paid = try await approved(counter)
@@ -970,6 +1070,11 @@ final class ColleaguesTests: XCTestCase {
         till.team.refuse()
         try await eventually("the one that asked hears the answer") { counter.told.last?.payment == Bank.id(1) && counter.told.last?.state == .refused }
         XCTAssertTrue(hall.told.isEmpty, "and nobody else")
+        // Its app is opened again and asks once more: the answer goes to its new key.
+        counter.line.goes(up: false)
+        try counter.opensAgain()
+        try counter.says(till, charge())
+        try await eventually("it hears it once more") { counter.told.last?.state == .refused }
         // A phone added since then: the platform is asked who it is. Two messages in a row are both heard.
         let new = try Phone(shop, "Novo")
         shop.clock.pass(11)
@@ -1030,6 +1135,10 @@ final class ColleaguesTests: XCTestCase {
         counter.checkout.charge()
         try await wait(100)
         XCTAssertEqual(n, shop.asked)
+        counter.checkout.back()
+        counter.online = false
+        counter.checkout.charge()
+        XCTAssertEqual([], counter.sheet?.phones, "without a connection nobody can be asked")
     }
 
     @MainActor

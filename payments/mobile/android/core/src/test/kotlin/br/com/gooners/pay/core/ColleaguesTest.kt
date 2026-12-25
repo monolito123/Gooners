@@ -91,7 +91,10 @@ class ColleaguesTest {
 
     // ---- a platform that keeps the shop's payments ----
 
-    private class Payment(val id: String, val amount: Long, val installments: Long?, val at: String, @Volatile var status: String = "requires_payment_method", @Volatile var attempt: String = "", @Volatile var next: String = "null")
+    private class Payment(
+        val id: String, val amount: Long, val installments: Long?, val at: String, @Volatile var status: String = "requires_payment_method", @Volatile var attempt: String = "",
+        @Volatile var next: String = "null", val channel: String = "card_present",
+    )
 
     private val server = MockWebServer()
     private val payments = ConcurrentHashMap<String, Payment>()
@@ -103,8 +106,10 @@ class ColleaguesTest {
     @Volatile private var login = 200
     /** While set, the bank takes its time. */
     @Volatile private var thinking: CountDownLatch? = null
+    /** It opens no payment more. */
+    @Volatile private var shut = false
 
-    private fun payment(p: Payment) = """{"id":"${p.id}","status":"${p.status}","amount":${p.amount},"merchant_id":"mer_1","channel":"card_present","created_at":"${p.at}",""" +
+    private fun payment(p: Payment) = """{"id":"${p.id}","status":"${p.status}","amount":${p.amount},"merchant_id":"mer_1","channel":"${p.channel}","created_at":"${p.at}",""" +
         p.installments?.let { """"installments":{"count":$it,"type":"merchant"},""" }.orEmpty() + (if (p.status == "captured") """"receipt":{"claim_url":"https://r.example/c#k=${p.id.takeLast(1)}"},""" else "") +
         """"next_action":${p.next},"latest_attempt":${p.attempt.ifEmpty { "null" }}}"""
 
@@ -124,6 +129,7 @@ class ColleaguesTest {
                     return MockResponse.Builder().code(200).body("""{"session_token":"t","token_type":"DPoP","expires_in":900,"merchant_id":"mer_1","device_id":"dev_1","account_id":"acc_1"}""").build()
                 }
                 if (path == "/v1/payment-intents") {
+                    if (shut) return no(503, "not_configured")
                     val n = payments.size + 1
                     return ok(Payment(id(n), body["amount"]!!.jsonPrimitive.long, body["installments"]?.jsonObject?.get("count")?.jsonPrimitive?.long, "2026-10-29T17:42:%02dZ".format(n)).also { payments[it.id] = it })
                 }
@@ -179,6 +185,11 @@ class ColleaguesTest {
         override val up = MutableStateFlow(true)
         override val heard = MutableSharedFlow<Event>(replay = 0, extraBufferCapacity = 64)
         val sent = AtomicInteger()
+        /** How often a connection that was lost was to be tried again at once. */
+        val woken = AtomicInteger()
+        override fun wake() {
+            woken.incrementAndGet()
+        }
         /** What reached it. */
         val wraps = CopyOnWriteArrayList<Event>()
         /** The relays it was last told to stay on. */
@@ -223,7 +234,13 @@ class ColleaguesTest {
 
     private inner class Phone(
         val name: String, val terminal: String? = "T0000001", val reads: Boolean = true, val opened: String = "2026-10-29T12:00:00Z", listed: Boolean = true, noCards: Boolean = false,
+        /** How often it asks the platform about a sale by itself. */
+        private val poll: Long = 20,
     ) {
+        /** It has a connection. */
+        @Volatile var online = true
+        /** While set, a card that was read is not sent yet. */
+        @Volatile var holds: CountDownLatch? = null
         /** What its session names. */
         val relays = MutableStateFlow(listOf("wss://relay"))
         val device = NostrKeys.generate()
@@ -250,8 +267,8 @@ class ColleaguesTest {
         /** The app is opened. */
         fun start() {
             team = Colleagues(me, line, scope, { root.publicKeyHex }, { asked.incrementAndGet(); devices() }, { !checkout.state.value.idle }, { checkout.takesCards }, clock, againMillis = 60)
-            checkout = CheckoutController({ authed }, { if (reads) reader else throw CardReadException("Nenhum leitor de cartão disponível neste aparelho. Use Pix.") }, { "000001" }, scope,
-                pixPollMillis = 20, journal = { journal }, memory = memory, autoReturnMillis = 300, sales = sales, clock = clock, seen = { taken += it }, colleagues = team, readsCards = { reads }, version = version, cryptoOffer = { CryptoChoice() })
+            checkout = CheckoutController({ authed }, { if (reads) reader else throw CardReadException("Nenhum leitor de cartão disponível neste aparelho. Use Pix.") }, { holds?.await(20, TimeUnit.SECONDS); "000001" }, scope,
+                connected = { online }, pixPollMillis = poll, journal = { journal }, memory = memory, autoReturnMillis = 300, sales = sales, clock = clock, seen = { taken += it }, colleagues = team, readsCards = { reads }, version = version, cryptoOffer = { CryptoChoice() })
             scope.launch { team.stay(relays) }
             while (line.over == null) Thread.sleep(1) // the app is on screen
         }
@@ -306,6 +323,7 @@ class ColleaguesTest {
 
         assertEquals(Asked(id(1), Money(12_990), PayMethod.CREDIT, 3, null, "Balcão"), till.asked())
         assertEquals(State.SHOWN, counter.until<CheckoutState.Handed> { it.answer.state != null }.answer.state)
+        assertEquals("a connection that was lost is tried again now", 1, counter.line.woken.get())
         assertEquals(CheckoutState.Entering(), till.state)
         till.accept()
         assertNull(till.team.request.value)
@@ -458,6 +476,7 @@ class ColleaguesTest {
         val counter = Phone("Balcão")
         val till = Phone("Caixa 1")
         thinking = CountDownLatch(1)
+        till.checkout.set(Money(4_321))
         counter.charge(9_900).let { counter.checkout.cardOn(it.phones.single()) }
         counter.checkout.choose(PayMethod.DEBIT)
         till.asked()
@@ -474,6 +493,59 @@ class ColleaguesTest {
         till.until<CheckoutState.Approved>()
         eventually("the keypad says how it ended") { counter.checkout.openSales.list.value.single().words == "A venda foi aprovada." }
         assertTrue(counter.taken.isEmpty())
+        assertEquals("what was being typed there is back", Money(4_321), till.until<CheckoutState.Entering>().amount)
+    }
+
+    /** "Cobrar" while a sale of its own has begun there: that one goes on, and the phone that asks hears it. */
+    @Test fun aSaleUnderWayIsNotLeftForAnother() = runBlocking {
+        val counter = Phone("Balcão")
+        val till = Phone("Caixa 1")
+        counter.charge(5_000).let { counter.checkout.cardOn(it.phones.single()) }
+        counter.checkout.choose(PayMethod.CREDIT)
+        till.asked()
+        till.charge(700)
+        till.checkout.choose(PayMethod.CREDIT)
+        till.until<CheckoutState.WaitingForCard>()
+        till.accept()
+        assertEquals("Caixa 1 está no meio de outra venda. Nenhum valor foi cobrado.", counter.until<CheckoutState.Declined>().message)
+        assertEquals(Money(700), (till.state as CheckoutState.WaitingForCard).amount)
+        till.reader.taps.send(Unit)
+        assertEquals(id(2), till.until<CheckoutState.Approved>().intentId)
+    }
+
+    /** It is taken back in the moment between the card and the word that it was read: the card goes to the bank, and the platform decides. */
+    @Test fun aCardThatWasReadIsNotTakenBack() = runBlocking {
+        val counter = Phone("Balcão")
+        val till = Phone("Caixa 1")
+        payments[id(60)] = Payment(id(60), 1_000, null, "2026-10-29T17:00:00Z")
+        counter.team.know(devices())
+        val sale = Asked(id(60), Money(1_000), PayMethod.CREDIT)
+        val answers = CopyOnWriteArrayList<State?>()
+        val asking = counter.scope.launch { counter.team.hand(counter.team.cardPhones().single(), sale).collect { answers += it.state } }
+        till.asked()
+        till.holds = CountDownLatch(1)
+        till.accept()
+        till.reader.taps.send(Unit)
+        till.until<CheckoutState.Authorizing>()
+        counter.team.callOff(counter.team.cardPhones().single(), sale)
+        eventually("the till has heard it") { State.ENDED in answers }
+        delay(50)
+        till.holds!!.countDown()
+        assertEquals(id(60), till.until<CheckoutState.Approved>().intentId)
+        eventually("and so has the other") { answers.last() == State.APPROVED }
+        asking.cancel()
+    }
+
+    /** Its word that the sale went through has the platform asked at once, not at the next turn. */
+    @Test fun theResultIsThereAtOnce() = runBlocking {
+        val counter = Phone("Balcão", poll = 600_000)
+        val till = Phone("Caixa 1")
+        counter.charge(1_000).let { counter.checkout.cardOn(it.phones.single()) }
+        counter.checkout.choose(PayMethod.CREDIT)
+        till.asked()
+        till.accept()
+        till.reader.taps.send(Unit)
+        assertEquals(id(1), counter.until<CheckoutState.Approved>().intentId)
     }
 
     /** A crypto payment still on its way leaves the screen to the card, and is followed all the same. */
@@ -534,6 +606,37 @@ class ColleaguesTest {
         till.checkout.choose(PayMethod.CREDIT)
         till.reader.taps.send(Unit)
         assertEquals("its own is its own", CheckoutState.Declined(Money(200), "Saldo insuficiente."), till.until<CheckoutState.Declined>())
+        till.checkout.nextSale()
+
+        // The platform says it before the till can: the counter waits for its word.
+        bank += "pin_required"
+        counter.checkout.nextSale()
+        counter.charge(300).let { counter.checkout.cardOn(it.phones.single()) }
+        counter.checkout.choose(PayMethod.CREDIT)
+        till.asked()
+        till.accept()
+        counter.until<CheckoutState.Handed> { it.answer.state == State.CHARGING }
+        counter.line.up.value = false
+        till.reader.taps.send(Unit)
+        till.until<CheckoutState.WaitingForCard> { it.pin }
+        delay(200)
+        assertTrue("${counter.state}", counter.state is CheckoutState.Handed)
+        counter.line.up.value = true
+        till.reader.taps.send(Unit)
+        assertEquals(id(6), counter.until<CheckoutState.Approved>().intentId)
+        till.until<CheckoutState.Entering>(); counter.until<CheckoutState.Entering>()
+
+        // The payment for the PIN cannot be made: the sale is over on both, and the counter does not wait for it.
+        bank += "pin_required"
+        counter.charge(400).let { counter.checkout.cardOn(it.phones.single()) }
+        counter.checkout.choose(PayMethod.CREDIT)
+        till.asked()
+        shut = true
+        till.accept()
+        till.reader.taps.send(Unit)
+        assertEquals("A goonersPAY não autorizou agora. Nenhum valor foi cobrado. Tente de novo ou use Pix.", till.until<CheckoutState.Declined>().message)
+        assertEquals(CheckoutController.PIN_AGAIN, withTimeout(5_000) { counter.until<CheckoutState.Declined>() }.message)
+        assertTrue("a payment that is over is left alone", seen.none { it.endsWith("/cancel") })
     }
 
     @Test fun aPaymentOfAnotherSaleIsNotTakenForThisOne() = runBlocking {
@@ -580,6 +683,8 @@ class ColleaguesTest {
         refused(id(52), 100, Wording.NOT_THIS_CHARGE) // paid already
         payments[id(53)] = Payment(id(53), 100, null, "2026-10-29T17:00:00Z", "canceled")
         refused(id(53), 100, "Balcão cancelou a cobrança. Nenhum valor foi cobrado.")
+        payments[id(54)] = Payment(id(54), 100, null, "2026-10-29T17:00:00Z", channel = "ecommerce")
+        refused(id(54), 100, Wording.NOT_THIS_CHARGE) // not for a card
         assertTrue(seen.none { it == "POST /v1/terminal/authorizations" })
     }
 
@@ -608,6 +713,18 @@ class ColleaguesTest {
         assertEquals(CheckoutState.Entering(), till.state)
         assertEquals("Caixa 1 não terminou a cobrança. Nenhum valor foi cobrado. Tente de novo ou use Pix.", counter.until<CheckoutState.Declined>().message)
         eventually("the platform is told") { payments[id(2)]!!.status == "canceled" }
+
+        // Even when the phone that asked cannot be told.
+        counter.checkout.back()
+        counter.charge(800).let { counter.checkout.cardOn(it.phones.single()) }
+        counter.checkout.choose(PayMethod.CREDIT)
+        till.asked()
+        till.accept()
+        till.until<CheckoutState.WaitingForCard>()
+        counter.line.up.value = false
+        till.checkout.back()
+        assertEquals(Wording.NOT_SENT, counter.until<CheckoutState.Declined>().message)
+        assertEquals("canceled", payments[id(3)]!!.status)
     }
 
     @Test fun aPhoneThatDoesNotAnswerIsCalledUntilItDoes() = runBlocking {
@@ -645,6 +762,8 @@ class ColleaguesTest {
         till.line.up.value = false
         eventually("it is quiet") { ahead.incrementAndGet(); (counter.state as CheckoutState.Handed).answer.silent } // a word still on its way starts the wait anew
         assertEquals("Sem notícias desse aparelho agora. A cobrança pode continuar lá, e o resultado aparece aqui.", Wording.handed((counter.state as CheckoutState.Handed).answer))
+        ahead.addAndGet(700) // for as long as somebody here looks at it, too
+        delay(100)
         assertEquals("requires_payment_method", payments[id(1)]!!.status)
         till.reader.taps.send(Unit)
         assertEquals("the platform says how it ended", id(1), counter.until<CheckoutState.Approved>().intentId)
@@ -759,6 +878,10 @@ class ColleaguesTest {
         till.team.refuse()
         eventually("the one that asked hears the answer") { counter.told().last().let { it.payment == id(1) && it.state == State.REFUSED } }
         assertTrue("and nobody else", hall.told().isEmpty())
+        // Its app is opened again and asks once more: the answer goes to its new key.
+        counter.opensAgain()
+        counter.says(till, charge())
+        eventually("it hears it once more") { counter.told().lastOrNull()?.state == State.REFUSED }
         // A phone added since then: the platform is asked who it is.
         val new = Phone("Novo")
         ahead.addAndGet(11)
@@ -805,6 +928,10 @@ class ColleaguesTest {
         counter.checkout.back(); counter.checkout.charge(); counter.checkout.back(); counter.checkout.charge()
         delay(100)
         assertEquals(n, asked.get())
+        counter.checkout.back()
+        counter.online = false
+        counter.checkout.charge()
+        assertTrue("without a connection nobody can be asked", (counter.state as CheckoutState.ChoosingMethod).phones.isEmpty())
     }
 
     @Test fun theLineIsUpWhileTheShopHasAnotherPhone() = runBlocking {
