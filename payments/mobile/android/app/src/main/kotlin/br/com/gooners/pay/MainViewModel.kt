@@ -7,7 +7,6 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import br.com.gooners.pay.core.Money
 import br.com.gooners.pay.core.statements.Statement
-import br.com.gooners.pay.core.api.Settlement
 import br.com.gooners.pay.core.api.ApiException
 import br.com.gooners.pay.core.api.Balance
 import br.com.gooners.pay.core.api.CashTotal
@@ -18,6 +17,7 @@ import br.com.gooners.pay.core.api.Enrollment
 import br.com.gooners.pay.core.api.Entry
 import br.com.gooners.pay.core.api.GoonersPayApi
 import br.com.gooners.pay.core.api.LinkCreate
+import br.com.gooners.pay.core.api.PaymentIntent
 import br.com.gooners.pay.core.api.PaymentLink
 import br.com.gooners.pay.core.api.Payout
 import br.com.gooners.pay.core.api.PayoutSchedule
@@ -45,6 +45,8 @@ import br.com.gooners.pay.core.links.ShopLinks
 import br.com.gooners.pay.core.nostr.Bech32
 import br.com.gooners.pay.core.nostr.Event
 import br.com.gooners.pay.core.nostr.NostrKeys
+import br.com.gooners.pay.core.records.DaySales
+import br.com.gooners.pay.core.records.RecordedDay
 import br.com.gooners.pay.core.risk.RiskMonitor
 import br.com.gooners.pay.core.toHex
 import br.com.gooners.pay.core.wording.Wording
@@ -52,6 +54,7 @@ import br.com.gooners.pay.security.KeyVault
 import br.com.gooners.pay.security.UnlockCancelled
 import br.com.gooners.pay.security.UnlockReason
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -62,6 +65,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.security.GeneralSecurityException
 import java.time.LocalDate
@@ -96,9 +100,8 @@ data class MoneyState(
     /** The standing payout, or the last one the shop had; [standingKnown] once the platform said, even that there was none. */
     val standing: PayoutSchedule? = null,
     val standingKnown: Boolean = false,
-    val settlements: List<Settlement> = emptyList(),
     /** The statement open on screen, checked on the phone. */
-    val statement: Statement? = null,
+    val statement: StatementPage? = null,
     /** The day at a glance; null until loaded, or from a platform without the summary. */
     val today: DaySummary? = null,
     /** The sales card's period in days: 1 is today by hour, 7 and 30 are by day. */
@@ -110,6 +113,22 @@ data class MoneyState(
     /** The part of this phone's cash that today and range lack, because the platform has not heard of it. */
     val cashToday: CashTotal = CashTotal(),
     val cashRange: CashTotal = CashTotal(),
+)
+
+/** A statement, and the sales it lists that the phone knows, by receipt. */
+data class StatementPage(val statement: Statement, val sales: Map<String, PaymentIntent>)
+
+/** The sales of a day on the screen, as far as this phone has them. */
+data class DayPage(
+    val date: LocalDate,
+    val day: RecordedDay?,
+    val sales: DaySales,
+    /** What this phone sold for cash that day, by its own journal. */
+    val cash: List<Journal.CashSale> = emptyList(),
+    /** The platform listed them just now. */
+    val fresh: Boolean = false,
+    /** The one that is open, by its ID. */
+    val open: String? = null,
 )
 
 /** Crypto and foreign currency (docs/09). */
@@ -149,6 +168,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val investments = Investments(viewModelScope)
     /** The shop's payment links, and what it shows of itself (docs/05 §2.10). */
     val links = ShopLinks(viewModelScope)
+    /** What the phone has of the last days' sales and statements (docs/03 §7.2). */
+    val recorded: StateFlow<List<RecordedDay>> = c.records.days
+    private val _day = MutableStateFlow<DayPage?>(null)
+    val day: StateFlow<DayPage?> = _day.asStateFlow()
     private val _linkForm = MutableStateFlow<LinkForm?>(null)
     val linkForm: StateFlow<LinkForm?> = _linkForm.asStateFlow()
     private val _phones = MutableStateFlow(listedPhones())
@@ -177,6 +200,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         sales = settings.sales,
         connected = { authed != null },
         pixCode = { settings.pixCode },
+        seen = { p -> viewModelScope.launch(Dispatchers.IO) { runCatching { c.records.seen(p) } } },
     )
 
     /** What the app says while the platform does not answer, or while it has no session. */
@@ -220,6 +244,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun select(t: Tab) {
         leaveLink()
+        leaveDay()
         _tab.value = t
         if (t == Tab.MONEY) refreshMoney()
         if (t == Tab.ASSETS) refreshAssets()
@@ -292,8 +317,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * Stopped by the owner, another phone, the partner or operations, or left out when a stolen root
      * key was replaced: the owner can give it back, and the owner's own comes back with a code.
      */
-    private fun stoppedPhone(e: ApiException) =
-        awaitingApproval().copy(stopped = Wording.removed(e.problem?.revokedAt, e.problem?.revokedBy, isOwner), comesBack = isOwner)
+    private fun stoppedPhone(e: ApiException): Screen {
+        forgetRecords() // whoever holds it now reads nothing of the shop
+        return awaitingApproval().copy(stopped = Wording.removed(e.problem?.revokedAt, e.problem?.revokedBy, isOwner), comesBack = isOwner)
+    }
 
     /** Unwraps a key for one use and wipes it after. */
     private suspend fun <T> withKey(name: String, f: suspend (NostrKeys) -> T): T {
@@ -328,6 +355,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // Play prepares its token provider in seconds; doing it now spares the first sale the wait.
         c.playIntegrity?.let { play -> viewModelScope.launch { runCatching { play.prepare() } } }
         keepUpToDate(api, a)
+        keepRecords(a)
         settings.deviceId = logged.deviceId
         settings.merchantId = logged.merchantId
         learnRoot(logged.rootNpub)
@@ -380,6 +408,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 delay(6 * 3600 * 1000L)
             }
         }
+    }
+
+    private var recorder: Job? = null
+
+    /** The last days' sales and statements, now and every quarter of an hour while the app runs (docs/03 §7.2). */
+    private fun keepRecords(a: GoonersPayApi.Authed) {
+        recorder?.cancel()
+        recorder = viewModelScope.launch(Dispatchers.IO) {
+            while (true) {
+                runCatching { c.records.sync(a, platformKeys) }
+                delay(15 * 60 * 1000L)
+            }
+        }
+    }
+
+    private fun forgetRecords() {
+        recorder?.cancel()
+        c.records.forget()
+        leaveDay()
     }
 
     /** Uploads signed journal entries; the platform's answer says what it still lacks. Refused, they wait. */
@@ -535,8 +582,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // An older platform has no day summary: the screen simply shows no "Hoje" card.
         val today = try { a.daySummary() } catch (e: ApiException) { if (e.status == 404) null else throw e }
         val entries = a.entries(20).data
-        val settlements = a.settlements().data
-        _money.update { withCash(it.copy(balance = balance, today = today, entries = entries, settlements = settlements)) }
+        _money.update { withCash(it.copy(balance = balance, today = today, entries = entries)) }
+        viewModelScope.launch(Dispatchers.IO) { runCatching { c.records.sync(a, platformKeys) } }
         refreshStanding(a)
         runCatching { links.refresh(a) } // so do its links
         if (_money.value.period > 1) loadRange(a, _money.value.period)
@@ -555,10 +602,37 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _money.update { if (it.period == days) withCash(it.copy(range = range)) else it }
     }
 
-    /** Opens a day's statement: fetched, then checked against the public root on the phone. */
-    fun openStatement(s: Settlement) = run {
-        val a = authed()
-        _money.update { it.copy(statement = a.verifiedStatement(s, platformKeys)) }
+    /** The sales of a day: as the phone has them, then as the platform does if it answers. Only [ask] may ask for a finger. */
+    fun openDay(date: LocalDate, ask: Boolean = false) = run {
+        showDay(date, fresh = false)
+        val a = authed?.takeIf { ask || it.live } ?: return@run
+        try {
+            withContext(Dispatchers.IO) { c.records.ask(a, date) }
+        } catch (e: ApiException) {
+            if (ask || e.status < 500) throw e else return@run // the page says from when its copy is
+        } catch (e: IOException) {
+            if (ask) throw e else return@run
+        }
+        if (_day.value?.date == date) showDay(date, fresh = true)
+    }
+
+    private suspend fun showDay(date: LocalDate, fresh: Boolean) {
+        val sales = withContext(Dispatchers.IO) { c.records.sales(date.toString()) }
+        val cash = journal()?.cashSales(date, date).orEmpty()
+        _day.update { DayPage(date, c.records.days.value.find { d -> d.date == date.toString() }, sales, cash, fresh, it?.open?.takeIf { _ -> it.date == date }) }
+    }
+
+    fun openSale(id: String?) = _day.update { it?.copy(open = id) }
+
+    fun leaveDay() {
+        _day.value = null
+    }
+
+    /** A day's statement as the phone has it, checked again against the day's public root. */
+    fun openStatement(date: String) = run {
+        val page = withContext(Dispatchers.IO) { c.records.statement(date, settings.merchantId, platformKeys)?.let { StatementPage(it, c.records.byReceipt(date)) } }
+        if (page == null) _message.value = Wording.failedStatements(listOf(date), LocalDate.now(Brasilia))
+        _money.update { it.copy(statement = page) }
     }
 
     /** The keys the platform signs receipts, statements and roots with, as this build knows them. */
@@ -855,6 +929,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         pairing?.root?.wipe()
         pairing = null
         keeper?.cancel()
+        forgetRecords()
         c.terminalCertificates.forget()
         session.value = null
         journal = null

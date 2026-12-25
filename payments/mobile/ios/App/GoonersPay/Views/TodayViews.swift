@@ -7,13 +7,19 @@ import SwiftUI
 // in the chart colours of the tokens. The words and figures come from the kit (Today.swift),
 // the same as the Android app and the web console.
 
+/// The shop's days and hours, wherever the phone is.
+let brasilia = TimeZone(identifier: "America/Sao_Paulo")!
+
 /// The time of day in Brasília, "14:32".
 func timeOfDay(_ d: Date) -> String {
     let f = DateFormatter()
-    f.timeZone = TimeZone(identifier: "America/Sao_Paulo")!
+    f.timeZone = brasilia
     f.dateFormat = "HH:mm"
     return f.string(from: d)
 }
+
+/// The same, of a moment as the API sends it.
+func timeOfDay(iso: String?) -> String? { iso.flatMap { ISO8601DateFormatter().date(from: $0) }.map(timeOfDay) }
 
 /// A small caps label over a figure.
 struct Overline: View {
@@ -349,5 +355,5 @@ struct RecentSalesSection: View {
         }
     }
 
-    private func time(_ iso: String) -> String? { ISO8601DateFormatter().date(from: iso).map(timeOfDay) }
+    private func time(_ iso: String) -> String? { timeOfDay(iso: iso) }
 }

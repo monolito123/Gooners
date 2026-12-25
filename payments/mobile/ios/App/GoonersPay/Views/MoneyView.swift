@@ -29,6 +29,7 @@ struct MoneyView: View {
                 .padding(.vertical, 4)
             }
             if payingOut || model.quote != nil { payout }
+            RecordWarnings()
             if let day = model.today {
                 // One row of choices above everything it scopes.
                 Section {
@@ -48,6 +49,7 @@ struct MoneyView: View {
                 }
                 if !day.recent.isEmpty { RecentSalesSection(rows: day.recent) }
             }
+            PastSalesSection()
             if !model.cash.isEmpty {
                 // By the phone's own journal: it needs no connection, and a sale written down by mistake is taken back here.
                 Section("Em dinheiro, neste celular, hoje") {
@@ -89,34 +91,13 @@ struct MoneyView: View {
                 }
             }
             StandingPayoutSection()
-            Section {
-                if model.settlements.isEmpty {
-                    Text("O extrato de um dia sai depois da 1h do dia seguinte.").font(.footnote).foregroundStyle(Theme.textSecondary)
-                }
-                ForEach(model.settlements) { s in
-                    Button { model.openStatement(s) } label: {
-                        HStack {
-                            VStack(alignment: .leading) {
-                                Text(Wording.day(s.date, today: today).capitalizedFirst)
-                                Text("\(s.transactionCount ?? 0) vendas · conferir ›").font(.footnote).foregroundStyle(Theme.textSecondary)
-                            }
-                            Spacer()
-                            Text(Money(s.net ?? 0).format()).monospacedDigit().bold()
-                        }
-                    }
-                    .foregroundStyle(Theme.textPrimary)
-                }
-            } header: {
-                Text("Extratos diários")
-            } footer: {
-                Text("Assinados pela goonersPAY e conferidos neste aparelho contra a raiz pública do dia.")
-            }
+            StatementsSection()
             Section("Movimentações") {
                 ForEach(model.entries, id: \.self) { e in
                     HStack {
                         VStack(alignment: .leading) {
                             Text(Wording.entry(e.type))
-                            Text(Wording.day(e.postedAt, today: today) + " " + e.postedAt.dropFirst(11).prefix(5))
+                            Text(Wording.moment(e.postedAt, now: Date(), zone: brasilia) ?? e.postedAt)
                                 .font(.footnote).foregroundStyle(Theme.textSecondary)
                         }
                         Spacer()
@@ -130,13 +111,14 @@ struct MoneyView: View {
         .refreshable { model.refreshMoney() }
         .onAppear { model.refreshMoney() }
         .navigationDestination(isPresented: Binding(get: { model.linkOpen && model.tab == .money }, set: { if !$0 { model.leaveLink() } })) { LinkPage().sunlitBars() }
+        .navigationDestination(isPresented: Binding(get: { model.day != nil }, set: { if !$0 { model.leaveDay() } })) { DaySalesView().sunlitBars() }
         .confirmationDialog(undoing.map { Wording.undoCash($0.amount, time: timeOfDay($0.at)) } ?? "",
                             isPresented: Binding(get: { undoing != nil }, set: { if !$0 { undoing = nil } }), titleVisibility: .visible, presenting: undoing) { s in
             Button("Desfazer", role: .destructive) { model.undoCash(s.id) }
             Button("Manter", role: .cancel) {}
         }
         .sheet(isPresented: Binding(get: { model.statement != nil }, set: { if !$0 { model.statement = nil } })) {
-            if let s = model.statement { StatementView(statement: s) }
+            if let s = model.statement { StatementView(statement: s.statement, sales: s.sales) }
         }
     }
 
@@ -174,6 +156,8 @@ extension String {
 /// A day's statement and what the phone checked about it (docs/03 §6.5).
 struct StatementView: View {
     let statement: Statement
+    /// What the phone knows of the sales, by receipt: the statement names each by its receipt alone.
+    let sales: [String: PaymentIntent]
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -201,7 +185,12 @@ struct StatementView: View {
                 }
                 Section("Vendas") {
                     ForEach(statement.lines, id: \.receiptEventId) { l in
-                        LabeledContent(Money(l.amount).format(), value: l.canceled ? "cancelada" : "tarifa " + Money(l.fee).format())
+                        LabeledContent {
+                            Text(l.canceled ? "cancelada" : "tarifa " + Money(l.fee).format())
+                        } label: {
+                            Text(Money(l.amount).format())
+                            if let s = sales[l.receiptEventId] { Text([timeOfDay(iso: s.createdAt), Wording.paidBy(s)].compactMap { $0 }.joined(separator: " · ")) }
+                        }
                     }
                 }
                 if !statement.adjustments.isEmpty {

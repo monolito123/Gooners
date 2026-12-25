@@ -140,6 +140,8 @@ private final class Clock: @unchecked Sendable {
     private let key = NostrKeys.generate()
     let journal: Journal
     let api: GoonersPayAPI
+    /// What the phone keeps of its own sales (Records).
+    var taken: [PaymentIntent] = []
     private var apps: [CheckoutController] = []
 
     init() {
@@ -173,7 +175,8 @@ private final class Clock: @unchecked Sendable {
         let journal = journal
         let c = CheckoutController(api: api ?? { usual }, reader: { SandboxCardReader(devKey: Data(count: 32)) }, stan: Traces(), pixPoll: .milliseconds(20),
                                    journal: { journal }, cryptoOffer: { CryptoChoice() }, autoReturn: .seconds(60), sales: memory ?? self.memory, patience: patience,
-                                   clock: { clock?.now ?? Int64(Date().timeIntervalSince1970) }, connected: connected, pixCode: { code }, answer: answer)
+                                   clock: { clock?.now ?? Int64(Date().timeIntervalSince1970) }, connected: connected, pixCode: { code }, answer: answer,
+                                   seen: { [weak self] p in self?.taken.append(p) })
         apps.append(c)
         return c
     }
@@ -273,6 +276,7 @@ final class OpenSalesTests: XCTestCase {
         XCTAssertTrue(c.openSales.list.isEmpty)
         XCTAssertEqual(shop.memory.text, "[]")
         XCTAssertEqual(try shop.results(), ["approved"])
+        XCTAssertEqual(shop.taken.map(\.status), ["captured"])
     }
 
     /// Two taps on the sheet, or on two of its methods, are one sale.
@@ -280,7 +284,10 @@ final class OpenSalesTests: XCTestCase {
     func testASecondTapStartsNothing() async throws {
         let shop = Shop(), story = shop.story, c = shop.open()
         defer { shop.shut() }
-        story.on(sale) { story.intent = Story.intent("captured"); return .ok(#"{"status":"approved","payment_intent_id":"pi_1"}"#) }
+        story.on(sale) {
+            story.intent = Story.intent("captured")
+            return .ok(#"{"status":"approved","payment_intent_id":"pi_1","card":{"brand":"visa","last4":"1111"},"receipt":{"nostr_event_id":"ab","claim_qr":"https://r.example/c#k=2"}}"#)
+        }
         sell(c, .credit)
         XCTAssertEqual(c.state, .preparing(Money(4_500)))
         XCTAssertFalse(c.state.idle)
@@ -290,6 +297,14 @@ final class OpenSalesTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(50))
         XCTAssertEqual(story.asked("POST /v1/payment-intents"), 1)
         XCTAssertEqual(story.asked(sale), 1)
+        // The phone keeps the sale as it was approved, and then as it is now.
+        let undone = try await undo(c)
+        XCTAssertTrue(undone.done)
+        XCTAssertEqual(shop.taken.map(\.status), ["captured", "canceled"])
+        XCTAssertEqual(shop.taken[0].amountCaptured, 4_500)
+        XCTAssertEqual(shop.taken[0].latestAttempt?.card, CardView(brand: "visa", last4: "1111", funding: "credit"))
+        XCTAssertEqual(shop.taken[0].receipt?.claimUrl, "https://r.example/c#k=2")
+        XCTAssertEqual(shop.taken[0].receipt?.nostrEventId, "ab")
     }
 
     @MainActor
@@ -326,6 +341,7 @@ final class OpenSalesTests: XCTestCase {
         sell(c, .credit)
         _ = try await approved(c)
         XCTAssertEqual(try shop.results(), ["canceled", "approved"])
+        XCTAssertEqual(shop.taken.map(\.status), ["captured"], "only what was sold")
     }
 
     /// An error is no proof that nothing was charged: a proxy on the way may answer for a platform that sold.
@@ -431,6 +447,7 @@ final class OpenSalesTests: XCTestCase {
         let again = InMemorySales(left.text), third = shop.open(again)
         third.see(try await ended(third))
         XCTAssertEqual(try shop.results(), ["approved"])
+        XCTAssertEqual(shop.taken.map(\.status), ["captured"])
         XCTAssertEqual(again.text, "[]")
 
         // Text nobody can read, or a payment this merchant does not have, stops nothing.
@@ -786,6 +803,7 @@ final class OpenSalesTests: XCTestCase {
         let sold = try await approved(c)
         XCTAssertEqual(sold.intentID, "pi_9")
         XCTAssertEqual(try shop.results(), ["approved"])
+        XCTAssertEqual(shop.taken.map(\.id), ["pi_9"])
         XCTAssertEqual(left.text, "[]")
         XCTAssertEqual(story.asked("POST \(payment)/cancel"), 0)
     }
@@ -1112,10 +1130,13 @@ final class OpenSalesTests: XCTestCase {
         defer { shop.shut() }
         try await sold(c, story, .credit)
         story.on("POST \(payment)/cancel") { .refused(409, "cancel_window_closed") }
+        story.on("POST /v1/refunds") { story.intent = Story.intent("refunded"); return .ok(#"{"id":"re_1","status":"succeeded","amount":4500}"#) }
         var r = try await undo(c)
         XCTAssertTrue(r.done)
         XCTAssertEqual(r.message, Wording.returnedCard)
         XCTAssertEqual(story.asked("POST /v1/refunds"), 1)
+        try await until { shop.taken.count == 2 ? true : nil }
+        XCTAssertEqual(shop.taken.map(\.status), ["captured", "refunded"])
 
         c.nextSale()
         try await sold(c, story, .credit)
@@ -1128,6 +1149,7 @@ final class OpenSalesTests: XCTestCase {
         r = try await undo(c)
         XCTAssertTrue(r.done)
         XCTAssertEqual(r.message, Wording.cancelled)
+        XCTAssertEqual(shop.taken.last?.status, "canceled")
         XCTAssertEqual(story.asked("POST /v1/refunds"), 1)
     }
 

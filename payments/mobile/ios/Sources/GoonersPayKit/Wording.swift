@@ -444,6 +444,49 @@ public enum Wording {
     public static let standingLasts = "Vale até alguém parar ou trocar."
     public static let standingStop = "Parar o saque programado? O dinheiro fica no saldo."
 
+    // MARK: past sales and statements, kept on the phone (docs/03 §7.2)
+
+    public static let recordsAbout = "As vendas e os extratos dos últimos \(Records.span) dias ficam guardados neste celular e abrem também sem internet."
+
+    /// "12 vendas · R$ 1.234,56".
+    public static func sold(_ count: Int, _ gross: Money) -> String { (count == 1 ? "1 venda" : "\(count) vendas") + " · " + gross.format() }
+
+    /// From when a day's sales are, when the platform was not asked just now.
+    public static func kept(_ d: RecordedDay?, now: Date = Date(), zone: TimeZone = .current) -> String {
+        guard let d, d.asked > 0 else { return "Sem conexão. Aqui aparecem só as vendas feitas neste celular." }
+        let at = ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: TimeInterval(d.asked)))
+        return "Guardado neste celular \(moment(at, now: now, zone: zone) ?? at)." + (d.whole ? "" : " O que veio depois pode faltar.")
+    }
+
+    /// "Crédito · Visa •••• 1111 · 3×": how a sale was paid.
+    public static func paidBy(_ p: PaymentIntent) -> String {
+        let c = p.latestAttempt?.card, brand = c?.brand ?? ""
+        let card = c?.last4.flatMap { $0.isEmpty ? nil : "\(brand.prefix(1).uppercased() + brand.dropFirst()) •••• \($0)" }
+        return [Today.method(p.method), card, p.installments.flatMap { $0.count > 1 ? "\($0.count)×" : nil }].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// Under a day's sales: the cash is in this phone's journal, and nowhere in the list.
+    public static func cashApart(_ count: Int, _ gross: Money) -> String {
+        count == 0 ? "As vendas em dinheiro não entram nesta lista." : "Em dinheiro, neste celular: \(sold(count, gross)), fora desta lista."
+    }
+
+    /// Statements that did not pass their checks on this phone; `days` as the API writes them.
+    public static func failedStatements(_ days: [String], today: DateComponents) -> String {
+        days.count == 1 ? "O extrato de \(day(days[0], today: today)) não conferiu. Não use esse extrato e fale com o suporte."
+            : "\(days.count) extratos não conferiram: \(days.map { day($0, today: today) }.joined(separator: ", ")). Não use esses extratos e fale com o suporte."
+    }
+
+    /// Sales of this phone that a statement should have had by now.
+    public static func unlisted(_ sales: [OwnSale], today: DateComponents) -> String {
+        let total = Money(sales.reduce(0) { $0 + $1.centavos }).format()
+        let first = day(Records.day(sales.map(\.at).min() ?? 0), today: today)
+        return (sales.count == 1 ? "1 venda feita neste celular falta nos extratos, ou está lá com outro valor: \(total), \(first)."
+            : "\(sales.count) vendas feitas neste celular faltam nos extratos, ou estão lá com outro valor: \(total) no total, a primeira \(first).") + " Fale com o suporte."
+    }
+
+    /// Beside one of those.
+    public static let unlisted = "Falta no extrato, ou está lá com outro valor. Fale com o suporte."
+
     // MARK: payment links and what the shop shows of itself (docs/05 §2.10), in the web console's words
 
     private static let links = ["open": "Aberto", "paid": "Pago", "expired": "Venceu", "closed": "Encerrado"]

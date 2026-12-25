@@ -169,19 +169,36 @@ public struct Refund: Codable, Sendable, Equatable {
     public var amount: Int64
 }
 
-public struct PaymentIntent: Codable, Sendable, Equatable {
+public struct PaymentIntent: Codable, Sendable, Equatable, Identifiable {
     public var id: String
     public var status: String
     public var amount: Int64
     public var merchantId: String
+    public var channel: String?
     public var nextAction: NextAction?
     public var receipt: ReceiptView?
     public var latestAttempt: Attempt?
+    public var amountCaptured: Int64?
+    public var amountRefunded: Int64?
+    public var installments: Installments?
+    /// What it was for; the title of the link it was paid by.
+    public var description: String?
+    public var createdAt: String?
+
+    /// How it was paid, as the summaries name it: credit, debit, prepaid, card, pix or crypto.
+    public var method: String {
+        if let channel, channel != "card_present" { return channel }
+        return latestAttempt?.card?.funding.flatMap { $0.isEmpty ? nil : $0 } ?? "card"
+    }
+
+    /// The customer paid, even if money went back since. A sale canceled on its day is none.
+    public var sold: Bool { ["captured", "partially_refunded", "refunded"].contains(status) }
 }
 
 /// A page of payments, the newest first.
 struct PaymentIntents: Codable, Sendable {
     var data: [PaymentIntent]
+    var hasMore: Bool?
 }
 
 /// What a shop's static Pix codes are made of, and the one for its counter (docs/02 §8.9). The

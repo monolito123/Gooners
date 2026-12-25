@@ -50,7 +50,7 @@ The first version of this module put that code in Kotlin Multiplatform. The apps
 | UI | Jetpack Compose, Material 3 with custom tokens ([06](06-design-system.md)) | One-activity architecture, type-safe navigation |
 | State | Unidirectional: `ViewModel` → `StateFlow<UiState>`, intents in | Every screen state is a sealed type that can be tested |
 | DI | Hilt | |
-| Persistence | Two app-private JSON files, the journal (§2.5) and the sales under way, written atomically; `SharedPreferences` for settings; the Keystore for what is secret (§2.6) | Neither file holds a secret or card data, and backups are off. A database (Room) is worth adding when receipts and statements are kept on the phone |
+| Persistence | App-private JSON files, written atomically: the journal, the sales under way, and one per day for past sales and statements (§2.5); `SharedPreferences` for settings; the Keystore for what is secret (§2.6) | None of them holds a secret or a card number, and backups are off. A month is read a day at a time, so files do, and a database (Room) would be one more library |
 | Background | None. What waits is sent at the next login (§2.5) | Nothing that protects money may depend on background time: the platform reverses, asks again and settles by itself |
 | Network | OkHttp 5 with an mTLS client key held in Android Keystore, certificate pinning, HTTP/2 | The terminal certificate key never leaves the TEE / StrongBox |
 | Serialization | kotlinx.serialization | Canonical JSON for Nostr is done in the shared core |
@@ -279,6 +279,14 @@ sequenceDiagram
 - **Cash.** A sale in cash is an entry in the journal, `cash_sale`. "Desfazer" adds another, `cash_sale_voided`. *Dinheiro* lists the day's cash on this phone, and the totals count both what the platform has heard of and what still waits here. A phone about to be unpaired says how much cash the platform has not received.
 - **Saying so.** One card says that the platform does not answer and what goes on without it. "Conectar" logs in, and asks for the finger only once the platform is there. While it is silent, the app asks for a sign of life every 15 seconds (`GET /healthz`), as long as it is on screen.
 
+**Past sales and statements on the phone.** Built in both apps, with the same tests (`Records.kt`, `Records.swift`). "Vendas por dia" in Dinheiro opens today's sales, and from there the 30 days before, one after another. A sale opens on what became of it and on its receipt's code, for a customer who comes back. Without a connection the page shows what the phone keeps, and a line says from when that is.
+
+- **How they get there.** After every login, about every 15 minutes while the app is open, and whenever Dinheiro opens: today's sales again, the statements that came out, and each past day once, from 01:00 of the next day on, when nothing is added to it any more. One request follows another and the newest day comes first, so a new phone has its month after a few seconds, and an interrupted one goes on where it stopped. None of it asks for a finger. A refund of an older sale shows when its day is asked for again ("Atualizar").
+- **What this phone sells** is there at once, before the platform is asked, and stays there even if the platform's list should lack it.
+- **Compared with the statements.** The phone looks for each of its own sales in the statements, by receipt and amount ([03 §9](03-nostr-layer.md#9-cross-node-reconciliation)). When the statements of its day and of the next are out and it is in neither, Dinheiro says so right under the balance, with the amount and the day, and marks the sale in its list. A statement that fails a check is named there too. The warning goes away when the sale turns up in a later statement.
+- **What is kept.** A payment as the API gives it: amount, state, method, a card's brand and last four digits, the link of its receipt, never a card number. The files are the app's own and in no backup. The phone deletes them after 31 days, when it is unpaired, and when it learns that it was stopped. An app that is never opened again keeps what it has, behind the phone's lock and its encryption.
+- **Cash** is in the journal and not in this list. A line under it says how much cash this phone took that day.
+
 **The code on the counter.** *Ajustes* shows the shop's code without an amount, to print or to copy. It is the console's code, on the same page. Whoever pays it types the amount, and each Pix becomes a sale on every phone of the shop.
 
 The Kotlin and Swift versions (`Journal.kt`, `Journal.swift`) are held to the same signed examples by the conformance vectors.
@@ -416,7 +424,7 @@ flowchart TD
 | UI | SwiftUI; design tokens from [06](06-design-system.md) generated as Swift constants |
 | State | Observation (`@Observable`) models on the main actor; unidirectional flow; every screen state is an `enum` |
 | Concurrency | Swift Concurrency. **Actors** own the key vault, the relay pool, the BLE reader and the ProximityReader session, so no shared mutable state escapes |
-| Persistence | As on Android: two app-private files (journal, sales under way), excluded from backups and under file protection; secrets wrapped by the Enclave (§3.6) |
+| Persistence | As on Android: app-private files (the journal, the sales under way, past sales and statements), excluded from backups and under file protection; secrets wrapped by the Enclave (§3.6) |
 | Background | None (§2.5) |
 | Integrity | App Attest (`DCAppAttestService`) over a one-time challenge at pairing, then an assertion with each login and card authorization |
 | Packages | Swift packages `DesignSystem`, `Checkout`, `Acceptance` (ProximityReader + BLE + remote), `Security`, plus `GoonersPayKit`, the protocol core tested against the platform's conformance vectors (§1) |

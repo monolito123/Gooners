@@ -30,6 +30,7 @@ import br.com.gooners.pay.core.mpoc.MpocCardReader
 import br.com.gooners.pay.core.sandbox.EmvApplication
 import br.com.gooners.pay.core.sandbox.SandboxCardReader
 import br.com.gooners.pay.core.terminal.TerminalCertificate
+import br.com.gooners.pay.core.records.Records
 import br.com.gooners.pay.core.wording.Wording
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -563,6 +564,14 @@ class SandboxIntegrationTest {
 
         // Statements: the session sees only its own merchant's (today's closes after 01:00 tomorrow).
         assertTrue(authed.settlements().data.all { it.merchantId == authed.session.merchantId })
+
+        // The last days on the phone (docs/03 §7.2): of today, as many sales and as much as the platform's summary has.
+        val records = Records(MemoryRecords())
+        records.sync(authed, emptySet())
+        val kept = records.sales(day.date)
+        assertTrue("${kept.count} ${kept.gross}, and ${day.sales} ${day.gross}", kept.count.toLong() == day.sales && kept.gross.centavos == day.gross)
+        assertTrue(kept.payments.any { it.id == saleId && it.receipt?.claimUrl != null })
+        assertEquals(Records.DAYS.toInt(), records.days.value.size)
 
         // B3 from the owner's phone (docs/05 §2.9): the price, the questions, the order, and a sale of what it brought.
         val b3 = Investments(CoroutineScope(SupervisorJob()))

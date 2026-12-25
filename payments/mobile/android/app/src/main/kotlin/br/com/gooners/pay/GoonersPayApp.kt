@@ -7,11 +7,13 @@ import br.com.gooners.pay.core.api.GoonersPayApi
 import br.com.gooners.pay.core.hexToBytes
 import br.com.gooners.pay.core.mpoc.EmulatedMpoc
 import br.com.gooners.pay.core.mpoc.MpocCardReader
+import br.com.gooners.pay.core.records.Records
 import br.com.gooners.pay.core.sandbox.CardReadException
 import br.com.gooners.pay.core.sandbox.CardReader
 import br.com.gooners.pay.core.sandbox.SandboxCardReader
 import br.com.gooners.pay.core.sandbox.TestCardChoice
 import br.com.gooners.pay.data.FileJournalStore
+import br.com.gooners.pay.data.FileRecordStore
 import br.com.gooners.pay.data.Settings
 import br.com.gooners.pay.reader.MpocSdkProvider
 import br.com.gooners.pay.security.AndroidPosture
@@ -32,6 +34,8 @@ class GoonersPayApp : Application() {
 class AppContainer(context: Context) {
     val settings = Settings(context)
     val journalStore = FileJournalStore(File(context.filesDir, "journal.json"))
+    /** The last days' sales and statements, to read without a connection (docs/03 §7.2). */
+    val records = Records(FileRecordStore(File(context.filesDir, "records")))
     val vault = KeyVault(context)
     val unlocker = Unlocker()
     val integrity: IntegrityProvider by lazy { KeyAttestationIntegrity(vault) }

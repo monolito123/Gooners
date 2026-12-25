@@ -489,6 +489,8 @@ Why an enclave for the Nostr keys: HSMs commonly support secp256k1 ECDSA, but BI
 
 The data inventory maps every personal-data field to its purpose, legal basis, retention and location. Data subject requests are served by a workflow that respects legal retention (financial records keep their regulatory retention even after a deletion request). A RIPD (data protection impact assessment) covers the risk models, the on-device fraud features and the transparency log. The DPO (*encarregado*) is published on the site.
 
+On the phones: the last 31 days of the shop's payments, with a card's brand and last four digits and the link of the receipt, never a card number, in files of the app that no backup holds. They go after 31 days, when the phone is unpaired, and when it learns that it was stopped ([05 §2.5](05-mobile.md#25-offline-first-queue-and-nostr-sync)).
+
 ---
 
 ## 5. Multi-region, multi-provider resilience

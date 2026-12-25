@@ -164,6 +164,8 @@ public final class CheckoutController {
     @ObservationIgnored private let pixCode: @MainActor () -> PixCode?
     /// How long a Pix charge waits for each answer before the phone makes the code itself.
     private let answer: Duration
+    /// Told of each payment this phone took, when it is approved and again when it is undone (Records).
+    @ObservationIgnored private let seen: @MainActor (PaymentIntent) -> Void
     /// The sales that may have been paid without this phone knowing: the keypad shows them.
     public let openSales: OpenSales
     /// The open sale the screen follows.
@@ -179,7 +181,7 @@ public final class CheckoutController {
                 sales: SaleMemory = InMemorySales(), patience: Duration = .seconds(20),
                 clock: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970) },
                 connected: @escaping @MainActor () -> Bool = { true }, pixCode: @escaping @MainActor () -> PixCode? = { nil },
-                answer: Duration = GoonersPayAPI.answerTime) {
+                answer: Duration = GoonersPayAPI.answerTime, seen: @escaping @MainActor (PaymentIntent) -> Void = { _ in }) {
         self.api = api
         self.reader = reader
         self.stan = stan
@@ -195,6 +197,7 @@ public final class CheckoutController {
         self.connected = connected
         self.pixCode = pixCode
         self.answer = answer
+        self.seen = seen
         openSales = OpenSales(api: api, memory: sales, poll: pixPoll, clock: clock)
         state = entering()
         openSales.start { [weak self] sale, pi in self?.endedElsewhere(sale, pi) }
@@ -227,13 +230,15 @@ public final class CheckoutController {
     }
 
     /// A static code's entry names the payment it brought; a code nobody paid has none, and no result.
-    private func logResult(_ sale: OpenSale, _ result: String, _ pi: PaymentIntent? = nil) {
-        guard sale.byCode else {
+    private func logResult(_ sale: OpenSale, _ result: String, _ pi: PaymentIntent) {
+        if !sale.byCode {
             var fields = ["payment_intent_id": sale.intentID, "result": result]
             fields["stan"] = sale.stan
-            return log("auth_result", sale.amount, fields)
+            log("auth_result", sale.amount, fields)
+        } else if !pi.id.isEmpty {
+            log("auth_result", Money(pi.amount), ["payment_intent_id": pi.id, "result": result, "txid": sale.intentID])
         }
-        if let pi, !pi.id.isEmpty { log("auth_result", Money(pi.amount), ["payment_intent_id": pi.id, "result": result, "txid": sale.intentID]) }
+        if result == "approved" { seen(pi) }
     }
 
     /// Cancels a card intent nothing was sent for (the reader failed, the cashier went back).
@@ -254,7 +259,7 @@ public final class CheckoutController {
     }
 
     /// The sale on screen has ended: its result goes to the journal.
-    private func close(_ sale: OpenSale, _ result: String, _ pi: PaymentIntent? = nil) {
+    private func close(_ sale: OpenSale, _ result: String, _ pi: PaymentIntent) {
         logResult(sale, result, pi)
         openSales.done(sale.intentID)
         onScreen = nil
@@ -272,7 +277,7 @@ public final class CheckoutController {
     private func endedElsewhere(_ sale: OpenSale, _ pi: PaymentIntent) -> CheckoutState {
         if sale.isCard {
             let r = Self.answer(pi)
-            if !sale.logged { logResult(sale, Self.journalResult(r.status)) }
+            if !sale.logged { logResult(sale, Self.journalResult(r.status), pi) }
             return Self.cardEnd(sale, r)
         }
         let end = Self.qrEnd(sale, pi)
@@ -419,10 +424,12 @@ public final class CheckoutController {
     private func cancelCard(_ id: String) async throws -> String {
         let a = try api()
         do {
-            _ = try await a.cancel(id)
+            seen(try await a.cancel(id))
         } catch let e as APIError where e.status == 409 && !e.inProgress {
             if e.problem?.code == "cancel_window_closed" { return try await refund(id, Wording.returnedCard) }
-            guard try await a.intent(id).status == "canceled" else { throw e } // an earlier try got through
+            let now = try await a.intent(id)
+            guard now.status == "canceled" else { throw e } // an earlier try got through
+            seen(now)
         }
         return Wording.cancelled
     }
@@ -434,6 +441,7 @@ public final class CheckoutController {
         } catch let e as APIError where (400..<500).contains(e.status) && !e.updateRequired {
             guard try await a.intent(id).status == "refunded" else { throw e } // an earlier try gave everything back
         }
+        Task { if let now = try? await a.intent(id) { seen(now) } }
         return done
     }
 
@@ -467,7 +475,7 @@ public final class CheckoutController {
                     let sale = open(OpenSale(intentID: intent.id, centavos: amount.centavos, method: application == .debit ? .debit : .credit,
                                              at: clock(), label: parcelas.map { "\($0.count)×" } ?? "", stan: stanValue))
                     unused = nil
-                    var late = false
+                    var asked: PaymentIntent? // what the platform said of it, when the answer was lost
                     let result: TerminalResult
                     do {
                         result = try await authed.authorize(TerminalAuthorization(
@@ -480,19 +488,20 @@ public final class CheckoutController {
                         try Task.checkCancellation()
                         // No answer, or one that settles nothing: the customer may have been charged,
                         // so the platform says what became of the sale (docs/02 §4.5).
-                        late = true
                         let refused = (error as? APIError).flatMap { (400..<500).contains($0.status) ? Self.refusal($0) : nil }
-                        result = Self.answer(try await check(sale), refused: refused)
+                        let now = try await check(sale)
+                        asked = now
+                        result = Self.answer(now, refused: refused)
                     }
                     try Task.checkCancellation()
                     risk.result(result.status)
-                    close(sale, Self.journalResult(result.status))
+                    close(sale, Self.journalResult(result.status), asked ?? Self.paid(intent, result, debit: application == .debit))
                     // Once a PIN went with the card, asking again would only repeat the answer.
                     if result.status == "pin_required" && !pin && card.pin == nil {
                         pin = true
                         continue
                     }
-                    show(Self.cardEnd(sale, result), stays: late)
+                    show(Self.cardEnd(sale, result), stays: asked != nil)
                     return
                 }
             } catch {
@@ -664,6 +673,17 @@ public final class CheckoutController {
     /// The journal's result values (nostr/schemas/kind-7714).
     public nonisolated static func journalResult(_ status: String) -> String {
         ["approved", "timeout", "canceled"].contains(status) ? status : "declined"
+    }
+
+    /// The payment a card was sent for, as the terminal's answer left it.
+    private nonisolated static func paid(_ pi: PaymentIntent, _ r: TerminalResult, debit: Bool) -> PaymentIntent {
+        var out = pi
+        (out.status, out.amountCaptured) = ("captured", pi.amount)
+        out.latestAttempt = Attempt(card: r.card.map { c in
+            CardView(brand: c.brand, last4: c.last4, funding: c.funding.flatMap { $0.isEmpty ? nil : $0 } ?? (debit ? "debit" : "credit"))
+        })
+        out.receipt = r.receipt.map { ReceiptView(nostrEventId: $0.nostrEventId, claimQr: $0.claimQr, claimUrl: $0.claimUrl ?? $0.claimQr) }
+        return out
     }
 
     /// The answer to a card sale that never came, read off the payment once it has ended.

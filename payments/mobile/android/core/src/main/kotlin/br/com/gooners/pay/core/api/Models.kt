@@ -159,7 +159,18 @@ data class PaymentIntent(
     @SerialName("next_action") val nextAction: NextAction? = null,
     val receipt: ReceiptView? = null,
     @SerialName("latest_attempt") val latestAttempt: Attempt? = null,
-)
+    @SerialName("amount_captured") val amountCaptured: Long = 0,
+    @SerialName("amount_refunded") val amountRefunded: Long = 0,
+    val installments: Installments? = null,
+    /** What it was for; the title of the link it was paid by. */
+    val description: String? = null,
+    @SerialName("created_at") val createdAt: String = "",
+) {
+    /** How it was paid, as the summaries name it: credit, debit, prepaid, card, pix or crypto. */
+    val method: String get() = if (channel != "card_present") channel else latestAttempt?.card?.funding.orEmpty().ifEmpty { "card" }
+    /** The customer paid, even if money went back since. A sale canceled on its day is none. */
+    val sold: Boolean get() = status == "captured" || status == "partially_refunded" || status == "refunded"
+}
 
 /** A page of payments, the newest first. */
 @Serializable

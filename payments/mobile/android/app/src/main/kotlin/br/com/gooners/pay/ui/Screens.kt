@@ -126,6 +126,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import br.com.gooners.pay.BuildConfig
 import br.com.gooners.pay.MainViewModel
 import br.com.gooners.pay.Screen
+import br.com.gooners.pay.StatementPage
 import br.com.gooners.pay.Tab as AppTab
 import br.com.gooners.pay.core.Money
 import br.com.gooners.pay.core.auth.DeviceList
@@ -135,7 +136,6 @@ import br.com.gooners.pay.core.checkout.OpenSale
 import br.com.gooners.pay.core.nostr.Bech32
 import br.com.gooners.pay.core.sandbox.SandboxCardReader
 import br.com.gooners.pay.core.sandbox.TestCardChoice
-import br.com.gooners.pay.core.statements.Statement
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 
@@ -377,7 +377,7 @@ private fun HomeScreen(vm: MainViewModel) {
         // On the keypad it stands among the open sales, and a sale under way is left alone.
         if (tab != AppTab.CHARGE) connection?.let { Box(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) { ConnectionCard(it, busy, vm::connect) } }
         Box(Modifier.weight(1f)) {
-            if (!linkPage(vm, busy)) when (tab) {
+            if (!linkPage(vm, busy) && !dayPage(vm, busy)) when (tab) {
                 AppTab.CHARGE -> ChargeTab(vm)
                 AppTab.MONEY -> MoneyTab(vm)
                 AppTab.ASSETS -> AssetsTab(vm)
@@ -811,6 +811,7 @@ internal fun SectionTitle(text: String) = Text(text, style = MaterialTheme.typog
 @Composable
 private fun MoneyTab(vm: MainViewModel) {
     val m by vm.money.collectAsStateWithLifecycle()
+    val days by vm.recorded.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
     var payout by rememberSaveable { mutableStateOf(false) }
     val today = LocalDate.now(Brasilia)
@@ -828,6 +829,7 @@ private fun MoneyTab(vm: MainViewModel) {
             }
         }
         if (payout || m.quote != null) item { PayoutCard(vm, m, busy) { payout = false } }
+        if (days.any { it.wrong }) item { RecordWarnings(days, today) { vm.openDay(it) } }
         m.today?.let { d ->
             item { PeriodPicker(m.period, vm::selectPeriod) }
             item {
@@ -839,6 +841,7 @@ private fun MoneyTab(vm: MainViewModel) {
             }
             if (d.recent.isNotEmpty()) item { RecentSales(d.recent) }
         }
+        item { PastSalesCard { vm.openDay(today) } }
         if (m.cash.isNotEmpty()) item { CashSales(m.cash, vm::undoCash) }
         item { LinksCard(vm, busy) }
         item {
@@ -875,27 +878,13 @@ private fun MoneyTab(vm: MainViewModel) {
         }
         // Only the owner's phone sets one up; any phone sees it and stops it.
         if (m.standing?.active == true || vm.isOwner && m.standingKnown) item { StandingCard(vm, m, busy) }
-        item {
-            SectionTitle("Extratos diários")
-            Hint("Assinados pela goonersPAY e conferidos neste aparelho contra a raiz pública do dia.")
-            if (m.settlements.isEmpty()) Hint("O extrato de um dia sai depois da 1h do dia seguinte.")
-        }
-        items(m.settlements) { s ->
-            Row(Modifier.fillMaxWidth().heightIn(min = Tokens.TouchMin).clickable(onClickLabel = "Conferir o extrato") { vm.openStatement(s) }.padding(vertical = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(Wording.day(s.date, today).replaceFirstChar { it.uppercase() })
-                    Hint("${s.transactionCount} vendas · conferir ›")
-                }
-                Text(Money(s.net).format(), fontWeight = FontWeight.SemiBold)
-            }
-        }
+        item { Statements(days, today, vm::openStatement) }
         item { SectionTitle("Movimentações") }
         items(m.entries) { e ->
             Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                 Column(Modifier.weight(1f)) {
                     Text(Wording.entry(e.type))
-                    Hint(Wording.day(e.postedAt, today) + " " + e.postedAt.drop(11).take(5))
+                    Hint(Wording.moment(e.postedAt, Instant.now(), Brasilia) ?: e.postedAt)
                 }
                 val credit = e.direction == "credit"
                 Text((if (credit) "+" else "−") + Money(e.amount).format(), color = if (credit) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
@@ -1204,7 +1193,8 @@ private fun ConvertCard(vm: MainViewModel, a: AssetsState, busy: Boolean) {
 
 /** A day's statement and what the phone checked about it (docs/03 §6.5). */
 @Composable
-private fun StatementDialog(s: Statement, today: LocalDate, onClose: () -> Unit) {
+private fun StatementDialog(page: StatementPage, today: LocalDate, onClose: () -> Unit) {
+    val s = page.statement
     val c = s.check
     AlertDialog(
         onDismissRequest = onClose,
@@ -1233,7 +1223,11 @@ private fun StatementDialog(s: Statement, today: LocalDate, onClose: () -> Unit)
                 }
                 items(s.lines) { l ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(Money(l.amount).format())
+                        Column(Modifier.weight(1f)) {
+                            Text(Money(l.amount).format())
+                            // The statement names a sale by its receipt; the phone knows the rest.
+                            page.sales[l.receiptEventId]?.let { Hint("${timeOfDay(it.createdAt)} · ${Wording.paidBy(it)}") }
+                        }
                         Hint(if (l.canceled) "cancelada" else "tarifa ${Money(l.fee).format()}")
                     }
                 }

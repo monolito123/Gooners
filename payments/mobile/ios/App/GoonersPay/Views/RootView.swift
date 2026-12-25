@@ -124,6 +124,9 @@ struct HomeView: View {
                 .tag(HomeTab.settings)
         }
         .tint(Theme.actionText)
-        .onChange(of: model.tab) { _, _ in model.leaveLink() }
+        .onChange(of: model.tab) { _, _ in
+            model.leaveLink()
+            model.leaveDay()
+        }
     }
 }

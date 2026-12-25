@@ -70,6 +70,8 @@ class OpenSalesTest {
     private val answers = java.util.concurrent.ConcurrentHashMap<String, () -> MockResponse>()
     /** The payments that static codes brought, the newest first, by txid. */
     private val came = java.util.concurrent.ConcurrentHashMap<String, String>()
+    /** What the phone keeps of its own sales (Records), as ID and status. */
+    private val taken = CopyOnWriteArrayList<String>()
 
     @After
     fun stop() {
@@ -144,7 +146,7 @@ class OpenSalesTest {
         scopes += scope
         return CheckoutController(authed, { SandboxCardReader(ByteArray(32)) }, { "000007" }, scope, pixPollMillis = 20,
             journal = { journal }, cryptoOffer = { CryptoChoice() }, autoReturnMillis = 60_000, sales = memory, unansweredMillis = unanswered,
-            clock = clock, connected = connected, pixCode = { code }, answerMillis = answer)
+            clock = clock, connected = connected, pixCode = { code }, answerMillis = answer, seen = { taken += "${it.id} ${it.status}" })
     }
 
     private fun CheckoutController.sell(method: PayMethod, installments: Int = 1) {
@@ -176,6 +178,7 @@ class OpenSalesTest {
         assertTrue(c.openSales.list.value.isEmpty())
         assertEquals("[]", memory.text)
         assertEquals(listOf("approved"), results())
+        assertEquals(listOf("pi_1 captured"), taken.toList())
     }
 
     /** Two taps on the sheet, or on two of its methods, are one sale. */
@@ -227,6 +230,7 @@ class OpenSalesTest {
         c.sell(PayMethod.CREDIT)
         c.reaches<CheckoutState.Approved>()
         assertEquals(listOf("canceled", "approved"), results())
+        assertEquals("only what was sold", listOf("pi_1 captured"), taken.toList())
     }
 
     /** An error is no proof that nothing was charged: OkHttp may have sent the card twice, and the first one counted. */
@@ -329,6 +333,7 @@ class OpenSalesTest {
         val third = phone({ a })
         third.ended()
         assertEquals(listOf("approved"), results())
+        assertEquals(listOf("pi_1 captured"), taken.toList())
         third.see(third.openSales.list.value.single())
         assertEquals("[]", memory.text)
 
@@ -672,6 +677,7 @@ class OpenSalesTest {
         c.see(found)
         assertEquals("pi_9", (c.state.value as CheckoutState.Approved).intentId)
         assertEquals(listOf("approved"), results())
+        assertEquals(listOf("pi_9 captured"), taken.toList())
         assertEquals("[]", memory.text)
         assertEquals(0, asked("POST $PAYMENT/cancel"))
     }
@@ -953,8 +959,11 @@ class OpenSalesTest {
         val c = phone({ a })
         c.sold(PayMethod.CREDIT)
         answers["POST $PAYMENT/cancel"] = { refused(409, "cancel_window_closed") }
+        answers["POST /v1/refunds"] = { payment = intent("refunded"); ok("""{"id":"re_1","status":"succeeded","amount":4500}""") }
         assertEquals(CheckoutState.Cancelled(Money(4_500), true, Wording.RETURNED_CARD), c.undo())
         assertEquals(1, asked("POST /v1/refunds"))
+        runBlocking { until { taken.size == 2 } }
+        assertEquals(listOf("pi_1 captured", "pi_1 refunded"), taken.toList())
 
         c.nextSale()
         c.sold(PayMethod.CREDIT)
@@ -964,6 +973,7 @@ class OpenSalesTest {
         // The cancellation had gone through, and only its answer was lost.
         payment = intent("canceled")
         assertEquals(CheckoutState.Cancelled(Money(4_500), true, Wording.CANCELLED), c.undo())
+        assertEquals("pi_1 canceled", taken.last())
         assertEquals(1, asked("POST /v1/refunds"))
     }
 

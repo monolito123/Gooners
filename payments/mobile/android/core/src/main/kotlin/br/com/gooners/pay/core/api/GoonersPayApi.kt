@@ -278,6 +278,10 @@ class GoonersPayApi(
         /** The payments a static code brought, the newest first. */
         suspend fun paidWith(txid: String): List<PaymentIntent> = call("GET", "/v1/payment-intents?txid=$txid", null, PaymentIntents.serializer()).data
 
+        /** A page of a Brasília day's payments, the newest first; [after] is the last one of the page before. */
+        suspend fun payments(date: String, after: String? = null): PaymentIntents =
+            call("GET", "/v1/payment-intents?from=$date&to=$date&limit=100" + after?.let { "&starting_after=$it" }.orEmpty(), null, PaymentIntents.serializer())
+
         suspend fun confirmPix(id: String, within: Long? = null): PaymentIntent =
             once("/v1/payment-intents/$id/confirm", """{"payment_method_type":"pix"}""", PaymentIntent.serializer(), within)
 
@@ -425,10 +429,6 @@ class GoonersPayApi(
 
         /** The day's public transparency root (kind 7715). Public: anyone can fetch it. */
         suspend fun transparencyRoot(date: String): TransparencyRoot = call("GET", "/v1/transparency/$date", null, TransparencyRoot.serializer())
-
-        /** Fetches a settlement's statement and its day's public root, and checks them on the phone. */
-        suspend fun verifiedStatement(settlement: Settlement, platformKeys: Set<String> = emptySet()): br.com.gooners.pay.core.statements.Statement =
-            br.com.gooners.pay.core.statements.Statement.verify(statement(settlement.id), transparencyRoot(settlement.date).event, session.merchantId, platformKeys)
 
         /** Uploads the journal's signed entries; null when there was nothing to send. */
         suspend fun syncJournal(journal: Journal): JournalStatus? {

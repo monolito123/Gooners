@@ -628,6 +628,14 @@ final class SandboxIntegrationTests: XCTestCase {
         let settlements = try await authed.settlements()
         XCTAssertTrue(settlements.data.allSatisfy { $0.merchantId == merchantID })
 
+        // The last days on the phone (docs/03 §7.2): of today, as many sales and as much as the platform's summary has.
+        let records = Records(store: MemoryRecords())
+        try await records.sync(authed, keys: [])
+        let (kept, days) = await (records.sales(day.date), records.days)
+        XCTAssertTrue(kept.count == day.sales && kept.gross.centavos == day.gross, "\(kept.count) \(kept.gross), and \(day.sales) \(day.gross)")
+        XCTAssertTrue(kept.shown.contains { $0.sold && $0.receipt?.claimUrl != nil })
+        XCTAssertEqual(days.count, Records.span)
+
         // B3 from the owner's phone (docs/05 §2.9): the price, the questions, the order, and a sale of what it brought.
         let b3 = Investments()
         func refusal(_ call: () async throws -> Void) async -> String? {

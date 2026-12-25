@@ -4244,6 +4244,9 @@ components:
         split_reversal:
           type: string
           enum: [pro_rata, primary_only]
+        description:
+          type: string
+          description: What it is for, as given at creation, or the title of the payment link it was paid through.
         next_action:
           $ref: "#/components/schemas/NextAction"
         payment_link_id:

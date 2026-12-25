@@ -27,6 +27,23 @@ struct LinkForm: Equatable {
     var amount: Money?
 }
 
+/// The sales of a day on the screen, as far as this phone has them.
+struct DayPage {
+    var date: String
+    var day: RecordedDay?
+    var sales: DaySales
+    /// What this phone sold for cash that day, by its own journal.
+    var cash: [Journal.CashSale]
+    /// The platform listed them just now.
+    var fresh: Bool
+}
+
+/// A statement, and the sales it lists that the phone knows, by receipt.
+struct StatementPage {
+    var statement: Statement
+    var sales: [String: PaymentIntent]
+}
+
 enum AppError: LocalizedError {
     case noSession, noScreenLock, notHTTPS, alreadyListed, removeSelf, notAnAmount, notUnits
 
@@ -97,7 +114,10 @@ final class AppModel {
     /// The standing payout, or the last one the shop had; `standingKnown` once the platform said, even that there was none.
     var standing: PayoutSchedule?
     var standingKnown = false
-    var settlements: [Settlement] = []
+    /// What the phone has of the last days' sales and statements (docs/03 §7.2).
+    var recorded: [RecordedDay] = []
+    /// The sales of a day, on the screen.
+    var day: DayPage?
     /// The day at a glance; nil until loaded, or from a platform without the summary.
     var today: DaySummary?
     /// The sales card's period in days: 1 is today by hour, 7 and 30 are by day.
@@ -110,7 +130,7 @@ final class AppModel {
     var cashToday = CashTotal()
     var cashRange = CashTotal()
     /// The statement open on screen, checked on the phone.
-    var statement: Statement?
+    var statement: StatementPage?
     /// The shop's phones (docs/02 §8.10); until the platform answers, the ones on the owner's own list.
     var phones: [ShopPhone]
 
@@ -132,6 +152,8 @@ final class AppModel {
     @ObservationIgnored let vault = KeyVault()
     @ObservationIgnored private let terminalCertificates = TerminalCertificates()
     @ObservationIgnored private var keeper: Task<Void, Never>?
+    @ObservationIgnored private let records = Records(store: FileRecordStore())
+    @ObservationIgnored private var recorder: Task<Void, Never>?
     @ObservationIgnored private var journalStarted = false
     @ObservationIgnored private let integrity: IntegrityProvider = AppAttestIntegrity()
     @ObservationIgnored private let box: SessionBox
@@ -170,8 +192,12 @@ final class AppModel {
             version: version,
             sales: StoredSales(),
             connected: { box.authed != nil },
-            pixCode: { settings.pixCode }
+            pixCode: { settings.pixCode },
+            seen: { [records] p in Task { try? await records.seen(p) } }
         )
+        Task { [weak self, records] in
+            for await days in records.changes { self?.recorded = days }
+        }
     }
 
     /// What the app says while the platform does not answer, or while it has no session.
@@ -256,7 +282,7 @@ final class AppModel {
                 startOver()
                 message = VaultError.invalidated.errorDescription
             } catch where screen == .home && turnedAway(error) != nil {
-                screen = awaitingApproval(stopped: turnedAway(error)) // while the app was open
+                screen = stoppedPhone(error, turnedAway(error)) // while the app was open
             } catch let e as APIError {
                 if !e.updateRequired { message = Wording.calm(status: e.status, detail: e.problem?.detail ?? e.problem?.title, code: e.problem?.code) } // stopped has its own screen
             } catch is URLError {
@@ -302,7 +328,7 @@ final class AppModel {
         do {
             try await login()
         } catch {
-            if let why = turnedAway(error) { return awaitingApproval(stopped: why) }
+            if let why = turnedAway(error) { return stoppedPhone(error, why) }
             guard error is URLError || ((error as? APIError)?.status ?? 0) >= 500 else { throw error }
         }
         return .home
@@ -326,6 +352,11 @@ final class AppModel {
         case is AppAttest.KeyLost: Wording.attestationLost(owner: isOwner)
         default: nil
         }
+    }
+
+    private func stoppedPhone(_ error: Error, _ why: String?) -> Screen {
+        if (error as? APIError)?.deviceNotListed == true { forgetRecords() } // whoever holds it now reads nothing of the shop
+        return awaitingApproval(stopped: why)
     }
 
     private func awaitingApproval(stopped: String? = nil) -> Screen {
@@ -356,6 +387,7 @@ final class AppModel {
                            signer: integrity.signer(), onKey: { _ = try? ref.journal?.signPending($0) }, terminal: { certificates.link() })
         box.authed = a
         keepUpToDate(api, a)
+        keepRecords(a)
         settings.deviceID = session.deviceId
         settings.merchantID = session.merchantId
         try learnRoot(session.rootNpub)
@@ -568,7 +600,7 @@ final class AppModel {
             // An older platform has no day summary: the screen simply shows no "Hoje" section.
             do { today = try await a.daySummary() } catch let e as APIError where e.status == 404 { today = nil }
             entries = try await a.entries(limit: 20).data
-            settlements = try await a.settlements().data
+            Task { [records] in try? await records.sync(a, keys: Self.platformKeys) }
             countCash()
             await refreshStanding(a)
             try? await links.refresh(a) // so do its links
@@ -615,16 +647,64 @@ final class AppModel {
         return Wording.isoDay(cal.date(byAdding: .day, value: -daysAgo, to: Date()) ?? Date())
     }
 
-    /// Opens a day's statement: fetched, then checked against the public root on the phone.
-    func openStatement(_ s: Settlement) {
+    // MARK: past sales and statements (docs/03 §7.2)
+
+    /// The last days' sales and statements, now and every quarter of an hour while the app runs.
+    private func keepRecords(_ a: GoonersPayAPI.Authed) {
+        recorder?.cancel()
+        recorder = Task.detached { [records] in
+            while !Task.isCancelled {
+                try? await records.sync(a, keys: Self.platformKeys)
+                try? await Task.sleep(for: .seconds(15 * 60))
+            }
+        }
+    }
+
+    private func forgetRecords() {
+        recorder?.cancel()
+        recorder = nil
+        day = nil
+        statement = nil
+        Task { [records] in await records.forget() }
+    }
+
+    /// The sales of a day: as the phone has them, then as the platform does if it answers. Only `ask` may ask for a face.
+    func openDay(_ date: String, ask: Bool = false) {
         run { [self] in
-            let a = try box.session()
-            statement = try await a.verifiedStatement(s, platformKeys: Self.platformKeys)
+            await showDay(date, fresh: false)
+            guard let a = box.authed else { return }
+            let live = await a.live
+            guard ask || live else { return }
+            do {
+                try await records.ask(a, date)
+            } catch where !ask && (error is URLError || ((error as? APIError)?.status ?? 0) >= 500) {
+                return // the page says from when its copy is
+            }
+            if day?.date == date { await showDay(date, fresh: true) }
+        }
+    }
+
+    private func showDay(_ date: String, fresh: Bool) async {
+        let (sales, days) = await (records.sales(date), records.days)
+        day = DayPage(date: date, day: days.first { $0.date == date }, sales: sales, cash: journal()?.cashSales(from: date, to: date) ?? [], fresh: fresh)
+    }
+
+    func leaveDay() { day = nil }
+
+    /// A day's statement as the phone has it, checked again against the day's public root.
+    func openStatement(_ date: String) {
+        run { [self] in
+            guard let s = await records.statement(date, merchantId: settings.merchantID, keys: Self.platformKeys) else {
+                message = Wording.failedStatements([date], today: Wording.today())
+                return
+            }
+            statement = StatementPage(statement: s, sales: await records.byReceipt(date))
         }
     }
 
     /// The keys the platform signs receipts, statements and roots with, as this build knows them.
-    private static let platformKeys = Set(((Bundle.main.infoDictionary?["GoonersPayPlatformKeys"] as? String) ?? "").split(separator: ",")
+    /// The keys the platform signs receipts, statements and roots with, as this build knows them.
+    nonisolated private static let platformKeys = Set(((Bundle.main.infoDictionary?["GoonersPayPlatformKeys"] as? String) ?? "").split(separator: ",")
         .map { $0.trimmingCharacters(in: .whitespaces) }.filter { $0.count == 64 })
 
     func quotePayout(_ amount: Money, keyType: String, key: String) {
@@ -1000,6 +1080,7 @@ final class AppModel {
         pairing = nil
         keeper?.cancel()
         keeper = nil
+        forgetRecords()
         terminalCertificates.forget()
         journalStarted = false
         box.authed = nil
@@ -1016,7 +1097,6 @@ final class AppModel {
         range = nil
         period = 1
         entries = []
-        settlements = []
         cash = []
         cashToday = CashTotal()
         cashRange = CashTotal()

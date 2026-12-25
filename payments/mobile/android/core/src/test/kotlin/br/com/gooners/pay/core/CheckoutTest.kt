@@ -2,6 +2,7 @@ package br.com.gooners.pay.core
 
 import br.com.gooners.pay.core.api.GoonersPayApi
 import br.com.gooners.pay.core.api.IntegrityTokens
+import br.com.gooners.pay.core.api.PaymentIntent
 import br.com.gooners.pay.core.api.Session
 import br.com.gooners.pay.core.api.requestHash
 import br.com.gooners.pay.core.checkout.CheckoutController
@@ -68,6 +69,8 @@ class CheckoutTest {
     private val authorizations = CopyOnWriteArrayList<Pair<String, String?>>()
     /** The platform's next answers to card authorizations; an approval once they run out. */
     private val answers = ConcurrentLinkedQueue<String>()
+    /** What the phone keeps of its own sales (Records). */
+    private val taken = CopyOnWriteArrayList<PaymentIntent>()
 
     @After
     fun stop() {
@@ -90,7 +93,7 @@ class CheckoutTest {
                         ""","next_action":{"type":"crypto_transfer","asset":"USDT","network":"tron","address":"TQ1","amount":"24.054000","uri":"tron:TQ1?amount=24.054","expires_at":"2026-10-31T12:15:00Z"}""")
                     "GET /v1/payment-intents/pi_1" -> intent(paidStatus, ""","receipt":{"claim_url":"https://r.example/c#k=1"}""")
                     "POST /v1/terminal/authorizations" -> answers.poll() ?:
-                        """{"status":"approved","payment_intent_id":"pi_1","card":{"brand":"visa","last4":"1111"},"settlement":{"mode":"instant","net_available":12576}}"""
+                        """{"status":"approved","payment_intent_id":"pi_1","card":{"brand":"visa","last4":"1111"},"receipt":{"nostr_event_id":"ab","claim_qr":"https://r.example/c#k=2"},"settlement":{"mode":"instant","net_available":12576}}"""
                     "POST /v1/payment-intents/pi_1/cancel" -> if (cancelFails) return MockResponse.Builder().code(503).body("{}").build() else intent("canceled")
                     else -> return MockResponse.Builder().code(404).body("{}").build()
                 }
@@ -107,7 +110,7 @@ class CheckoutTest {
         authed: () -> GoonersPayApi.Authed, memory: InMemoryMethods = InMemoryMethods(), crypto: CryptoChoice? = CryptoChoice(),
         reader: () -> CardReader = { SandboxCardReader(ByteArray(32)) },
     ) = CheckoutController(authed, reader, { "000001" }, scope, pixPollMillis = 20,
-        memory = memory, cryptoOffer = { crypto }, autoReturnMillis = 300)
+        memory = memory, cryptoOffer = { crypto }, autoReturnMillis = 300, seen = { taken += it })
 
     @Test
     fun theLastMethodComesFirst() {
@@ -200,6 +203,12 @@ class CheckoutTest {
         c.cancelSale() // "Tentar de novo"
         val done = withTimeout(PATIENCE) { c.state.first { it is CheckoutState.Cancelled && it.done } } as CheckoutState.Cancelled
         assertEquals("Venda cancelada. O cliente não será cobrado.", done.message)
+        // The phone keeps the sale as it was approved, and then as it is now.
+        assertEquals(listOf("captured", "canceled"), taken.map { it.status })
+        assertEquals(12_990L, taken[0].amountCaptured)
+        assertEquals("credit", taken[0].latestAttempt?.card?.funding)
+        assertEquals("https://r.example/c#k=2", taken[0].receipt?.claimUrl)
+        assertEquals("ab", taken[0].receipt?.nostrEventId)
         assertTrue(seen.toString(), seen.count { it.startsWith("POST /v1/payment-intents/pi_1/cancel") } == 2)
     }
 

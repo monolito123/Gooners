@@ -3,6 +3,7 @@ package br.com.gooners.pay.core.checkout
 import br.com.gooners.pay.core.Money
 import br.com.gooners.pay.core.api.ApiException
 import br.com.gooners.pay.core.api.AppVersion
+import br.com.gooners.pay.core.api.Attempt
 import br.com.gooners.pay.core.api.Clock
 import br.com.gooners.pay.core.api.DeviceRisk
 import br.com.gooners.pay.core.api.GoonersPayApi
@@ -161,6 +162,8 @@ class CheckoutController(
     private val pixCode: () -> PixCode? = { null },
     /** How long a Pix charge waits for each answer before the phone makes the code itself. */
     private val answerMillis: Long = GoonersPayApi.ANSWER_MILLIS,
+    /** Told of each payment this phone took, when it is approved and again when it is undone (Records). */
+    private val seen: (PaymentIntent) -> Unit = {},
 ) {
     private val _state = MutableStateFlow<CheckoutState>(entering())
     val state: StateFlow<CheckoutState> = _state.asStateFlow()
@@ -317,16 +320,16 @@ class CheckoutController(
         }
     }
 
-    private suspend fun cancelCard(id: String): String = try {
-        api().cancel(id)
-        Wording.CANCELLED
-    } catch (e: ApiException) {
-        when {
-            e.status != 409 || e.inProgress -> throw e
-            e.problem?.code == "cancel_window_closed" -> refund(id, Wording.RETURNED_CARD)
-            api().intent(id).status == "canceled" -> Wording.CANCELLED // an earlier try got through
-            else -> throw e
+    private suspend fun cancelCard(id: String): String {
+        val undone = try {
+            api().cancel(id)
+        } catch (e: ApiException) {
+            if (e.status != 409 || e.inProgress) throw e
+            if (e.problem?.code == "cancel_window_closed") return refund(id, Wording.RETURNED_CARD)
+            api().intent(id).also { if (it.status != "canceled") throw e } // an earlier try got through
         }
+        seen(undone)
+        return Wording.CANCELLED
     }
 
     private suspend fun refund(id: String, done: String): String {
@@ -336,6 +339,7 @@ class CheckoutController(
             // Refused because an earlier try gave everything back.
             if (e.status !in 400..499 || e.updateRequired || api().intent(id).status != "refunded") throw e
         }
+        scope.launch { runCatching { seen(api().intent(id)) } }
         return done
     }
 
@@ -368,7 +372,7 @@ class CheckoutController(
                         "amount" to Journal.amount(amount.centavos), "terminal_id" to JsonPrimitive(terminal), "stan" to JsonPrimitive(stanValue)))) }.getOrNull() }
                     val sale = open(OpenSale(intent.id, amount.centavos, method, clock.now(), parcelas?.let { "${it.count}×" }.orEmpty(), stanValue))
                     unused = null
-                    var late = false
+                    var asked: PaymentIntent? = null // what the platform said of it, when the answer was lost
                     val result = try {
                         authed.authorize(TerminalAuthorization(intent.id, terminal, stanValue, application.wire,
                             localTime(Instant.now()), Sred(card.format, card.ksn, card.base64Ciphertext()), tap?.id,
@@ -378,17 +382,17 @@ class CheckoutController(
                         ensureActive()
                         // No answer, or one that settles nothing: the customer may have been charged,
                         // so the platform says what became of the sale (docs/02 §4.5).
-                        late = true
-                        answer(check(sale), (e as? ApiException)?.takeIf { it.status in 400..499 }?.let(::refusal))
+                        asked = check(sale)
+                        answer(asked, (e as? ApiException)?.takeIf { it.status in 400..499 }?.let(::refusal))
                     }
                     risk.result(result.status)
-                    close(sale, journalResult(result.status))
+                    close(sale, journalResult(result.status), asked ?: paid(intent, result, method))
                     // Once a PIN went with the card, asking again would only repeat the answer.
                     if (result.status == "pin_required" && !pin && card.pin == null) {
                         pin = true
                         continue
                     }
-                    show(cardEnd(sale, result), stays = late)
+                    show(cardEnd(sale, result), stays = asked != null)
                     break
                 }
             } catch (e: Exception) {
@@ -540,7 +544,7 @@ class CheckoutController(
     }
 
     /** The sale on screen has ended: its result goes to the journal. */
-    private fun close(sale: OpenSale, result: String, pi: PaymentIntent? = null) {
+    private fun close(sale: OpenSale, result: String, pi: PaymentIntent) {
         logResult(sale, result, pi)
         openSales.done(sale.intentId)
         onScreen = null
@@ -560,7 +564,7 @@ class CheckoutController(
     private fun endedElsewhere(sale: OpenSale, pi: PaymentIntent): CheckoutState {
         if (sale.isCard) {
             val r = answer(pi)
-            if (!sale.logged) logResult(sale, journalResult(r.status))
+            if (!sale.logged) logResult(sale, journalResult(r.status), pi)
             return cardEnd(sale, r)
         }
         return qrEnd(sale, pi).also { if (!sale.logged) logResult(sale, qrResult(it), pi) }
@@ -575,9 +579,12 @@ class CheckoutController(
     }
 
     /** A static code's entry names the payment it brought; a code nobody paid has none, and no result. */
-    private fun logResult(sale: OpenSale, result: String, pi: PaymentIntent? = null) {
-        if (!sale.byCode) return log("auth_result", sale.amount, "payment_intent_id" to sale.intentId, "result" to result, *listOfNotNull(sale.stan?.let { "stan" to it }).toTypedArray())
-        if (pi != null && pi.id.isNotEmpty()) log("auth_result", Money(pi.amount), "payment_intent_id" to pi.id, "result" to result, "txid" to sale.intentId)
+    private fun logResult(sale: OpenSale, result: String, pi: PaymentIntent) {
+        when {
+            !sale.byCode -> log("auth_result", sale.amount, "payment_intent_id" to sale.intentId, "result" to result, *listOfNotNull(sale.stan?.let { "stan" to it }).toTypedArray())
+            pi.id.isNotEmpty() -> log("auth_result", Money(pi.amount), "payment_intent_id" to pi.id, "result" to result, "txid" to sale.intentId)
+        }
+        if (result == "approved") seen(pi)
     }
 
     /** The sentence for a sale refused because operations stopped this version; null for another failure. */
@@ -613,6 +620,11 @@ class CheckoutController(
             "approved", "timeout", "canceled" -> status
             else -> "declined"
         }
+
+        /** The payment a card was sent for, as the terminal's answer left it. */
+        private fun paid(pi: PaymentIntent, r: TerminalResult, method: PayMethod): PaymentIntent = pi.copy(status = "captured", amountCaptured = pi.amount,
+            latestAttempt = Attempt(card = r.card?.copy(funding = r.card.funding.ifEmpty { if (method == PayMethod.DEBIT) "debit" else "credit" })),
+            receipt = r.receipt?.let { it.copy(claimUrl = it.claimUrl ?: it.claimQr) })
 
         /**
          * The answer to a card sale that never came, read off the payment once it has ended.

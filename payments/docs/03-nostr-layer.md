@@ -386,7 +386,7 @@ A relay event holds 64 KiB at most, and a gift wrap encrypts its content twice, 
 | Proves | Does not prove |
 |--------|----------------|
 | On that date the platform committed to exactly this statement for this merchant. It cannot later present a different statement without either forking the signed root chain (detectable: roots are timestamped and mirrored by third parties) or breaking SHA-256 | That fees are correct. That is the contract, checked by the merchant app against the pricing in force |
-| Every receipt in the statement is the one the platform signed | That the statement is complete. The merchant's device journal and reconciliation ([§7](#7-terminal-journal-and-offline-first-logging), [§9](#9-cross-node-reconciliation)) catch omissions |
+| Every receipt in the statement is the one the platform signed | That the statement is complete. The phones compare it with what they sold themselves ([§9](#9-cross-node-reconciliation)) |
 | The history of roots is append-only (each root names its predecessor) | Anything about other merchants |
 
 ### 6.3a The operations audit trail
@@ -528,7 +528,7 @@ What this gives:
 | Card authorization (tap) | **No** | Tap-to-phone authorizes online, and the platform offers no offline card acceptance (no floor limits, no deferred authorization). The app says so plainly and offers the alternatives below |
 | Static Pix QR for a fixed amount, or for the counter, where the payer types it | Yes | The phone draws it from what it keeps of [`GET /v1/merchants/{id}/pix-code`](02-api-reference.md#89-get-v1merchantsidpix-code): the platform's key and the shop's part of the `txid`. The customer pays with their own connection. The platform credits the Pix to the shop by the `txid`, whether or not the phone ever comes back, and the phone finds the payment by it later |
 | Cash sale | Yes | A journal entry. The day's and the period's summaries show cash beside the other figures. It is never a ledger movement: the money is in the shop's till |
-| Showing past sales and statements | Not yet | The apps read them from the platform and keep none. What would be kept is signed, so it can be checked without a connection (§6.5) |
+| Showing past sales and statements | Yes | Every phone keeps the shop's sales and signed statements of the last 31 days, and shows from when they are. A statement is checked again each time it is opened (§6.5), with or without a connection ([05 §2.5](05-mobile.md#25-offline-first-queue-and-nostr-sync)) |
 | Sending the journal | Deferred | Kept in an app-private file, sent in `seq` order at the next login ([05 §2.5](05-mobile.md#25-offline-first-queue-and-nostr-sync)) |
 
 ---
@@ -596,7 +596,7 @@ At 1 million card transactions a day: about 6 events per transaction (two receip
 | Relay ↔ relay | Negentropy set reconciliation (NIP-77), continuous | Events missing on one relay |
 | Ledger ↔ relays | Every copy of every signed event waits in the queue until enough relays have accepted it (§8.3). `goonerspay_nostr_late` counts those still waiting after 60 s | Lost publishes |
 | Device ↔ platform | Ephemeral 27711 / 27712 exchange ([`nostr/examples/27711-reconciliation.json`](../nostr/examples/27711-reconciliation.json)): the device sends its journal head (`seq`, ID) and receipt count, and the platform answers `consistent`, `device_behind` (with missing receipt IDs), `platform_behind` (asks for journal entries) or `fork_detected` | Missing receipts, unpublished journals, cloned devices |
-| Statement ↔ device journal | The merchant app compares each daily statement's lines with its own journal `auth_result` entries | Omitted or invented transactions |
+| Statement ↔ the phone's own sales | Each phone writes down what it charged and looks for it in the statements, by receipt and by amount. A sale is in its day's statement, or in the next one when its receipt was not signed by then. Once that one is out too, the phone names every sale of its own that no statement has, or that one has with another amount ([05 §2.5](05-mobile.md#25-offline-first-queue-and-nostr-sync)) | A sale left out of the statements, or changed there. Not a sale too many: a phone knows only its own |
 
 ```mermaid
 sequenceDiagram

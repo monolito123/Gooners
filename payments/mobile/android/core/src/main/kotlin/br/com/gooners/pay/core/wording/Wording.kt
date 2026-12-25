@@ -7,6 +7,7 @@ import br.com.gooners.pay.core.api.Device
 import br.com.gooners.pay.core.api.InstrumentQuote
 import br.com.gooners.pay.core.api.InvestmentOrder
 import br.com.gooners.pay.core.api.OrderEstimate
+import br.com.gooners.pay.core.api.PaymentIntent
 import br.com.gooners.pay.core.api.PaymentLink
 import br.com.gooners.pay.core.api.Payout
 import br.com.gooners.pay.core.api.PayoutRun
@@ -16,6 +17,10 @@ import br.com.gooners.pay.core.api.Portfolio
 import br.com.gooners.pay.core.api.ProfileContent
 import br.com.gooners.pay.core.api.PublicProfile
 import br.com.gooners.pay.core.invest.Investments
+import br.com.gooners.pay.core.records.OwnSale
+import br.com.gooners.pay.core.records.RecordedDay
+import br.com.gooners.pay.core.records.Records
+import br.com.gooners.pay.core.today.Today
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -386,6 +391,45 @@ object Wording {
     const val STANDING = "No dia e na hora escolhidos, o que estiver disponível sai sozinho por Pix. Nada é antecipado, então não há tarifa."
     const val STANDING_LASTS = "Vale até alguém parar ou trocar."
     const val STANDING_STOP = "Parar o saque programado? O dinheiro fica no saldo."
+
+    // ---- past sales and statements, kept on the phone (docs/03 §7.2) ----
+
+    const val RECORDS_ABOUT = "As vendas e os extratos dos últimos ${Records.DAYS} dias ficam guardados neste celular e abrem também sem internet."
+
+    /** "12 vendas · R$ 1.234,56". */
+    fun sold(count: Int, gross: Money): String = (if (count == 1) "1 venda" else "$count vendas") + " · " + gross.format()
+
+    /** From when a day's sales are, when the platform was not asked just now. */
+    fun kept(d: RecordedDay?, now: Instant, zone: ZoneId): String = when {
+        d == null || d.asked == 0L -> "Sem conexão. Aqui aparecem só as vendas feitas neste celular."
+        else -> "Guardado neste celular ${moment(Instant.ofEpochSecond(d.asked).toString(), now, zone)}." + if (d.whole) "" else " O que veio depois pode faltar."
+    }
+
+    /** "Crédito · Visa •••• 1111 · 3×": how a sale was paid. */
+    fun paidBy(p: PaymentIntent): String {
+        val card = p.latestAttempt?.card?.takeIf { it.last4.isNotEmpty() }?.let { "${it.brand.replaceFirstChar { c -> c.uppercase() }} •••• ${it.last4}" }
+        return listOfNotNull(Today.method(p.method), card, p.installments?.count?.takeIf { it > 1 }?.let { "$it×" }).joinToString(" · ")
+    }
+
+    /** Under a day's sales: the cash is in this phone's journal, and nowhere in the list. */
+    fun cashApart(count: Int, gross: Money): String =
+        if (count == 0) "As vendas em dinheiro não entram nesta lista." else "Em dinheiro, neste celular: ${sold(count, gross)}, fora desta lista."
+
+    /** Statements that did not pass their checks on this phone; [days] as the API writes them. */
+    fun failedStatements(days: List<String>, today: LocalDate): String =
+        if (days.size == 1) "O extrato de ${day(days[0], today)} não conferiu. Não use esse extrato e fale com o suporte."
+        else "${days.size} extratos não conferiram: ${days.joinToString(", ") { day(it, today) }}. Não use esses extratos e fale com o suporte."
+
+    /** Sales of this phone that a statement should have had by now. */
+    fun unlisted(sales: Collection<OwnSale>, today: LocalDate): String {
+        val total = Money(sales.sumOf { it.centavos }).format()
+        val first = day(Records.brasiliaDay(sales.minOf { it.at }), today)
+        return (if (sales.size == 1) "1 venda feita neste celular falta nos extratos, ou está lá com outro valor: $total, $first."
+            else "${sales.size} vendas feitas neste celular faltam nos extratos, ou estão lá com outro valor: $total no total, a primeira $first.") + " Fale com o suporte."
+    }
+
+    /** Beside one of those. */
+    const val UNLISTED = "Falta no extrato, ou está lá com outro valor. Fale com o suporte."
 
     // ---- payment links and what the shop shows of itself (docs/05 §2.10), in the web console's words ----
 

@@ -375,6 +375,11 @@ public final class GoonersPayAPI: Sendable {
             return page.data
         }
 
+        /// A page of a Brasília day's payments, the newest first; `after` is the last one of the page before.
+        func payments(on date: String, after: String? = nil) async throws -> PaymentIntents {
+            try await call("GET", "/v1/payment-intents?from=\(date)&to=\(date)&limit=100" + (after.map { "&starting_after=\($0)" } ?? ""))
+        }
+
         public func confirmPix(_ id: String, within limit: Duration? = nil) async throws -> PaymentIntent {
             try await once("/v1/payment-intents/\(id)/confirm", body: Data(#"{"payment_method_type":"pix"}"#.utf8), within: limit)
         }
@@ -553,13 +558,6 @@ public final class GoonersPayAPI: Sendable {
 
         /// The day's public transparency root (kind 7715). Public: anyone can fetch it.
         public func transparencyRoot(_ date: String) async throws -> TransparencyRoot { try await call("GET", "/v1/transparency/\(date)") }
-
-        /// Fetches a settlement's statement and its day's public root, and checks them on the phone.
-        public func verifiedStatement(_ settlement: Settlement, platformKeys: Set<String> = []) async throws -> Statement {
-            let event = try await statement(settlement.id)
-            let root = try await transparencyRoot(settlement.date)
-            return try Statement.verify(statement: event, root: root.event, merchantId: session.merchantId, platformKeys: platformKeys)
-        }
 
         /// Uploads the journal's signed entries; nil when there was nothing to send.
         @discardableResult

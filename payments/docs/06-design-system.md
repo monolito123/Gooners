@@ -168,6 +168,8 @@ Implemented in both cores (`CheckoutController` in Kotlin and Swift) and unit-te
 - **Como pagaram**: one bar split by method in the method hues (§8), the segments 2px apart, with a legend of amounts and whole percentages that add up to exactly 100.
 - What is still **aguardando** payment, as one line.
 - **Últimas vendas**, the last eight payments. Each has a status chip whose word carries the meaning ("Paga", "Aguardando", "Recusada", "Estornada") and whose colour only repeats it.
+- **Vendas por dia** (on the phones) opens the day's sales, the newest first: time, method, amount and status chip, with "‹ Dia anterior" and "Dia seguinte ›" above them. A sale opens on its receipt's code. When the figures are not fresh, the page says from when they are ("Guardado neste celular hoje às 13:59. O que veio depois pode faltar.") and offers "Atualizar".
+- **Confira**, right under the balance and only when it is needed: a sale of this phone that is missing from the statements, or a statement that fails its check, in words, with what to do next.
 
 The words, figures, axis steps and comparisons come from the same functions in the two app cores and the console (`Today` in Kotlin and Swift, `format.js` in the browser: `dayView`, `periodView`, `ticks`, `compact`), each tested with the same cases, the examples of 02 §8.5 and §8.6 among them. Android draws the chart on a Compose `Canvas`, iOS with Swift Charts (`BarMark`, `LineMark`, `RuleMark`, `chartXSelection`), the console as SVG.
 
