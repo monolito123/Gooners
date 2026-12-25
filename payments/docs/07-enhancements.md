@@ -73,10 +73,20 @@ The merchant sees the result in reais before confirming. A merchant who does not
 | Input | Effect |
 |-------|--------|
 | Risk tier (chargeback and fraud history, tenure, MCC, KYB strength, volume stability, device integrity) | Spread *sₜ*, exposure limit, reserve percentage |
-| **Exposure limit** = advanced but not yet settled, per merchant | Tier A: up to 30 days of average volume. Tier C: 3 days |
-| Rolling reserve | 0% (A) to 10% (C) of advanced amounts, held 90 days in `merchant_reserve` |
-| Automatic downgrade | VAMP ratio above 60% of the threshold, a fraud spike, a journal fork ([03 §7.1](03-nostr-layer.md#71-hash-chained-journal)), KYB changes, a sudden ticket-size shift |
+| **Exposure limit** = advanced but not yet settled, per merchant | Tier A: up to 30 days of average volume. Tier B: 15 days. Tier C: 3 days. Tier D: nothing |
+| Rolling reserve | 0% (A and B) to 10% (C) of advanced amounts, held 90 days in `merchant_reserve` |
+| Automatic downgrade | Dispute ratio above 60% of a scheme programme's threshold, a fraud spike, a journal fork ([03 §7.1](03-nostr-layer.md#71-hash-chained-journal)), KYB changes, a sudden ticket-size shift |
 | "Hold settlement" decision from the fraud shield (§3.6) | That sale is approved but settles on its normal date. No advance |
+
+**How the platform applies this** (`internal/pricing/limits.go`, `internal/payments/advances.go`, `monitoring.go`):
+
+- **Tiers.** A merchant's plan has a tier. Each open downgrade reason lowers it one level until an operator closes the reason ([runbook §4.14](../integration/operations-runbook.md#414-a-merchant-advanced-less)). Outside the sandbox a new merchant starts at B or lower: a partner cannot grant itself tier A.
+- **Limit.** The average volume is the merchant's card sales of the last 30 days, divided by 30. A merchant with little history has a starting limit instead: R$ 50.000 (A), R$ 20.000 (B) or R$ 2.000 (C). A sale that does not fit settles on its normal date (`limited` in the response), and a payout advances only what fits. Concurrent sales and payouts share one limit: a receivable is claimed, under the merchant's row lock, before its money moves.
+- **Reserve.** The held part is posted in the advance's own journal, so it is never available in between. If a chargeback or a MED return leaves the merchant owing money its wallet cannot cover, the reserve pays, the oldest part first. The rest returns to the wallet 90 days after its advance. It counts as client money for safeguarding (L5).
+- **Debts first.** A merchant that owes is advanced nothing in a payout, and its credits pay the debt before anything can leave. A sale may still be advanced: what it brings pays the debt.
+- **Downgrade reasons.** `dispute_ratio` ([01 §7.3](01-acquiring-engine.md#73-monitoring-programmes)); `fraud_spike` (at least 3 confirmed frauds in 7 days, and 3 times the weekly average of the 4 weeks before); `ticket_shift` (the week's median sale is at least 4 times the previous month's and at least R$ 100,00, over 10 and 20 sales); `journal_fork`; `kyb_change` (the CNPJ registration is read again every 30 days, and its situation, name, activity or partners changed).
+
+The tier B values, the starting limits and the thresholds of the last three reasons are this reference's choices, not a rule from outside. Set `ADVANCE_LIMITS` and `RESERVE_DAYS` to your own risk appetite before going live.
 
 ### 1.5 Funding optimizer
 
@@ -326,6 +336,48 @@ Raw features never leave the phone. Only the score, the model version and the si
 | Poisoning via fake labels | Labels come from scheme fraud reports and confirmed cases, never from merchant self-reports |
 | Replay of an old "good" request | The attested request includes the nonce, the payment intent and a fresh integrity token |
 
+### 3.9 What the reference implementation builds
+
+The first version replaces the trained models with transparent, weighted rules, so the whole pipeline (signals, scores, the §3.6 policy, holds, reviews) runs today and the models can be swapped in behind it. Scores are combined as a noisy OR in integer thousandths: each signal, heaviest first, keeps `(1000 − weight) / 1000` of the remaining "clean" mass, truncated at every step. Integer arithmetic makes the phones and the platform agree bit for bit; the conformance vectors check it in Go, Kotlin, Swift and JavaScript.
+
+**Device model `gp-device-1`** (both app cores, `RiskMonitor`). The authorization carries `device_risk: {score, model, signals}` with at most five codes. The platform recomputes the score from the codes and keeps the higher one; a report whose score is below what its own codes give adds the server signal `device_score_inconsistent`.
+
+| Code | Weight | What the phone saw |
+|------|-------:|--------------------|
+| `hooking` | 700 | Frida, Xposed/LSPosed, Substrate or similar loaded in the app's process |
+| `root_indicators` | 600 | `su` binaries, Magisk, test-keys builds (Android); Cydia/Sileo, writable system paths (iOS) |
+| `debugger` | 600 | A debugger attached (`Debug.isDebuggerConnected`, `P_TRACED`) |
+| `emulator` | 500 | Emulator build properties; the iOS Simulator |
+| `apdu_rtt_p99_exceeded` | 500 | Reserved for the MPoC kernel's relay timing (§3.3) |
+| `overlay_active` | 400 | A touch reached the checkout through another app's window (Android); overlays are also hidden from the app's window |
+| `accessibility_service` | 350 | An accessibility service is enabled (Android) |
+| `decline_streak` | 350 | The phone's last three card results were declines |
+| `tap_burst` | 300 | Eight or more card reads within two minutes |
+| `screen_captured` | 300 | The screen is being recorded, mirrored or shared (Android 15+, iOS) |
+| `fast_amount_to_tap` | 250 | The card was read less than 1.5 s after the first digit of the amount |
+| `adb_enabled` | 200 | USB debugging is on (Android) |
+| `cancelled_taps` | 200 | Three or more sales abandoned in ten minutes |
+| `repeated_amount` | 150 | The same amount as each of the last two card sales |
+| `just_under_limit` | 150 | Within 5% under the R$ 200,00 contactless limit without cardholder verification |
+| `developer_options` | 100 | Developer options are on (Android) |
+
+**Server rules** (`internal/risk`), from the platform's own history: every card-present attempt is recorded as an assessment before the issuer sees it, and the next assessment reads those rows (cards by vault fingerprint, across terminals and partners).
+
+| Code | Weight | Rule |
+|------|-------:|------|
+| `atc_replay` | 900 | The card's application transaction counter (EMV 9F36) equals one already seen for that physical card (PAN, expiry, PAN sequence) |
+| `atc_regression` | 800 | The counter is below one already seen: a clone or a pre-played cryptogram |
+| `device_score_inconsistent` | 700 | The phone's score is below what its own codes give |
+| `card_multi_merchant` | 500 | The card was presented to five or more merchants in an hour (three is an afternoon at a mall) |
+| `terminal_card_testing` | 500 | Five or more distinct cards on one terminal in ten minutes |
+| `card_velocity` | 400 | Five or more earlier attempts with the card in ten minutes |
+| `amount_above_baseline` | 350 | Above ten times the merchant's 30-day median card sale (with at least 20 sales) |
+| `terminal_decline_streak` | 300 | The terminal's last three issuer answers were declines (neither the platform's own risk declines nor sales that reached no issuer count or break the streak) |
+| `new_merchant_large_amount` | 300 | R$ 1.000,00 or more at a merchant younger than seven days |
+| `terminal_bin_spread` | 200 | Four or more distinct BINs on one terminal in ten minutes |
+
+Levels: device low below 400, medium below 750, high from 750; server low below 300, medium below 700, high from 700. The §3.6 table then decides. A step-up without a PIN returns `pin_required` before anything reaches the issuer. A hold approves the sale but marks its receivables `held`: no instant release, no advance, no scheduled settlement, shown to the merchant as held in the balance and on the sale screen. A hold or a frozen terminal opens a review (`GET /v1/risk/reviews`, `POST /v1/risk/reviews/{id}/resolve` with `release` or `fraud`, webhooks `risk.review_opened` and `risk.review_resolved`): releasing lets the money settle and the terminal sell again, confirming fraud keeps the money held for the chargeback and revokes a frozen terminal. Once a refund or a chargeback has charged the loss to the merchant, the hold has done its job and the money settles on its schedule (keeping it would charge the merchant twice). `RISK_MODE=shadow` records every decision and enforces none (the §3.4 shadow period); production refuses `RISK_MODE=off`.
+
 ---
 
 ## 4. Other advantages that fall out of the design
@@ -334,7 +386,7 @@ Raw features never leave the phone. Only the score, the model version and the si
 |-----------|-------|
 | Receipts the customer owns, verifiable offline, with no app or account | [03 §3](03-nostr-layer.md#3-receipts) |
 | Publicly anchored settlement statements | [03 §6](03-nostr-layer.md#6-verifiable-settlement-transparency-log) |
-| One checkout, any acceptance device (tap, BLE reader, a colleague's phone) | [05 §3.2](05-mobile.md#32-acceptance-modes-and-fallback) |
+| One checkout, any acceptance device (tap, BLE reader, a colleague's phone) | [05 §3.2](05-mobile.md#32-acceptance-modes-and-fallback), [05 §2.11](05-mobile.md#211-a-card-on-another-phone-of-the-shop) |
 | Expected-margin routing that raises approval rates | [01 §6](01-acquiring-engine.md#6-smart-transaction-routing) |
 | Split payments and sub-ledgers for partners, settled atomically | [02 §6](02-api-reference.md#6-accounts-sub-ledgers-and-transfers) |
 | No password anywhere, so password phishing has nothing to steal | [03 §4.3](03-nostr-layer.md#43-logins) |

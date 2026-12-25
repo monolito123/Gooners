@@ -1,0 +1,54 @@
+/* goonersPAY back-office: the console's tokens and styles (tokens.css, style.css), and the
+   few pieces only operators' screens have. */
+.tenant-pick { min-width: 0; flex: 0 1 340px; }
+.tenant-pick select { min-height: 40px; padding: 6px var(--space-md); }
+.who .email { color: var(--text-secondary); font-size: 14px; overflow-wrap: anywhere; }
+.count { font-variant-numeric: tabular-nums; font-weight: 700; }
+.count.zero { color: var(--text-secondary); font-weight: 400; }
+a.count { text-decoration: none; }
+a.count:hover { text-decoration: underline; }
+.findings { list-style: none; padding: 0; margin: 0; display: grid; gap: var(--space-sm); }
+.findings li:has(.decision) { padding-bottom: var(--space-md); }
+.findings li { display: grid; grid-template-columns: auto 1fr; gap: var(--space-sm); align-items: baseline; }
+.decision { display: grid; gap: var(--space-md); margin-top: var(--space-lg); padding-top: var(--space-lg); border-top: 1px solid var(--border); }
+.decision .actions { margin-top: 0; }
+.list-item { display: flex; flex-wrap: wrap; gap: var(--space-sm) var(--space-lg); align-items: baseline; justify-content: space-between; padding: var(--space-md) 0; border-bottom: 1px solid var(--border); }
+.list-item:last-child { border-bottom: 0; }
+.list-item .what { min-width: 0; flex: 1 1 260px; }
+.list-item .what a { font-weight: 600; }
+.list-item .resolve { display: grid; gap: var(--space-sm); flex: 0 1 320px; min-width: 0; }
+.list-item .resolve .actions { margin-top: 0; }
+.signin { max-width: 480px; margin: 12vh auto; padding: 0 var(--space-lg); }
+.signin .brand { font-size: 28px; font-weight: 700; margin-bottom: var(--space-sm); }
+.signin .brand b { color: var(--action-border); }
+.code { font: 700 28px/36px ui-monospace, "JetBrains Mono", monospace; letter-spacing: 2px; margin: 0 0 var(--space-xs); overflow-wrap: anywhere; user-select: all; }
+.problems { margin: var(--space-sm) 0 0; padding-left: var(--space-lg); }
+.back { display: inline-flex; align-items: center; gap: var(--space-xs); font-size: 14px; font-weight: 600; text-decoration: none; margin-bottom: var(--space-md); }
+.quote { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 var(--space-md); padding-left: var(--space-md); border-left: 3px solid var(--border); }
+.files { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-sm); }
+.nowrap { white-space: nowrap; overflow-wrap: normal; }
+td.detail { overflow-wrap: anywhere; min-width: 220px; }
+/* Phones: a table turns into one block per row, each cell under its column's name (stacked() in app.js). */
+@media (max-width: 640px) {
+  table.stacked thead { display: none; }
+  table.stacked, table.stacked tbody, table.stacked tr { display: block; }
+  table.stacked tr { padding: var(--space-sm) 0; border-bottom: 1px solid var(--border); }
+  table.stacked tbody tr:last-child { border-bottom: 0; }
+  table.stacked td { display: block; padding: 2px 0; border: 0; text-align: left; }
+  table.stacked td.num { display: inline-block; margin-right: var(--space-lg); }
+  table.stacked td[data-label]::before { content: attr(data-label); display: block; color: var(--text-secondary);
+    font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-size: 12px; line-height: 18px; font-weight: 600; }
+  table.stacked td.num[data-label]::before { display: inline; margin-right: 6px; }
+  td.detail { min-width: 0; }
+  .findings li { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .findings li > .badge { justify-self: start; }
+}
+/* A dispute goes to the sponsor on paper or as a PDF: only what the sponsor needs to read. */
+@page { margin: 16mm; }
+@media print {
+  nav.side, header.top, .back, #flash, .no-print { display: none; }
+  .shell, main { display: block; padding: 0; }
+  .card { border: 0; padding: 0 0 var(--space-md); break-inside: avoid; box-shadow: none; }
+  body, .card { background: none; }
+  body, .card, dt, .muted, a { color: #000; }
+}

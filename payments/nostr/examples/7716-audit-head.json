@@ -1,0 +1,24 @@
+{
+  "id": "2c3e8bf3c381a78948539494515084bed8f662e41a31e49349d6a1caa325a746",
+  "pubkey": "34decc3681764daa5132ca5fac8052d0db91b4d9bef3b5dfa7fa001bcadf9f89",
+  "created_at": 1793300405,
+  "kind": 7716,
+  "tags": [
+    [
+      "log",
+      "goonerspay-audit-v1"
+    ],
+    [
+      "expiration",
+      "1795978805"
+    ],
+    [
+      "e",
+      "406489466598410ac212508e13251e7c3c59ad564cf6765b8e99879527b86c33",
+      "wss://relay.goonerspay.example",
+      "prev"
+    ]
+  ],
+  "content": "{\"head\":\"9b55a3e23e5e0add6efa2dfe2d11142baf9dccd143adb397c1ac3ea49ccec417\",\"log\":\"goonerspay-audit-v1\",\"prev\":\"406489466598410ac212508e13251e7c3c59ad564cf6765b8e99879527b86c33\",\"v\":1}",
+  "sig": "e0345f85b02919277cf9306f675a02ef4706eec8efee1c26b1627dd7b505dd797d0e75249da5d44e04a5cdbf515e27be0a682c44d82fa33058f2d338241db221"
+}

@@ -14,20 +14,39 @@ final class ConformanceTests: XCTestCase {
         struct TestKey: Decodable { var role, secret, pubkey, npub, nsec: String }
         struct Signed: Decodable { var name: String; var aux: String; var serialization: String; var event: NostrEvent }
         struct Nip98: Decodable { var method, url, body, aux, authorizationHeader: String; var event: NostrEvent }
+        struct StepUp: Decodable { var method, url, body, aux, idempotencyKey, header: String; var event: NostrEvent }
         struct Thumb: Decodable { var jwk: JWK; var thumbprint: String }
+        struct ClientData: Decodable { var devicePubkey, challenge, clientData: String }
         struct List: Decodable { var aux: String; var event: NostrEvent }
         struct Card: Decodable { var key, ksn, nonce, plaintext, ciphertextBase64, format: String }
         struct Code: Decodable { var code: String; var dynamic: Bool; var amount: String?; var merchantName: String; var url: String?; var key: String? }
         struct Amount: Decodable { var centavos: Int64; var display: String }
+        struct Text: Decodable { var conversationKey: String?; var secretA, secretB: String?; var nonce, plaintext, payload: String }
+        struct Pair: Decodable { var secretA, publicA, secretB, publicB, conversationKey: String }
+        struct Texts: Decodable { var standard: Text; var pair: Pair; var valid: [Text]; var invalid: [String: String]; var notAKey: [String] }
+        struct Vouched: Decodable { var deviceRole, secret, aux: String; var until: Int64; var messageKey: MessageKey }
+        struct Says: Decodable {
+            struct Value: Decodable { var value: Int64 }
+            var action, paymentIntentId: String
+            var amount: Value
+            var installments: Int64?
+            var method, display, state, goesOnAs: String?
+        }
+        struct Charge: Decodable { var from, to, aux: String; var says: Says; var event, wrap: NostrEvent }
         var bip340: [Bip340]
         var testKeys: [TestKey]
         var events: [Signed]
         var nip98: Nip98
+        var stepUp: StepUp
         var jwkThumbprint: Thumb
+        var appAttestClientData: ClientData
         var deviceList: List
         var devCard: Card
         var brcode: [Code]
         var money: [Amount]
+        var nip44: Texts
+        var messageKeys: [Vouched]
+        var remoteCharges: [Charge]
     }
 
     static let v: Vectors = {
@@ -84,8 +103,22 @@ final class ConformanceTests: XCTestCase {
         XCTAssertEqual(x.authorizationHeader, NIP98.header(rebuilt))
     }
 
+    /// What the phone signs when somebody confirms a payout on it (docs/02 §3.2).
+    func testStepUpHeaderIsReproduced() throws {
+        let x = v.stepUp
+        let rebuilt = try NIP98.event(keys: key("merchant-device-android"), method: x.method, url: x.url, body: Data(x.body.utf8),
+                                      createdAt: x.event.createdAt, aux: Data(hex: x.aux)!, idempotencyKey: x.idempotencyKey)
+        XCTAssertEqual(x.event, rebuilt)
+        XCTAssertEqual(x.header, NIP98.header(rebuilt))
+    }
+
     func testJWKThumbprint() {
         XCTAssertEqual(v.jwkThumbprint.thumbprint, v.jwkThumbprint.jwk.thumbprint())
+    }
+
+    func testAppAttestClientData() {
+        let x = v.appAttestClientData
+        XCTAssertEqual(AppAttest.clientData(devicePubkeyHex: x.devicePubkey, challenge: x.challenge), x.clientData)
     }
 
     func testDeviceListIsReproduced() throws {
@@ -94,6 +127,244 @@ final class ConformanceTests: XCTestCase {
         let rebuilt = try DeviceList.event(root: key("merchant-root"), merchantID: ev.tag("merchant")![1], devices: entries,
                                            createdAt: ev.createdAt, aux: Data(hex: v.deviceList.aux)!)
         XCTAssertEqual(ev, rebuilt)
+    }
+
+    /// Sections whose values are free-form JSON: decoded without key conversion, which would
+    /// rewrite their snake_case keys.
+    struct RawVectors: Decodable {
+        struct Canon: Decodable { var json: String; var canonical: String }
+        struct Entry: Decodable { var fields: JSONValue; var aux: String; var event: NostrEvent }
+        struct JournalVec: Decodable { var device_role: String; var entries: [Entry] }
+        var canonical_json: [Canon]
+        var journal: JournalVec
+    }
+
+    static let raw: RawVectors = {
+        let data = try! Data(contentsOf: mobile.appendingPathComponent("conformance/vectors.json"))
+        return try! JSONDecoder().decode(RawVectors.self, from: data)
+    }()
+
+    struct PinVector: Decodable { var type: String; var bits: Int; var external: String; var pin: String }
+
+    func testCertificatePins() throws {
+        struct File: Decodable { var spki_pins: [PinVector] }
+        let data = try Data(contentsOf: Self.mobile.appendingPathComponent("conformance/vectors.json"))
+        for x in try JSONDecoder().decode(File.self, from: data).spki_pins {
+            XCTAssertEqual(x.pin, CertificatePins.pin(keyType: x.type == "rsa" ? .rsa : .ec, bits: x.bits, external: Data(hex: x.external)!), "\(x.type) \(x.bits)")
+        }
+        XCTAssertNil(CertificatePins.pin(keyType: .ec, bits: 256, external: Data(count: 10)))
+    }
+
+    func testDeviceRiskModel() throws {
+        struct Case: Decodable { var signals: [String]; var score_milli: Int; var sent: [String] }
+        struct Risk: Decodable { var model: String; var max_signals: Int; var weights: [String: Int]; var cases: [Case] }
+        struct File: Decodable { var device_risk: Risk }
+        let data = try Data(contentsOf: Self.mobile.appendingPathComponent("conformance/vectors.json"))
+        let r = try JSONDecoder().decode(File.self, from: data).device_risk
+        XCTAssertEqual(r.model, DeviceModel.name)
+        XCTAssertEqual(r.max_signals, DeviceModel.maxSignals)
+        XCTAssertEqual(r.weights, DeviceModel.weights)
+        for c in r.cases {
+            let got = DeviceModel.score(c.signals)
+            XCTAssertEqual(got.milli, c.score_milli, "\(c.signals)")
+            XCTAssertEqual(got.signals, c.sent, "\(c.signals)")
+        }
+    }
+
+    func testCanonicalJSON() throws {
+        for c in Self.raw.canonical_json {
+            XCTAssertEqual(c.canonical, try JSONDecoder().decode(JSONValue.self, from: Data(c.json.utf8)).canonical)
+        }
+    }
+
+    func testJournalEntriesAreReproduced() throws {
+        let j = Self.raw.journal
+        let device = try key(j.device_role)
+        for e in j.entries {
+            XCTAssertEqual(e.event.content, e.fields.canonical)
+            var unsigned = e.event
+            unsigned.id = ""
+            unsigned.sig = ""
+            unsigned.pubkey = ""
+            XCTAssertEqual(e.event, try unsigned.signed(by: device, aux: Data(hex: e.aux)!))
+        }
+        // The journal itself writes the whole chain byte for byte, before any key is unwrapped.
+        final class Moment: @unchecked Sendable { var now: Int64 = 0 }
+        let at = Moment()
+        let journal = Journal(store: MemoryJournalStore(), devicePubkeyHex: device.publicKeyHex, merchantRootPubHex: j.entries[0].event.tag("merchant")![1],
+                              appVersion: "0.1.0", clock: { at.now }, timeZone: TimeZone(secondsFromGMT: -3 * 3600)!)
+        for e in j.entries {
+            guard case var .object(f) = e.fields, case let .string(type)? = f["type"] else { return XCTFail("\(e.fields)") }
+            at.now = e.event.createdAt
+            switch type {
+            case "cash_sale":
+                guard case let .object(amount)? = f["amount"], case let .int(centavos)? = amount["value"] else { return XCTFail("\(f)") }
+                try journal.cashSale(Money(centavos))
+            case "cash_sale_voided":
+                guard case let .string(id)? = f["voids"] else { return XCTFail("\(f)") }
+                try journal.undoCashSale(id)
+            default:
+                for k in ["v", "seq", "prev", "type", "local_time", "app"] { f[k] = nil }
+                try journal.append(type, fields: f)
+            }
+            XCTAssertEqual(e.event.id, journal.head, type)
+        }
+    }
+
+    /// The codes the phone makes while the platform does not answer are the platform's own, byte for byte.
+    func testStaticCodesAreReproduced() throws {
+        struct Static: Decodable { var key, description, merchantName, merchantCity, txid, code: String; var centavos: Int64 }
+        struct File: Decodable { var staticCodes: [Static] }
+        let data = try Data(contentsOf: Self.mobile.appendingPathComponent("conformance/vectors.json"))
+        let vectors = try GoonersPayAPI.decoder.decode(File.self, from: data).staticCodes
+        XCTAssertFalse(vectors.isEmpty)
+        for x in vectors {
+            let shop = PixCode(key: x.key, description: x.description, merchantName: x.merchantName, merchantCity: x.merchantCity, txidPrefix: "GPA", maxAmount: 1, brCode: "")
+            XCTAssertEqual(x.code, try BrCode.code(for: shop, txid: x.txid, centavos: x.centavos))
+        }
+        let shop = PixCode(key: "k", merchantName: "n", merchantCity: "c", txidPrefix: "GPA43WG9TM7C", maxAmount: 1, brCode: "")
+        let txids = (0..<200).map { _ in BrCode.saleTxid(shop) }
+        XCTAssertTrue(txids.allSatisfy { $0.range(of: "^GPA43WG9TM7C[0-9A-Z]{10}$", options: .regularExpression) != nil })
+        XCTAssertEqual(Set(txids).count, 200)
+        XCTAssertThrowsError(try BrCode.code(for: shop, txid: String(repeating: "x", count: 96), centavos: 0)) // too long for its field: no code rather than a broken one
+    }
+
+    /// What a shop signs for everybody: the platform takes only what it would write itself.
+    func testPublicEventsAreReproduced() throws {
+        struct Link: Decodable { var aux: String; var link: PaymentLink; var event: NostrEvent }
+        struct Profile: Decodable { var aux: String; var profile: ProfileContent; var event: NostrEvent }
+        struct Events: Decodable { var deviceRole, rootRole: String; var links: [Link]; var profiles: [Profile] }
+        struct File: Decodable { var publicEvents: Events }
+        let data = try Data(contentsOf: Self.mobile.appendingPathComponent("conformance/vectors.json"))
+        let x = try GoonersPayAPI.decoder.decode(File.self, from: data).publicEvents
+        let device = try key(x.deviceRole), root = try key(x.rootRole)
+        for l in x.links {
+            XCTAssertEqual(l.event, try PublicEvents.link(l.link, root: root.publicKeyHex, at: l.event.createdAt)?.signed(by: device, aux: Data(hex: l.aux)!))
+        }
+        for p in x.profiles {
+            XCTAssertEqual(p.event, try PublicEvents.profile(p.profile, at: p.event.createdAt).signed(by: root, aux: Data(hex: p.aux)!))
+        }
+        XCTAssertTrue(x.links.count >= 4 && x.profiles.count >= 2)
+    }
+
+    func testTextsForOneOtherKey() throws {
+        // RFC 8439 §2.4.2.
+        let plain = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
+        XCTAssertEqual("6e2e359a2568f98041ba0728dd0d6981e97e7aec1d4360c20a27afccfd9fae0bf91b65c5524733ab8f593dabcd62b3571639d624e65152ab8f530c359f0861d8" +
+            "07ca0dbf500d6a6156a38e088a22b65e52bc514d16ccf806818ce91ab77937365af90bbf74a35be6b40b8eedf2785e42874d",
+            ChaCha20.xor(key: Data((0..<32).map { UInt8($0) }), nonce: Data(hex: "000000000000004a00000000")!, Data(plain.utf8), counter: 1).hex)
+
+        let x = v.nip44
+        let a = try NostrKeys(secret: Data(hex: x.pair.secretA)!), b = try NostrKeys(secret: Data(hex: x.pair.secretB)!)
+        let key = try Nip44.conversationKey(a, x.pair.publicB)
+        XCTAssertEqual(x.pair.conversationKey, key.hex)
+        XCTAssertEqual(x.pair.conversationKey, try Nip44.conversationKey(b, x.pair.publicA).hex)
+        let first = try Nip44.conversationKey(NostrKeys(secret: Data(hex: x.standard.secretA!)!), NostrKeys(secret: Data(hex: x.standard.secretB!)!).publicKeyHex)
+        XCTAssertEqual(x.standard.conversationKey, first.hex)
+        for (k, t) in x.valid.map({ (key, $0) }) + [(first, x.standard)] {
+            XCTAssertEqual(t.payload, try Nip44.encrypt(t.plaintext, key: k, nonce: Data(hex: t.nonce)!))
+            XCTAssertEqual(t.plaintext, try Nip44.decrypt(t.payload, key: k))
+        }
+        for (why, payload) in x.invalid { XCTAssertThrowsError(try Nip44.decrypt(payload, key: key), why) }
+        for k in x.notAKey { XCTAssertThrowsError(try Nip44.conversationKey(a, k)) }
+        XCTAssertTrue(x.valid.count >= 9 && x.invalid.count >= 10 && x.notAKey.count >= 2)
+        XCTAssertThrowsError(try Nip44.encrypt("", key: key))
+        XCTAssertThrowsError(try Nip44.encrypt(String(repeating: "x", count: 65_536), key: key))
+        let longest = String(repeating: "x", count: 65_535)
+        XCTAssertEqual(longest, try Nip44.decrypt(Nip44.encrypt(longest, key: key), key: key))
+        XCTAssertNotEqual(try Nip44.encrypt("a", key: key), try Nip44.encrypt("a", key: key), "each text has a nonce of its own")
+    }
+
+    func testADeviceKeyVouchesForAMessageKey() throws {
+        let now: Int64 = 1_793_295_730 // 2026-10-29T17:42:10Z, when the examples were written
+        XCTAssertEqual(2, v.messageKeys.count)
+        for x in v.messageKeys {
+            let device = try key(x.deviceRole), of = device.publicKeyHex, k = x.messageKey
+            XCTAssertEqual(k, try MessageKey.sign(device, pubkey: NostrKeys(secret: Data(hex: x.secret)!).publicKeyHex, until: x.until, aux: Data(hex: x.aux)!))
+            XCTAssertTrue(k.vouched(by: of, now: now))
+            XCTAssertTrue(k.vouched(by: of, now: x.until - MessageKey.life - 120), "clocks may be two minutes apart")
+            func but(_ f: (inout MessageKey) -> Void) -> Bool {
+                var k = k
+                f(&k)
+                return k.vouched(by: of, now: now)
+            }
+            let wrong = [
+                "over": k.vouched(by: of, now: x.until),
+                "for more than a day": k.vouched(by: of, now: x.until - MessageKey.life - 121),
+                "another phone's": k.vouched(by: NostrKeys.generate().publicKeyHex, now: now),
+                "another key": but { $0.pubkey = of },
+                "a later end": but { $0.expiresAt = "2026-10-30T10:22:11Z" },
+                "an end written otherwise": but { $0.expiresAt = "2026-10-30T10:22:10+00:00" },
+                "no date": but { $0.expiresAt = "2026-02-30T10:22:10Z" },
+                "capital letters": but { $0.sig = $0.sig.uppercased() },
+                "no signature": but { $0.sig = "" },
+            ]
+            for (why, yes) in wrong { XCTAssertFalse(yes, why) }
+        }
+    }
+
+    func testPhonesUnderstandEachOther() throws {
+        var phones: [String: (keys: NostrKeys, word: MessageIdentity.Vouched)] = [:]
+        for x in v.messageKeys {
+            phones[String(x.deviceRole.dropFirst("merchant-device-".count))] =
+                try (NostrKeys(secret: Data(hex: x.secret)!), .init(device: key(x.deviceRole).publicKeyHex, key: x.messageKey))
+        }
+        let root = try key("merchant-root").publicKeyHex
+        XCTAssertEqual(5, v.remoteCharges.count)
+        for x in v.remoteCharges {
+            let (sender, word) = try XCTUnwrap(phones[x.from]), reader = try XCTUnwrap(phones[x.to]).keys
+            let (inner, wrap, at) = (x.event, x.wrap, x.event.createdAt)
+            XCTAssertEqual(inner, GiftWrap.open(wrap, reader))
+            let heard = try XCTUnwrap(ChargeMessage.read(inner, root: root, now: at)), m = heard.message
+            XCTAssertEqual([sender.publicKeyHex, word.device], [heard.key, heard.device])
+            XCTAssertEqual([x.says.action, x.says.paymentIntentId, x.says.method, x.says.display, x.says.state, x.says.goesOnAs],
+                           [m.action.rawValue, m.payment, m.method?.rawValue, m.display, m.state?.rawValue, m.goesOnAs])
+            XCTAssertEqual([x.says.amount.value, x.says.installments], [m.amount.value, m.installments])
+            // Written here, it is the same event; wrapped here, the other phone reads it.
+            XCTAssertEqual(inner, try m.event(to: reader.publicKeyHex, root: root, from: sender, vouched: word, at: at, aux: Data(hex: x.aux)!))
+            let mine = try GiftWrap.wrap(inner, author: sender, to: reader.publicKeyHex)
+            XCTAssertEqual(inner, GiftWrap.open(mine, reader))
+            XCTAssertFalse([sender.publicKeyHex, reader.publicKeyHex].contains(mine.pubkey), "a key used once")
+
+            // Nobody else opens it, and nothing in it can be changed on the way.
+            func but(_ e: NostrEvent, _ f: (inout NostrEvent) -> Void) -> NostrEvent {
+                var e = e
+                f(&e)
+                return e
+            }
+            XCTAssertNil(GiftWrap.open(wrap, sender))
+            XCTAssertNil(GiftWrap.open(but(wrap) { $0.createdAt += 1 }, reader))
+            XCTAssertNil(GiftWrap.open(try but(wrap) { $0.kind = 1059 }.signed(by: sender), reader))
+            // Sealed by somebody else, a phone's signed message is not a message of theirs.
+            XCTAssertNil(GiftWrap.open(try GiftWrap.wrap(inner, author: .generate(), to: reader.publicKeyHex), reader))
+
+            // It is for this shop, by a phone whose device key says so, and for now.
+            XCTAssertNil(ChargeMessage.read(inner, root: reader.publicKeyHex, now: at))
+            XCTAssertNil(ChargeMessage.read(inner, root: "", now: at))
+            XCTAssertNil(ChargeMessage.read(try but(inner) { $0.kind = 1 }.signed(by: sender), root: root, now: at))
+            XCTAssertNil(ChargeMessage.read(try inner.signed(by: .generate()), root: root, now: at))
+            XCTAssertNil(ChargeMessage.read(try but(inner) { $0.tags.removeLast() }.signed(by: sender), root: root, now: at))
+            XCTAssertNotNil(ChargeMessage.read(inner, root: root, now: at + 140))
+            XCTAssertNil(ChargeMessage.read(inner, root: root, now: at + 141))
+            XCTAssertNotNil(ChargeMessage.read(inner, root: root, now: at - 120))
+            XCTAssertNil(ChargeMessage.read(inner, root: root, now: at - 121))
+            for never in [Int64.max, .min, .min + 1] { XCTAssertNil(ChargeMessage.read(try but(inner) { $0.createdAt = never }.signed(by: sender), root: root, now: at)) }
+            for (from, to) in [("pi_01JBK3Z9Y8X7W6V5T4S3R2Q1P0", "pi_01JBK3Z9Y8X7W6V5T4S3R2Q1P/../x"), ("\"v\":1", "\"v\":2"), ("\"action\"", "\"acts\""),
+                               ("\"currency\":\"BRL\",", ""), ("\"ttl_s\":20,", ""), (",\"v\":1", "")] {
+                XCTAssertTrue(inner.content.contains(from), from)
+                XCTAssertNil(ChargeMessage.read(try but(inner) { $0.content = $0.content.replacingOccurrences(of: from, with: to) }.signed(by: sender), root: root, now: at), to)
+            }
+        }
+    }
+
+    /// A standing payout is described in the sentence the platform writes to the merchant.
+    func testStandingPayoutsReadAlike() throws {
+        struct Case: Decodable { var schedule: PayoutTerms; var words: String }
+        struct File: Decodable { var payoutSchedules: [Case] }
+        let data = try Data(contentsOf: Self.mobile.appendingPathComponent("conformance/vectors.json"))
+        let cases = try GoonersPayAPI.decoder.decode(File.self, from: data).payoutSchedules
+        XCTAssertGreaterThanOrEqual(cases.count, 11)
+        for x in cases { XCTAssertEqual(x.words, Wording.standing(x.schedule)) }
     }
 
     func testSandboxCardFormat() throws {

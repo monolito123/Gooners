@@ -53,12 +53,15 @@ func paddedLen(n int) int {
 	return chunk * ((n-1)/chunk + 1)
 }
 
+// ErrTooLong is a plaintext NIP-44 cannot carry.
+var ErrTooLong = errors.New("nip44: plaintext must be 1..65535 bytes")
+
 // Encrypt encrypts plaintext (1..65535 bytes). nonce must be 32 random bytes; pass nil to
 // generate one (fixed nonces are only for reproducible test vectors).
 func Encrypt(plaintext string, convKey, nonce []byte) (string, error) {
 	n := len(plaintext)
 	if n < 1 || n > 65535 {
-		return "", errors.New("nip44: plaintext must be 1..65535 bytes")
+		return "", ErrTooLong
 	}
 	if nonce == nil {
 		nonce = make([]byte, 32)

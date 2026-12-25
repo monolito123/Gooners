@@ -1,3 +1,4 @@
+import java.time.Duration
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 // The platform-independent core: money, Nostr (NIP-01, BIP-340, NIP-19), NIP-98, DPoP, the
@@ -26,11 +27,20 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.okhttp.mockwebserver)
+    testImplementation(libs.okhttp.tls)
 }
 
 tasks.test {
+    timeout = Duration.ofMinutes(5) // they take seconds: a test that waits for ever fails instead
     systemProperty("conformance.vectors", rootProject.file("../conformance/vectors.json").absolutePath)
     systemProperty("nostr.examples", rootProject.file("../../nostr/examples").absolutePath)
+    systemProperty("api.reference", rootProject.file("../../docs/02-api-reference.md").absolutePath)
+    // Against a live sandbox (GOONERSPAY_SANDBOX) the tests talk to a server: never reuse a
+    // result, cached or up to date, from another run.
+    val sandbox = providers.environmentVariable("GOONERSPAY_SANDBOX")
+    inputs.property("sandbox", sandbox.orElse(""))
+    outputs.cacheIf { !sandbox.isPresent }
+    outputs.upToDateWhen { !sandbox.isPresent }
 }
 
 // The desktop native secp256k1 used by the JVM tests (not shipped in the app) needs Java 21;

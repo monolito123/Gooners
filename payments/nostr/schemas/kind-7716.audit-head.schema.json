@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://spec.goonerspay.example/nostr/schemas/kind-7716.audit-head.schema.json",
+  "title": "Kind 7716: hourly head of the operations audit trail (public, signed by the transparency key)",
+  "allOf": [{ "$ref": "common.schema.json#/$defs/event" }],
+  "properties": {
+    "kind": { "const": 7716 },
+    "tags": {
+      "allOf": [
+        { "contains": { "type": "array", "prefixItems": [{ "const": "log" }, { "const": "goonerspay-audit-v1" }], "minItems": 2 } },
+        { "contains": { "type": "array", "prefixItems": [{ "const": "expiration" }, { "type": "string", "pattern": "^[0-9]+$" }], "minItems": 2 } }
+      ]
+    }
+  },
+  "$defs": {
+    "content": {
+      "type": "object",
+      "required": ["v", "log", "head", "prev"],
+      "additionalProperties": false,
+      "properties": {
+        "v": { "const": 1 },
+        "log": { "const": "goonerspay-audit-v1" },
+        "head": { "description": "The hash of the last row written before the hour (docs/03 §6.3a)", "$ref": "common.schema.json#/$defs/hex32" },
+        "prev": { "description": "The event ID of the head published before", "oneOf": [{ "$ref": "common.schema.json#/$defs/hex32" }, { "type": "null" }] }
+      }
+    }
+  }
+}

@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -73,7 +74,7 @@ func (s *Server) countFailure(w http.ResponseWriter, r *http.Request) bool {
 // loginNostr serves POST /v1/auth/nostr (docs/02 §3.2).
 func (s *Server) loginNostr(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(r.Body)
-	if tooLarge(err) || len(body) > 4096 {
+	if tooLarge(err) || len(body) > 32<<10 { // attestation evidence (certificate chains) travels with a first login
 		problem(w, r, http.StatusRequestEntityTooLarge, "body-too-large", "Request body too large", "")
 		return
 	}
@@ -85,8 +86,11 @@ func (s *Server) loginNostr(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		DPoPJWK  mobileauth.JWK `json:"dpop_jwk"`
-		DeviceID string         `json:"device_id"`
+		DPoPJWK     mobileauth.JWK `json:"dpop_jwk"`
+		DeviceID    string         `json:"device_id"`
+		Attestation map[string]any `json:"attestation"`
+		// MessageKey is what the phone gets its shop's messages with while its app runs (docs/03 §4.6).
+		MessageKey *mobileauth.MessageKey `json:"message_key"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
@@ -94,9 +98,25 @@ func (s *Server) loginNostr(w http.ResponseWriter, r *http.Request) {
 		problem(w, r, http.StatusBadRequest, "bad-json", "Malformed JSON", err.Error())
 		return
 	}
-	sess, err := s.svc.Login(r.Context(), ev, in.DeviceID, in.DPoPJWK)
-	if errors.Is(err, mobileauth.ErrUnauthorized) {
-		if !s.countFailure(w, r) {
+	assertion, _ := base64.StdEncoding.DecodeString(r.Header.Get("App-Attest-Assertion"))
+	sess, err := s.svc.Login(r.Context(), payments.LoginInput{Event: ev, DeviceID: in.DeviceID, DPoPJWK: in.DPoPJWK, Evidence: in.Attestation, MessageKey: in.MessageKey,
+		Client: r.Header.Get(appHeader), Body: body, Assertion: assertion})
+	if errors.Is(err, mobileauth.ErrUnauthorized) || errors.Is(err, payments.ErrAssertion) {
+		var required *payments.AttestationRequired
+		var stopped *payments.DeviceStopped
+		switch {
+		case s.countFailure(w, r):
+		case errors.As(err, &required):
+			problemWith(w, r, http.StatusUnauthorized, "unauthorized", "Login refused", err.Error(), map[string]any{"attestation_challenge": required.Challenge})
+		case errors.As(err, &stopped):
+			about := map[string]any{"revoked_at": stopped.At.UTC().Format(time.RFC3339)}
+			if stopped.By != "" {
+				about["revoked_by"] = stopped.By
+			}
+			problemWith(w, r, http.StatusUnauthorized, "unauthorized", "Login refused", err.Error(), about)
+		case errors.Is(err, payments.ErrAssertion):
+			s.fail(w, r, err)
+		default:
 			problem(w, r, http.StatusUnauthorized, "unauthorized", "Login refused", err.Error())
 		}
 		return
@@ -108,6 +128,19 @@ func (s *Server) loginNostr(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, sess)
 }
 
+// appHeader is where the merchant apps say what they run: their build, then the card SDK in
+// it ("android/142 acme-mpoc/2.3.1"). Operations can stop a version (docs/05 §2.4).
+const appHeader = "GoonersPay-App"
+
+// stoppedRoutes are what a stopped version may still do: follow a sale under way to its end,
+// cancel it, and hand over the terminal's journal.
+var stoppedRoutes = map[string]bool{
+	"GET /v1/payment-intents/{id}":         true,
+	"POST /v1/payment-intents/{id}/cancel": true,
+	"POST /v1/terminal/journal":            true,
+	"GET /v1/terminal/journal":             true,
+}
+
 func enrollmentCode(r *http.Request) string {
 	c, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Enrollment ")
 	return c
@@ -115,7 +148,11 @@ func enrollmentCode(r *http.Request) string {
 
 // getEnrollment serves GET /v1/enrollment: what the phone needs to build its device list.
 func (s *Server) getEnrollment(w http.ResponseWriter, r *http.Request) {
-	_, e, err := s.svc.LookupEnrollment(r.Context(), enrollmentCode(r))
+	if err := s.svc.CheckClient(r.Context(), r.Header.Get(appHeader), false); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	e, err := s.svc.LookupEnrollment(r.Context(), enrollmentCode(r))
 	if err != nil {
 		if errors.Is(err, mobileauth.ErrUnauthorized) && s.countFailure(w, r) {
 			return
@@ -128,7 +165,11 @@ func (s *Server) getEnrollment(w http.ResponseWriter, r *http.Request) {
 
 // enroll serves POST /v1/enrollment: the phone registers itself with a single-use code.
 func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
-	if _, _, err := s.svc.LookupEnrollment(r.Context(), enrollmentCode(r)); err != nil {
+	if err := s.svc.CheckClient(r.Context(), r.Header.Get(appHeader), false); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if _, err := s.svc.LookupEnrollment(r.Context(), enrollmentCode(r)); err != nil {
 		if errors.Is(err, mobileauth.ErrUnauthorized) && s.countFailure(w, r) {
 			return
 		}
@@ -159,12 +200,60 @@ func (s *Server) registerDevice(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	d, err := s.svc.RegisterDevice(r.Context(), p.tenantID, r.PathValue("id"), in, p.actor(), false)
+	d, err := s.svc.RegisterDevice(r.Context(), p.tenantID, r.PathValue("id"), in, p.actor())
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, d)
+}
+
+// listDevices serves GET /v1/merchants/{id}/devices: a partner or one of the merchant's phones sees
+// which phones sell for it.
+func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
+	p := from(r.Context())
+	if !owns(p, r.PathValue("id")) {
+		notYours(w, r)
+		return
+	}
+	m, err := s.svc.GetMerchant(r.Context(), p.tenantID, r.PathValue("id"))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	ds, err := s.svc.MerchantDevices(r.Context(), p.tenantID, m.ID)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": ds, "has_more": false, "next_cursor": nil})
+}
+
+// stopDevice serves POST /v1/merchants/{id}/devices/{device}/revoke: a lost or stolen phone stops
+// at once. A partner asks for it, another phone of the merchant's with somebody at it (present),
+// or the phone itself when it is unpaired.
+func (s *Server) stopDevice(w http.ResponseWriter, r *http.Request) {
+	p := from(r.Context())
+	if !owns(p, r.PathValue("id")) {
+		notYours(w, r)
+		return
+	}
+	var in struct {
+		Reason string `json:"reason"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	by := payments.Stop{By: payments.StoppedByPartner, Reason: in.Reason, Actor: p.actor()}
+	if p.sessionID != "" {
+		by.By, by.Device = payments.StoppedByDevice, p.deviceID
+	}
+	d, err := s.svc.StopDevice(r.Context(), p.tenantID, r.PathValue("id"), r.PathValue("device"), by)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, d)
 }
 
 func (s *Server) createEnrollmentCode(w http.ResponseWriter, r *http.Request) {
@@ -173,7 +262,7 @@ func (s *Server) createEnrollmentCode(w http.ResponseWriter, r *http.Request) {
 		notYours(w, r)
 		return
 	}
-	c, err := s.svc.CreateEnrollmentCode(r.Context(), p.tenantID, r.PathValue("id"), p.actor())
+	c, err := s.svc.CreateEnrollmentCode(r.Context(), p.tenantID, r.PathValue("id"), p.order())
 	if err != nil {
 		s.fail(w, r, err)
 		return

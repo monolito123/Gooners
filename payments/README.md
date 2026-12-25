@@ -9,7 +9,7 @@ Architecture and engineering specification (REA / PRD) for a Brazil-first mercha
 - A **design system** whose colour claims are computed, not asserted.
 - Three re-scoped enhancements: a **risk-priced instant liquidity engine**, **zero-knowledge selective disclosure** for merchants, and an **on-device fraud shield**.
 
-> **Status: specification plus a tested reference implementation.** [`platform/`](platform) is the Go implementation of the integration layer (ISO 8583 switch, ledger, Pix through API Pix, receipts, API), with simulators of the card host and the Pix PSP. [`mobile/`](mobile) holds the first Android and iOS merchant apps, which pair, log in with NIP-98 and DPoP, sell by card (sandbox reader) and Pix, and pay out. [`integration/`](integration) explains how to connect it to a sponsor acquirer, Visa, Mastercard and a bank for Pix. Not legal advice. The regulatory reading in [00 §7](docs/00-executive-summary.md#7-regulatory-posture-brazil-first) must be confirmed by counsel. **goonersPAY** is the product name, in the Gooners family with Gooners and Gooners Law. Run an INPI trademark search (class 36, financial services) and register the domains before public launch. The platform's hosts use the reserved `.example` domain.
+> **Status: specification plus a tested reference implementation.** [docs/11](docs/11-status.md) says what is built, what is left and what each remaining piece waits for. [`platform/`](platform) is the Go implementation of the integration layer (ISO 8583 switch, ledger, Pix through API Pix, receipts, API), with simulators of the card host and the Pix PSP. [`mobile/`](mobile) holds the Android and iOS merchant apps, which pair, log in with NIP-98 and DPoP, sell by card (sandbox reader) and Pix, and pay out. [`integration/`](integration) explains how to connect it to a sponsor acquirer, Visa, Mastercard and a bank for Pix. Not legal advice. The regulatory reading in [00 §7](docs/00-executive-summary.md#7-regulatory-posture-brazil-first) must be confirmed by counsel. **goonersPAY** is the product name, in the Gooners family with Gooners and Gooners Law. Run an INPI trademark search (class 36, financial services) and register the domains before public launch. The platform's hosts use the reserved `.example` domain.
 
 ## What changed from the brief
 
@@ -32,15 +32,20 @@ Seven premises of the original brief would fail regulation, certification or phy
 | [docs/02-api-reference.md](docs/02-api-reference.md) | **Module 2b**: REST API with full JSON payloads, TLS 1.3 mTLS profile and handshake, webhooks (with a real signature test vector), ISO 8583 mapping |
 | [docs/03-nostr-layer.md](docs/03-nostr-layer.md) | **Module 3**: custom event kinds, gift-wrapped receipts with claim-by-QR, merchant key hierarchy, notifications, transparency log, terminal journal, relay architecture, reconciliation |
 | [docs/04-serverless-backend.md](docs/04-serverless-backend.md) | **Module 4**: runtime placement, latency budget, event backbone, exactly-once effects, ledger schema and invariants, security, PCI DSS v4.0.1, multi-provider resilience |
-| [docs/05-mobile.md](docs/05-mobile.md) | **Module 5**: Android MPoC terminal (Kotlin), attestation, offline-first outbox, iOS Tap to Pay / BLE / remote charge (SwiftUI), wireframes |
+| [docs/05-mobile.md](docs/05-mobile.md) | **Module 5**: Android MPoC terminal (Kotlin), attestation, the journal's offline queue, iOS Tap to Pay / BLE / remote charge (SwiftUI), wireframes |
 | [docs/06-design-system.md](docs/06-design-system.md) | **Module 6**: colour psychology in proportion, verified contrast, colour-vision simulation, themes (sunlight mode), two-tap checkout, dashboard |
 | [docs/07-enhancements.md](docs/07-enhancements.md) | **Module 7**: Instant Liquidity Engine, Zero-Knowledge Compliance, Autonomous Fraud Shield |
 | [docs/08-roadmap-risks.md](docs/08-roadmap-risks.md) | Phases, certification path, risk register, questions for counsel |
-| [api/openapi.yaml](api/openapi.yaml) | OpenAPI 3.1 contract |
+| [docs/09-digital-assets-international-b3.md](docs/09-digital-assets-international-b3.md) | **Module 9**: crypto payments and holdings (Binance, Kraken, Coinbase), accounts abroad (USD, EUR, GBP through Wise), IOF, B3 shares through a broker, and the rules (BCB 519/520/521, DeCripto, CVM 30): sanctions screening of withdrawals and of who sends each deposit, the travel rule in IVMS101.2023, compliance cases |
+| [docs/10-integration-guide.md](docs/10-integration-guide.md) | **Integrating with the API**: who calls what, a sandbox quickstart, the first Pix payment, verifying webhooks (tested JavaScript and Python), signing what sends money out (tested JavaScript), the rules (idempotency, versions, rate limits, errors), going live and the providers checklist |
+| [docs/11-status.md](docs/11-status.md) | **Where the project stands**: every specified feature, whether it is built, and what is left |
+| [integration/integration-points.md](integration/integration-points.md) | **Where the system meets the outside world**: every server, API, SDK and file exchange, the exact code seam for each, what is built and what remains |
+| [api/openapi.yaml](api/openapi.yaml) | OpenAPI 3.1 contract; every response the end-to-end tests receive is checked against it |
+| [api/goonerspay.postman_collection.json](api/goonerspay.postman_collection.json) | Postman collection generated from the contract (`npm run postman` in [tools/](tools)) |
 | [nostr/schemas/](nostr/schemas) | JSON Schema for each custom event kind |
 | [nostr/examples/](nostr/examples) | Real signed events, gift wraps, a settlement statement and Merkle proofs, from public test keys |
-| [design/tokens.json](design/tokens.json) | Design tokens (W3C DTCG format) |
-| [tools/](tools) | Example generator and the specification checker |
+| [design/tokens.json](design/tokens.json), [design/icons.json](design/icons.json) | Design tokens (W3C DTCG format) and line icons: the only source of each platform's colours, type, spacing and icons ([06 §8](docs/06-design-system.md#8-platform-mapping)) |
+| [tools/](tools) | Example generator, the design token generator and the specification checker |
 | [platform/](platform) | **Reference implementation (Go)**: ISO 8583 codec and dialects, scheme sessions, authorization switch with reversals, ledger, Pix (BR Code, API Pix, webhook, payouts), Nostr receipts, vault, HTTP API, simulators, Docker stack |
 | [integration/](integration) | **Integration kit**: sponsor acquirer, Visa, Mastercard, Pix with a bank, key custody (HSM) adapters, certification test plan |
 | [mobile/](mobile) | **Merchant apps**: Android (Kotlin, Compose) and iOS (Swift, SwiftUI) with their protocol cores, tested against the platform's conformance vectors and a live sandbox |
@@ -55,6 +60,7 @@ npm ci
 npm run check          # everything below
 npm run check -- --fast   # skip Mermaid rendering, OpenAPI lint and PostgreSQL
 npm run gen            # regenerate nostr/examples (deterministic: same bytes every run)
+npm run tokens         # regenerate the Kotlin, Swift and CSS tokens and icons from design/
 ```
 
 `npm run check` recomputes what the documents claim:
@@ -62,7 +68,7 @@ npm run gen            # regenerate nostr/examples (deterministic: same bytes ev
 - every JSON block parses; every Nostr event ID and BIP-340 signature verifies; events embedded in documents are byte-identical to `nostr/examples`; gift wraps decrypt and their layers verify; contents validate against the kind schemas and are canonical JSON;
 - the settlement statement totals, the statement commitment, both RFC 6962 inclusion proofs and the chain of transparency roots;
 - every Pix BR Code's CRC16, the Standard Webhooks HMAC test vector, every advance fee from the pricing formula, and the routing example's expected margins;
-- every contrast ratio and colour-vision ΔE in the design module, from `tokens.json`;
+- every contrast ratio and colour-vision ΔE in the design module, from `tokens.json`, the chart colours against the surfaces they sit on, and that each app's and the console's generated tokens and icons match `design/`;
 - every prefixed ID is a valid ULID, every npub decodes to a published test key, and every relative link and heading anchor resolves;
 - the OpenAPI file lints clean (Redocly), all Mermaid diagrams render in Chromium, and the ledger DDL runs on PostgreSQL with the posting catalogue and invariants L1–L5.
 

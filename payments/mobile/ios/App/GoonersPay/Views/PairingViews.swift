@@ -65,7 +65,9 @@ struct BackupView: View {
                 .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12))
                 .accessibilityLabel("Chave raiz: " + nsec.map(String.init).joined(separator: " "))
                 .privacySensitive()
-                Toggle("Anotei a chave em lugar seguro", isOn: $confirmed)
+                Text(Wording.keyCopy).foregroundStyle(Theme.textSecondary)
+                NavigationLink("Fazer uma cópia com senha") { KeyCopyView() }
+                Toggle("Guardei a chave em lugar seguro", isOn: $confirmed)
                 Button("Continuar") { model.backedUp() }
                     .buttonStyle(.primary)
                     .disabled(!confirmed || model.busy)
@@ -80,10 +82,14 @@ struct AwaitingApprovalView: View {
     @Environment(AppModel.self) private var model
     let npub: String
     let tradeName: String
+    let canTypeRoot: Bool
+    /// Why a phone that was in the shop no longer is.
+    var stopped: String?
 
     var body: some View {
         ScrollView {
             VStack(spacing: 16) {
+                if let stopped { Text(stopped).frame(maxWidth: .infinity, alignment: .leading) }
                 Text("No celular do dono da \(tradeName), abra Aparelhos › Adicionar e informe este código. Depois toque em Continuar.")
                     .foregroundStyle(Theme.textSecondary)
                 QRCodeView(text: npub, label: "Código deste aparelho")
@@ -92,10 +98,91 @@ struct AwaitingApprovalView: View {
                 Button("Continuar") { model.checkApproval() }
                     .buttonStyle(.primary)
                     .disabled(model.busy)
-                Button("Cancelar pareamento", role: .destructive) { model.unpair() }
+                if canTypeRoot {
+                    NavigationLink("Sou o dono e perdi o outro celular") { TypeRootKeyView() }
+                }
+                if stopped == nil { Button("Cancelar pareamento", role: .destructive) { model.unpair() } } else { UnpairButton() }
             }
             .padding()
         }
-        .navigationTitle("Autorize este aparelho")
+        .navigationTitle(stopped == nil ? "Autorize este aparelho" : "Este aparelho parou")
+    }
+}
+
+/// The owner's phone was stopped and found again: it still holds the root key, and a new code lets it use it.
+struct ComeBackView: View {
+    @Environment(AppModel.self) private var model
+    let stopped: String
+    @State private var code = ""
+
+    var body: some View {
+        Form {
+            Section {
+                Text(stopped)
+                TextField("Código de pareamento", text: $code)
+                    .textInputAutocapitalization(.characters)
+                    .autocorrectionDisabled()
+            }
+            Section {
+                Button("Voltar à loja") { model.comeBack(code) }
+                    .buttonStyle(.primary)
+                    .disabled(model.busy || code.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .listRowInsets(EdgeInsets())
+            }
+            Section { UnpairButton() }
+        }
+        .navigationTitle("Este aparelho parou")
+    }
+}
+
+/// Erasing the phone's keys: asked twice, with what goes with them.
+struct UnpairButton: View {
+    @Environment(AppModel.self) private var model
+    @State private var confirming = false
+
+    var body: some View {
+        Button("Desparear este aparelho", role: .destructive) { confirming = true }
+            .disabled(model.busy)
+            .confirmationDialog("Desparear este aparelho?", isPresented: $confirming, titleVisibility: .visible) {
+                Button("Apagar chaves e desparear", role: .destructive) { model.unpair() }
+            } message: {
+                Text(model.unpairWarning)
+            }
+    }
+}
+
+/// The owner's new phone: which of the merchant's phones stay on its list (docs/03 §4.4).
+struct KeepDevicesView: View {
+    @Environment(AppModel.self) private var model
+    let tradeName: String
+    let devices: [DeviceList.Entry]
+    @State private var out: Set<String> = []
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(devices, id: \.self) { d in
+                    Toggle(isOn: Binding(get: { !out.contains(d.pubkeyHex) }, set: { stays in
+                        if stays { out.remove(d.pubkeyHex) } else { out.insert(d.pubkeyHex) }
+                    })) {
+                        VStack(alignment: .leading) {
+                            Text(d.label.isEmpty ? (d.platform == "ios" ? "iPhone" : "Android") : d.label)
+                            Text("\(((try? Bech32.npub(d.pubkeyHex)) ?? "").prefix(16))…")
+                                .font(.system(.footnote, design: .monospaced)).foregroundStyle(Theme.textSecondary)
+                        }
+                    }
+                }
+            } footer: {
+                Text("Estes celulares vendem hoje pela \(tradeName). Desligue o que você perdeu ou não reconhece: ele para na hora.")
+            }
+            Section {
+                Button("Continuar") { model.keepDevices(devices.filter { !out.contains($0.pubkeyHex) }) }
+                    .buttonStyle(.primary)
+                    .disabled(model.busy)
+                    .listRowInsets(EdgeInsets())
+                Button("Cancelar pareamento", role: .destructive) { model.cancelPairing() }.disabled(model.busy)
+            }
+        }
+        .navigationTitle("Quais aparelhos continuam?")
     }
 }

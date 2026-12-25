@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   testKey, det, signEvent, giftWrap, canonicalJson, mth, auditPath, statementLeafData,
-  bytesToHex, hexToBytes, sha256, utf8ToBytes, iso, fee,
+  bytesToHex, hexToBytes, sha256, utf8ToBytes, iso, fee, message, vouch,
 } from './lib.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -22,6 +22,9 @@ const K = {
   android: testKey('merchant-device-android'),
   ios: testKey('merchant-device-ios'),
   claim1: testKey('customer-claim-1'),
+  owner: testKey('merchant-owner'), // the owner's own Nostr address, where the merchant is told things
+  messageAndroid: testKey('message-android'), // what each app made when it started, to talk to the shop's other phones (03 §4.6)
+  messageIos: testKey('message-ios'),
 };
 write('keys.json', {
   warning: 'PUBLIC TEST KEYS. Secret key = SHA-256("goonerspay-spec/test-key/" + role). Never use for anything real.',
@@ -31,6 +34,7 @@ write('keys.json', {
 const T0 = 1793295730; // 2026-10-29T17:42:10Z
 const RELAY = 'wss://relay.goonerspay.example';
 const MERCHANT_ID = 'mer_01JB8Z2K5D6F7G8H9J0K1M2N3P';
+const SHOP = 'cafe-aurora'; // its public name (03 §4.5)
 
 // ---------- 17710 device authorization list (root-signed, public, replaceable) ----------
 const deviceAuth = signEvent(
@@ -59,7 +63,7 @@ const profile = signEvent(
     content: canonicalJson({
       v: 1,
       display_name: 'Café Aurora',
-      nip05: 'cafeaurora@goonerspay.example',
+      nip05: SHOP + '@api.goonerspay.example',
       cnpj: '12.345.678/0001-95',
       city: 'São Paulo',
       methods: ['card_present', 'pix', 'payment_link'],
@@ -71,10 +75,18 @@ const profile = signEvent(
 );
 write('17711-merchant-profile.json', profile);
 
+// ---------- the message keys of the shop's phones (03 §4.6), each vouched for by its device key at the last login ----------
+const DAY_END = iso(T0 + 60000); // both apps started, and logged in, that morning
+const PHONES = {
+  android: { message: K.messageAndroid, role: 'message-android', key: vouch(K.android, K.messageAndroid.pk, DAY_END, 'message-android') },
+  ios: { message: K.messageIos, role: 'message-ios', key: vouch(K.ios, K.messageIos.pk, DAY_END, 'message-ios') },
+};
+
 // ---------- 27235 NIP-98 login (device-signed) ----------
 const loginBody = JSON.stringify({
   dpop_jwk: { kty: 'EC', crv: 'P-256', x: 'f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU', y: 'x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0' },
   device_id: 'dev_01JB9A2B3C4D5E6F7G8H9J0K1M',
+  message_key: PHONES.android.key,
 });
 const nip98 = signEvent(
   {
@@ -96,21 +108,46 @@ write('27235-nip98-login.json', {
   authorization_header: 'Nostr ' + Buffer.from(JSON.stringify(nip98)).toString('base64'),
 });
 
-// ---------- 7710 payment request (device-signed) ----------
+// ---------- 27235 step-up: somebody at the phone confirms one request (device-signed) ----------
+const payoutBody = JSON.stringify({ quote_id: 'pq_01JBK7F6G7H8J9K0M1M2N3P4Q5' });
+const payoutKey = '5e1c9b0a-7f42-4d3e-9a86-2b7d1f0c4e58';
+const stepUp = signEvent(
+  {
+    kind: 27235,
+    created_at: T0 + 238,
+    tags: [
+      ['u', 'https://api.goonerspay.example/v1/payouts'],
+      ['method', 'POST'],
+      ['payload', bytesToHex(sha256(utf8ToBytes(payoutBody)))],
+      ['idempotency-key', payoutKey],
+    ],
+    content: '',
+  },
+  K.android,
+  'step-up',
+);
+write('27235-step-up.json', {
+  event: stepUp,
+  request_body: payoutBody,
+  idempotency_key: payoutKey,
+  step_up_header: 'Nostr ' + Buffer.from(JSON.stringify(stepUp)).toString('base64'),
+});
+
+// ---------- 7710 payment request: a link that is paid once (device-signed) ----------
+const DUE = T0 + 7 * 86400;
 const payReq = signEvent(
   {
     kind: 7710,
     created_at: T0 - 30,
-    tags: [['merchant', K.root.pk], ['expiration', String(T0 + 870)]],
+    tags: [['merchant', K.root.pk], ['expiration', String(DUE)]],
     content: canonicalJson({
       v: 1,
-      request_id: 'pi_01JBK3Z9Y8X7W6V5T4S3R2Q1P0',
+      request_id: 'plink_01JBK9W4Y6A8C0E2G4J6M8P0R2',
       amount: { value: 12990, currency: 'BRL', exponent: 2 },
-      description: 'Mesa 4: 2 cappuccinos, 1 pão de queijo, 1 suco',
-      methods: ['card_present', 'pix'],
-      checkout_url: 'https://pay.goonerspay.example/pi_01JBK3Z9Y8X7W6V5T4S3R2Q1P0',
-      pix_br_code: '00020101021226830014br.gov.bcb.pix2561pix.goonerspay.example/qr/v2/9d36b84fc70b478fb95c12729b90ca255204000053039865406129.905802BR5911CAFE AURORA6009SAO PAULO62070503***6304EC1C',
-      expires_at: iso(T0 + 870),
+      description: 'Encomenda: bolo de aniversário',
+      methods: ['pix'],
+      checkout_url: `https://pay.goonerspay.example/l/${SHOP}/k7m2q9x4tz`,
+      expires_at: iso(DUE),
     }),
   },
   K.android,
@@ -118,19 +155,22 @@ const payReq = signEvent(
 );
 write('7710-payment-request.json', payReq);
 
-// ---------- 27710 remote charge (iPad → Android terminal, ephemeral, gift-wrapped as 21059) ----------
-const remote = signEvent(
-  {
-    kind: 27710,
-    created_at: T0 - 25,
-    tags: [['p', K.android.pk], ['merchant', K.root.pk]],
-    content: canonicalJson({ v: 1, action: 'charge', payment_intent_id: 'pi_01JBK3Z9Y8X7W6V5T4S3R2Q1P0', amount: { value: 12990, currency: 'BRL', exponent: 2 }, display: 'Mesa 4', ttl_s: 120 }),
-  },
-  K.ios,
-  'remote-charge',
-);
-const remoteWrapped = giftWrap(remote, K.ios, K.android.pk, 'remote-charge', { wrapKind: 21059 });
-write('27710-remote-charge.json', { inner: remote, ...remoteWrapped, recipient: 'merchant-device-android' });
+// ---------- 27710 a card sale on another phone of the shop (iPad → Android, ephemeral, gift-wrapped as 21059) ----------
+const between = (from, to, at, label, content) => {
+  const inner = signEvent(
+    {
+      kind: 27710,
+      created_at: at,
+      tags: [['p', PHONES[to].message.pk], ['merchant', K.root.pk], ['device', K[from].pk, PHONES[from].key.expires_at, PHONES[from].key.sig]],
+      content: canonicalJson({ v: 1, payment_intent_id: 'pi_01JBK3Z9Y8X7W6V5T4S3R2Q1P0', amount: { value: 12990, currency: 'BRL', exponent: 2 }, ttl_s: 20, ...content }),
+    },
+    PHONES[from].message,
+    label,
+  );
+  return { inner, ...giftWrap(inner, PHONES[from].message, PHONES[to].message.pk, label, { wrapKind: 21059 }), recipient: PHONES[to].role };
+};
+write('27710-remote-charge.json', between('ios', 'android', T0 - 25, 'remote-charge', { action: 'charge', method: 'credit', display: 'Mesa 4' }));
+write('27710-remote-charge-status.json', between('android', 'ios', T0 - 9, 'remote-charge-status', { action: 'status', state: 'charging' }));
 
 // ---------- 7714 terminal journal (device-signed, hash-chained) ----------
 const journalPrevId = bytesToHex(det('journal-prev')); // stands in for seq 411's event id
@@ -178,7 +218,7 @@ const receipts = sales.map((s, i) =>
         v: 1,
         receipt_id: 'rcpt_' + s.pi.slice(3),
         payment_intent_id: s.pi,
-        merchant: { id: MERCHANT_ID, name: 'Café Aurora', cnpj: '12.345.678/0001-95', address: 'Rua Augusta 1500, São Paulo - SP', nip05: 'cafeaurora@goonerspay.example' },
+        merchant: { id: MERCHANT_ID, name: 'Café Aurora', cnpj: '12.345.678/0001-95', address: 'Rua Augusta 1500, São Paulo - SP', nip05: SHOP + '@api.goonerspay.example' },
         amount: { value: s.amount, currency: 'BRL', exponent: 2 },
         method: s.method,
         ...(s.auth ? { authorization: { ...s.auth, terminal_id: 'TP000418', approved_at: iso(s.at) } } : {}),
@@ -206,20 +246,22 @@ write('1059-receipt-giftwrap.json', {
   ...receiptWrapped,
 });
 
-// ---------- 7712 adjustment (next day: partial refund of the installment sale) ----------
+// ---------- 7712 adjustment (the same afternoon: partial refund of the installment sale) ----------
+const refund = { type: 'refund', amount: 10000, at: T0 + 7200, receipt: receipts[3].id };
 const adjustment = signEvent(
   {
     kind: 7712,
-    created_at: T0 + 86400,
-    tags: [['merchant', K.root.pk], ['e', receipts[3].id, RELAY, 'receipt']],
+    created_at: refund.at,
+    tags: [['merchant', K.root.pk], ['e', refund.receipt, RELAY, 'receipt']],
     content: canonicalJson({
       v: 1,
-      type: 'refund',
+      adjustment_id: 'adj_01JBMQ0A9S8D7F6G5H4J3K2M1P',
+      type: refund.type,
       refund_id: 're_01JBMQ0A9S8D7F6G5H4J3K2M1N',
       payment_intent_id: sales[3].pi,
-      amount: { value: 10000, currency: 'BRL', exponent: 2 },
+      amount: { value: refund.amount, currency: 'BRL', exponent: 2 },
       reason: 'requested_by_customer',
-      processed_at: iso(T0 + 86400),
+      processed_at: iso(refund.at),
     }),
   },
   K.receipts,
@@ -237,11 +279,12 @@ const body = {
   merchant_id: MERCHANT_ID,
   date: '2026-10-29',
   currency: 'BRL',
-  totals: { gross, fees, refunds: 0, chargebacks: 0, net: gross - fees },
+  totals: { gross, fees, refunds: refund.amount, chargebacks: 0, net: gross - fees - refund.amount },
   count: receipts.length,
   receipts_root: receiptsRoot,
   receipts_tree: 'rfc6962-sha256, leaves = receipt event ids (32 bytes) in capture order',
   lines: sales.map((s, i) => ({ receipt_event_id: receipts[i].id, amount: s.amount, fee: fee(s.amount, s.bps), settles: s.installments.type === 'merchant' ? 'per_installment' : 'instant' })),
+  adjustments: [{ type: refund.type, amount: refund.amount, date: '2026-10-29', receipt_event_id: refund.receipt }],
 };
 const statementCommitment = bytesToHex(sha256(utf8ToBytes(canonicalJson(body))));
 
@@ -286,6 +329,21 @@ const rootEvent = signEvent(
 );
 write('7715-transparency-root.json', rootEvent);
 
+// ---------- 7716 hourly heads of the operations audit trail (public) ----------
+const auditHead = (created_at, row, prev) => signEvent(
+  {
+    kind: 7716,
+    created_at,
+    tags: [['log', 'goonerspay-audit-v1'], ['expiration', String(created_at + 31 * 86400)], ...(prev ? [['e', prev.id, RELAY, 'prev']] : [])],
+    content: canonicalJson({ v: 1, log: 'goonerspay-audit-v1', head: bytesToHex(det(`audit-row/${row}`)), prev: prev ? prev.id : null }),
+  },
+  K.transparency,
+  `audit-head-${row}`,
+);
+const firstHead = auditHead(1793296805, 1874); // 2026-10-29T18:00:05Z
+write('7716-audit-head-first.json', firstHead);
+write('7716-audit-head.json', auditHead(1793300405, 1881, firstHead)); // 2026-10-29T19:00:05Z
+
 // ---------- 7713 settlement statement (platform-signed, gift-wrapped to the merchant) ----------
 const statement = signEvent(
   {
@@ -309,6 +367,22 @@ const statement = signEvent(
 );
 write('7713-settlement-statement.json', statement);
 write('7713-statement-giftwrap.json', { recipient: 'merchant-root', ...giftWrap(statement, K.receipts, K.root.pk, 'statement-root') });
+
+// ---------- 14 private message to the merchant (NIP-17, unsigned; 03 §5) ----------
+const notice = message(
+  {
+    created_at: T0 + 7300,
+    tags: [['p', K.owner.pk], ['event', 'payout.paid', 'po_01JBK7H8J9K0M1M2N3P4Q5R6S7']],
+    content: 'Café Aurora: o saque de R$\u00a03.000,00 caiu na conta.',
+  },
+  K.inbox,
+);
+write('14-merchant-notice.json', {
+  note: 'A NIP-17 private message from the platform inbox key to the address the merchant chose. The message is not signed, and the seal and the wrap carry random dates of the two days before.',
+  recipient: 'merchant-owner',
+  inner: notice,
+  ...giftWrap(notice, K.inbox, K.owner.pk, 'notice', { sealAt: T0 + 7300 - 61234, wrapAt: T0 + 7300 - 109876 }),
+});
 
 // Inclusion proof of receipt 0 in the statement (API: GET /v1/settlements/{id}/proofs/{receipt_event_id}).
 write('proof-receipt-0.json', {
@@ -345,8 +419,8 @@ const link = signEvent(
   {
     kind: 37710,
     created_at: T0 - 86400,
-    tags: [['d', 'cappuccino'], ['title', 'Cappuccino'], ['price', '990', 'BRL'], ['merchant', K.root.pk]],
-    content: canonicalJson({ v: 1, title: 'Cappuccino', amount: { value: 990, currency: 'BRL', exponent: 2 }, checkout_url: 'https://pay.goonerspay.example/l/cafeaurora/cappuccino', methods: ['card', 'pix'] }),
+    tags: [['d', 'cappuccino'], ['title', 'Cappuccino'], ['price', '9.90', 'BRL'], ['merchant', K.root.pk]],
+    content: canonicalJson({ v: 1, title: 'Cappuccino', amount: { value: 990, currency: 'BRL', exponent: 2 }, checkout_url: `https://pay.goonerspay.example/l/${SHOP}/cappuccino`, methods: ['pix'] }),
   },
   K.android,
   'link',

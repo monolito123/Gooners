@@ -12,7 +12,7 @@
         "v": { "const": 1 },
         "display_name": { "type": "string" },
         "nip05": { "type": "string", "pattern": "^[a-z0-9._-]+@[a-z0-9.-]+$" },
-        "cnpj": { "type": "string" },
+        "cnpj": { "type": "string", "pattern": "^[0-9A-Z]{2}\\.[0-9A-Z]{3}\\.[0-9A-Z]{3}/[0-9A-Z]{4}-[0-9]{2}$" },
         "city": { "type": "string" },
         "methods": { "type": "array", "items": { "enum": ["card_present", "card", "pix", "payment_link"] } },
         "receipts": {

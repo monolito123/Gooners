@@ -1,5 +1,5 @@
 {
-  "id": "61d3de981ea455d96496551e9d679a30f2bd71a689c35a1d3d0d174054ef2dca",
+  "id": "43af1fcc7fb90dfbc2304796b7d2a7c03e4df6527b0f428c97d57300e313bcb1",
   "pubkey": "6a22e43cc9bdbefad7f47cfa31d2b4daa4a1762445b644305b8d9a90fb7edfe2",
   "created_at": 1793209330,
   "kind": 37710,
@@ -14,7 +14,7 @@
     ],
     [
       "price",
-      "990",
+      "9.90",
       "BRL"
     ],
     [
@@ -22,6 +22,6 @@
       "f8a0ec16b67563d55336c381b5703960ef8b379c1e1a6ad2824efd26f1cfbfb0"
     ]
   ],
-  "content": "{\"amount\":{\"currency\":\"BRL\",\"exponent\":2,\"value\":990},\"checkout_url\":\"https://pay.goonerspay.example/l/cafeaurora/cappuccino\",\"methods\":[\"card\",\"pix\"],\"title\":\"Cappuccino\",\"v\":1}",
-  "sig": "1292a39523d12d57a99a6d2ba67c661adf0e90d8bd9083eab0f2b345858dd013aba2f62a2aa45ef527a6a6791e7a7c2a2c56b08a91fc794a0277532052794bee"
+  "content": "{\"amount\":{\"currency\":\"BRL\",\"exponent\":2,\"value\":990},\"checkout_url\":\"https://pay.goonerspay.example/l/cafe-aurora/cappuccino\",\"methods\":[\"pix\"],\"title\":\"Cappuccino\",\"v\":1}",
+  "sig": "104d0e26145b2793cc5c1acd3d96e39b95a98d5f9ec03f78161cfce87b6263ed58f34b48b13ef4f00ce1a8806e23a6c2c5c02a5a6acecba44f263e763db4d28a"
 }

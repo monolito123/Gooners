@@ -5,6 +5,12 @@ options:
   deploymentTarget:
     iOS: "17.0"
   createIntermediateGroups: true
+  # Xcode takes the packages at the commits the kit is pinned to, and at no others (docs/05 §4.1).
+  # The file is the same but for the hash of the package that wrote it, which Xcode's project is not.
+  postGenCommand: |
+    pins=GoonersPay.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
+    mkdir -p "$pins"
+    sed -e '/"originHash"/d' -e 's/"version" : 3$/"version" : 2/' ../Package.resolved > "$pins/Package.resolved"
 packages:
   GoonersPayKit:
     path: ..
@@ -25,8 +31,18 @@ targets:
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         NSFaceIDUsageDescription: O goonersPAY usa o Face ID para proteger as chaves da sua loja e confirmar saques.
+        NSCameraUsageDescription: A câmera lê o código de um novo aparelho da loja, para autorizá-lo, e o da cópia da chave da loja.
         ITSAppUsesNonExemptEncryption: false
         GoonersPayAPIURL: $(GOONERSPAY_API_URL)
+        # Certificate pinning: SPKI hashes ("sha256/…", comma-separated) of the API host's
+        # current and backup keys. Release builds pass GOONERSPAY_PINS (payments/mobile/README.md).
+        GoonersPayPinnedHost: $(GOONERSPAY_PINNED_HOST)
+        GoonersPayPins: $(GOONERSPAY_PINS)
+        # The platform's published receipts and transparency keys (hex, comma-separated): when
+        # set, statements must be signed by them. Empty in the sandbox, whose keys are throwaway.
+        GoonersPayPlatformKeys: $(GOONERSPAY_PLATFORM_KEYS)
+        # The app's ID in the App Store, for the update screen; empty until Apple assigns it.
+        GoonersPayAppStoreID: $(GOONERSPAY_APP_STORE_ID)
         # The sandbox on a Mac is plain HTTP; release builds refuse anything but https:// at pairing.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
@@ -42,6 +58,10 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         ENABLE_USER_SCRIPT_SANDBOXING: YES
         DEAD_CODE_STRIPPING: YES
+        GOONERSPAY_PINNED_HOST: api.goonerspay.com.br
+        GOONERSPAY_PINS: ""
+        GOONERSPAY_PLATFORM_KEYS: ""
+        GOONERSPAY_APP_STORE_ID: ""
       configs:
         Debug:
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: DEBUG

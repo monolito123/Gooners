@@ -48,6 +48,25 @@ var responseCodes = map[string]Decline{
 	"R1": {"stop_recurring", "1", RetryNever, false, genericMessage},
 }
 
+// messages are the customer's words by decline code, for the codes that say more than no.
+var messages = func() map[string]string {
+	m := map[string]string{}
+	for _, d := range responseCodes {
+		if d.CustomerMessage != genericMessage {
+			m[d.Code] = d.CustomerMessage
+		}
+	}
+	return m
+}()
+
+// CustomerMessage is what a decline_code of the public API tells the customer.
+func CustomerMessage(code string) string {
+	if m, ok := messages[code]; ok {
+		return m
+	}
+	return genericMessage
+}
+
 // Classify maps an ISO 8583 response code to a decline. ok is true for an approval.
 func Classify(rc string) (d Decline, ok bool) {
 	if rc == "00" || rc == "10" || rc == "11" {
@@ -62,7 +81,14 @@ func Classify(rc string) (d Decline, ok bool) {
 // MerchantAdvice applies a Mastercard merchant advice code (DE 48 SE 84), which overrides
 // the platform's own policy: 01 update account data, 02 retry later, 03 never retry,
 // 21 cancel the recurring mandate, 24–30 retry after a stated interval.
+//
+// A step-up (online PIN, 3DS) is the issuer asking the cardholder to authenticate now, and the
+// advice about when to retry concerns resubmitting the same request: only 03 and 21, which
+// refuse any retry, override it.
 func MerchantAdvice(d Decline, mac string) Decline {
+	if d.Retry == RetryStepUp && mac != "03" && mac != "21" {
+		return d
+	}
 	switch mac {
 	case "01":
 		d.Retry = RetryCorrect

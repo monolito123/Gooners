@@ -7,6 +7,16 @@
     "schemes": ["visa", "mastercard", "elo"],
     "fee_bps": 35,
     "per_attempt_cents": 5,
-    "approval_prior": 0.91
+    "approval_prior": 0.91,
+    "test_sale": {
+      "pan": "5555555555554444",
+      "expiry": "3012",
+      "brand": "mastercard",
+      "merchant_id": "000000004127731",
+      "terminal_id": "TEST0001",
+      "mcc": "5999",
+      "merchant_name": "Teste",
+      "merchant_city": "Sao Paulo"
+    }
   }
 ]

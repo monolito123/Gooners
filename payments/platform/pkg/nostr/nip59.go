@@ -43,6 +43,23 @@ func Wrap(inner *Event, author Author, recipientPub string, o WrapOptions) (seal
 	if err := inner.Verify(); err != nil {
 		return nil, nil, fmt.Errorf("nip59: inner event: %w", err)
 	}
+	return sealAndWrap(inner, author, recipientPub, o)
+}
+
+// WrapMessage seals and wraps an unsigned event (a rumor, such as a NIP-17 private message), whose
+// author and ID it sets: its receiver knows who wrote it, and can prove it to nobody else.
+func WrapMessage(msg *Event, author Author, recipientPub string, o WrapOptions) (seal, wrap *Event, err error) {
+	if msg.Sig != "" {
+		return nil, nil, errors.New("nip59: a message is not signed")
+	}
+	msg.PubKey = author.Public()
+	if msg.ID, err = msg.ComputeID(); err != nil {
+		return nil, nil, err
+	}
+	return sealAndWrap(msg, author, recipientPub, o)
+}
+
+func sealAndWrap(inner *Event, author Author, recipientPub string, o WrapOptions) (seal, wrap *Event, err error) {
 	if inner.PubKey != author.Public() {
 		return nil, nil, errors.New("nip59: inner event author differs from the sealing key")
 	}
@@ -103,6 +120,30 @@ func Wrap(inner *Event, author Author, recipientPub string, o WrapOptions) (seal
 // Unwrap opens a gift wrap with the recipient's key and verifies every layer, including
 // that the inner event's author is the seal's signer (no impersonation).
 func Unwrap(wrap *Event, recipient Keys) (inner, seal *Event, err error) {
+	inner, seal, err = open(wrap, recipient)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := inner.Verify(); err != nil {
+		return nil, nil, fmt.Errorf("nip59: inner: %w", err)
+	}
+	return inner, seal, nil
+}
+
+// UnwrapMessage opens a gift wrap that holds an unsigned event (WrapMessage). Only the seal's
+// signature says who wrote it.
+func UnwrapMessage(wrap *Event, recipient Keys) (msg, seal *Event, err error) {
+	msg, seal, err = open(wrap, recipient)
+	if err != nil {
+		return nil, nil, err
+	}
+	if id, err := msg.ComputeID(); err != nil || id != msg.ID || msg.Sig != "" {
+		return nil, nil, errors.New("nip59: not a message: it is signed, or its ID is not its own")
+	}
+	return msg, seal, nil
+}
+
+func open(wrap *Event, recipient Keys) (inner, seal *Event, err error) {
 	if err := wrap.Verify(); err != nil {
 		return nil, nil, fmt.Errorf("nip59: wrap: %w", err)
 	}
@@ -135,9 +176,6 @@ func Unwrap(wrap *Event, recipient Keys) (inner, seal *Event, err error) {
 	inner = &Event{}
 	if err := json.Unmarshal([]byte(ij), inner); err != nil {
 		return nil, nil, fmt.Errorf("nip59: inner json: %w", err)
-	}
-	if err := inner.Verify(); err != nil {
-		return nil, nil, fmt.Errorf("nip59: inner: %w", err)
 	}
 	if inner.PubKey != seal.PubKey {
 		return nil, nil, errors.New("nip59: inner author differs from seal author")

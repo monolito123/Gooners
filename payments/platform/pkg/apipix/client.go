@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -29,7 +30,11 @@ type Config struct {
 	// TLS must carry the client certificate the PSP issued or registered for this client.
 	TLS     *tls.Config
 	Timeout time.Duration
+	// Backoff is the wait before a failed request is sent again, doubled each time (400 ms).
+	Backoff time.Duration
 	Logger  *slog.Logger
+	// Wrap, when set, goes around the transport built from TLS (tracing).
+	Wrap func(http.RoundTripper) http.RoundTripper
 	// HTTPClient overrides the client built from TLS (tests).
 	HTTPClient *http.Client
 }
@@ -49,6 +54,9 @@ func New(cfg Config) *Client {
 	if cfg.Timeout == 0 {
 		cfg.Timeout = 15 * time.Second
 	}
+	if cfg.Backoff == 0 {
+		cfg.Backoff = 400 * time.Millisecond
+	}
 	if cfg.TokenAuth == "" {
 		cfg.TokenAuth = "basic"
 	}
@@ -60,6 +68,9 @@ func New(cfg Config) *Client {
 		tr := http.DefaultTransport.(*http.Transport).Clone()
 		tr.TLSClientConfig = cfg.TLS
 		hc = &http.Client{Transport: tr, Timeout: cfg.Timeout}
+		if cfg.Wrap != nil {
+			hc.Transport = cfg.Wrap(tr)
+		}
 	}
 	cfg.BaseURL = strings.TrimRight(cfg.BaseURL, "/")
 	return &Client{cfg: cfg, http: hc}
@@ -142,8 +153,8 @@ func (c *Client) invalidateToken() {
 	c.mu.Unlock()
 }
 
-// do sends a JSON request. PUT and GET are idempotent in API Pix, so they are retried on
-// 429 and 5xx with backoff; a 401 refreshes the token once.
+// do sends a JSON request. PUT, GET and the PATCH that removes a charge can be repeated in API
+// Pix, so they are retried on 429 and 5xx with backoff; a 401 refreshes the token once.
 func (c *Client) do(ctx context.Context, method, path string, in, out any, ok ...int) error {
 	var payload []byte
 	if in != nil {
@@ -160,7 +171,7 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any, ok ..
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
-			case <-time.After(time.Duration(200*(1<<attempt)) * time.Millisecond):
+			case <-time.After(c.cfg.Backoff << (attempt - 1)):
 			}
 		}
 		tok, err := c.accessToken(ctx)
@@ -216,7 +227,8 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any, ok ..
 
 func esc(s string) string { return url.PathEscape(s) }
 
-// CreateCob creates (or replaces, while ATIVA) an immediate charge: PUT /cob/{txid}.
+// CreateCob creates an immediate charge: PUT /cob/{txid}. A PSP may refuse a txid that exists
+// (IsRefused), also when an earlier attempt whose answer was lost made it: GetCob tells.
 func (c *Client) CreateCob(ctx context.Context, txid string, req CobRequest) (*Cob, error) {
 	if !ValidTxID(txid) {
 		return nil, fmt.Errorf("apipix: txid %q must be 26-35 alphanumerics", txid)
@@ -235,6 +247,16 @@ func (c *Client) CreateCob(ctx context.Context, txid string, req CobRequest) (*C
 func (c *Client) GetCob(ctx context.Context, txid string) (*Cob, error) {
 	var out Cob
 	if err := c.do(ctx, http.MethodGet, "/cob/"+esc(txid), nil, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// RemoveCob takes an ATIVA charge back, so that it can no longer be paid: PATCH /cob/{txid}. The
+// PSP refuses it (IsRefused) when the charge was paid or removed before: GetCob tells which.
+func (c *Client) RemoveCob(ctx context.Context, txid string) (*Cob, error) {
+	var out Cob
+	if err := c.do(ctx, http.MethodPatch, "/cob/"+esc(txid), map[string]string{"status": CobRemovidaUsuario}, &out, http.StatusOK); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -265,12 +287,22 @@ func (c *Client) Devolver(ctx context.Context, e2eid, id string, req DevolucaoRe
 	return &out, nil
 }
 
-// ListPix pages through GET /pix for Pix received in [inicio, fim) and returns them all.
-// Daily reconciliation uses it to find Pix whose webhook never arrived.
+// ListPix pages through GET /pix for Pix received in [inicio, fim) and returns them all. It
+// finds Pix whose webhook never arrived.
 func (c *Client) ListPix(ctx context.Context, inicio, fim time.Time) ([]Pix, error) {
+	return c.listPix(ctx, inicio, fim, nil)
+}
+
+// ListReturned is ListPix for the Pix of which something was returned, whoever returned it.
+func (c *Client) ListReturned(ctx context.Context, inicio, fim time.Time) ([]Pix, error) {
+	return c.listPix(ctx, inicio, fim, url.Values{"devolucaoPresente": {"true"}})
+}
+
+func (c *Client) listPix(ctx context.Context, inicio, fim time.Time, filter url.Values) ([]Pix, error) {
 	var all []Pix
 	for page := 0; ; page++ {
 		q := url.Values{}
+		maps.Copy(q, filter)
 		q.Set("inicio", inicio.UTC().Format(time.RFC3339))
 		q.Set("fim", fim.UTC().Format(time.RFC3339))
 		q.Set("paginacao.paginaAtual", fmt.Sprint(page))
@@ -344,6 +376,61 @@ func IsNotFound(err error) bool {
 	return errors.As(err, &pe) && pe.Status == http.StatusNotFound
 }
 
+// IsRefused reports an answer that says the PSP did not do what was asked, and will not: a 4xx
+// other than a timeout or a rate limit. After any other error the request may have gone through.
+func IsRefused(err error) bool {
+	var pe *Error
+	if !errors.As(err, &pe) || pe.Status < 400 || pe.Status >= 500 {
+		return false
+	}
+	switch pe.Status {
+	case http.StatusRequestTimeout, http.StatusTooEarly, http.StatusTooManyRequests:
+		return false
+	}
+	return true
+}
+
 // Token returns a valid access token. Partner-bank APIs that share the PSP's OAuth server
 // (for example the transfer API in internal/pixout) can reuse it.
 func (c *Client) Token(ctx context.Context) (string, error) { return c.accessToken(ctx) }
+
+// SimulatePayment asks a sandbox PSP to pay a charge as a customer would (the simulator's
+// POST /sim/pagar/{txid}, beside its API). A real PSP has no such route: a sandbox only.
+func (c *Client) SimulatePayment(ctx context.Context, txid string) error {
+	_, err := c.simulate(ctx, "/sim/pagar/"+url.PathEscape(txid), nil)
+	return err
+}
+
+// SimulatePix asks a sandbox PSP to receive a Pix without a charge: somebody read a static code, or
+// typed the key (the simulator's POST /sim/pix). It answers the Pix as the PSP has it.
+func (c *Client) SimulatePix(ctx context.Context, p Pix) (*Pix, error) {
+	return c.simulate(ctx, "/sim/pix", p)
+}
+
+func (c *Client) simulate(ctx context.Context, path string, in any) (*Pix, error) {
+	u, err := url.Parse(c.cfg.BaseURL)
+	if err != nil {
+		return nil, err
+	}
+	u.Path, u.RawQuery = path, ""
+	var body bytes.Buffer
+	if in != nil {
+		if err := json.NewEncoder(&body).Encode(in); err != nil {
+			return nil, err
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), &body)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.http.Do(req) // #nosec G704 -- the operator's configured PSP base URL
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		return nil, fmt.Errorf("apipix: simulated payment: HTTP %d", resp.StatusCode)
+	}
+	out := &Pix{}
+	return out, json.NewDecoder(resp.Body).Decode(out)
+}

@@ -15,16 +15,26 @@
         "v": { "const": 1 },
         "seq": { "type": "integer", "minimum": 0 },
         "prev": { "oneOf": [{ "$ref": "common.schema.json#/$defs/hex32" }, { "type": "null" }] },
-        "type": { "enum": ["session_start", "tap_started", "auth_result", "receipt_shown", "pix_static_shown", "cash_sale", "config_change", "attestation", "session_end"] },
+        "type": { "enum": ["session_start", "tap_started", "auth_result", "receipt_shown", "pix_static_shown", "cash_sale", "cash_sale_voided", "config_change", "attestation", "session_end"] },
         "payment_intent_id": { "$ref": "common.schema.json#/$defs/ulid" },
         "amount": { "$ref": "common.schema.json#/$defs/money" },
-        "result": { "enum": ["approved", "declined", "timeout", "canceled"] },
+        "result": { "enum": ["approved", "declined", "timeout", "canceled", "under_review"] },
+        "txid": { "type": "string", "pattern": "^[A-Za-z0-9]{1,25}$", "description": "Of the static Pix code the phone made; amount is what the code asks for." },
+        "voids": { "$ref": "common.schema.json#/$defs/hex32", "description": "The entry of the cash sale taken back." },
         "terminal_id": { "type": "string" },
         "stan": { "type": "string", "pattern": "^[0-9]{6}$" },
         "local_time": { "type": "string", "format": "date-time" },
         "app": { "type": "object", "required": ["version"], "properties": { "version": { "type": "string" }, "mpoc_sdk": { "type": "string" } } },
         "device_risk": { "type": "object", "properties": { "score_milli": { "type": "integer", "minimum": 0, "maximum": 1000 }, "model": { "type": "string" } } }
-      }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "type": { "const": "cash_sale" } } },
+          "then": { "required": ["amount"], "properties": { "amount": { "properties": { "value": { "minimum": 1 }, "currency": { "const": "BRL" }, "exponent": { "const": 2 } } } } }
+        },
+        { "if": { "properties": { "type": { "const": "pix_static_shown" } } }, "then": { "required": ["txid"] } },
+        { "if": { "properties": { "type": { "const": "cash_sale_voided" } } }, "then": { "required": ["voids"] } }
+      ]
     }
   }
 }

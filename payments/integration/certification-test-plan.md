@@ -25,7 +25,7 @@ These are the scenarios card hosts and PSPs ask an acquirer or receiving user to
 | C17 | No card data in logs | PAN, track 2, PIN block and EMV data masked in every dump | `TestDumpMasksCardData` | grep the logs | log sample |
 | C18 | EMV data | Only allowed tags forwarded in DE 55; the PAN tag never | `internal/emv` `TestFilterForDE55` | n/a | DE 55 dump |
 | C19 | Settlement report | Sales, refunds, chargebacks and reversals matched; interchange and scheme fees trued up; unmatched cash in suspense; a report posts once; a sale settles once | `internal/e2e` `TestOperations` (settlement report) | `platform recon-card` | recon run, journal |
-| C20 | Chargeback lifecycle | Merchant debited at intake (shortfall booked as owed and recovered); refunds refused while open; evidence and representment; won credits back; deadline accepts | `TestOperations` (disputes) | `platform disputes-import` | dispute record, journals, webhooks |
+| C20 | Chargeback lifecycle | Merchant debited at intake (shortfall booked as owed and recovered); refunds refused while open; evidence, documents and representment; money already refunded contested by itself; two reminders; at the deadline a draft is sent, or the dispute accepted; a win, whole or in part, credits back; the filing noted with the sponsor's reference | `TestOperations`, `TestDisputeEvidence`, `TestDisputeOfMoneyAlreadyReturned`, `TestDisputeDeadlines`, `TestHowDisputesEnd`, `TestDisputeFiles`, `TestFilingDisputes` | `platform disputes-import`, `disputes-list`, `dispute-show`, `dispute-filed` | dispute record, journals, webhooks |
 
 ## Pix (PSP homologation)
 
@@ -38,21 +38,26 @@ These are the scenarios card hosts and PSPs ask an acquirer or receiving user to
 | P5 | Webhook without a valid client certificate | Refused | `TestWebhookRequiresMutualTLS` | 401 |
 | P6 | Devolução | `PUT /pix/{e2eid}/devolucao/{id}` idempotent on `id`; over-refund refused; settles on the DEVOLVIDO webhook | `TestChargePayWebhookRefund`, `TestEndToEnd` | devolução JSON, journals |
 | P7 | Error responses | Problem details with `violacoes` surfaced to the caller | `TestProblemDetails` | error log |
-| P8 | Payout | Idempotent transfer; failed destination returns the money to the wallet | `TestTransfers`, `TestEndToEnd` | payout record, journals |
+| P8 | Payout | Idempotent transfer; failed destination returns the money to the wallet; a lost answer is found out, and nothing is paid twice | `TestTransfers`, `TestPayoutWithoutAnAnswer`, `TestEndToEnd` | payout record, journals |
 | P9 | Daily reconciliation | `GET /pix` for the day, paged; a Pix whose webhook was lost is credited once | `TestOperations` (Pix) | recon run |
 | P10 | MED return | A devolução with `natureza` `MED_FRAUDE` debits the merchant once and marks the payment refunded | `TestOperations` (MED) | journal, webhook |
+| P11 | Static code | A Pix to a shop's static code is credited to that shop once, with the code's `txid` in the notification or in `GET /pix`; one without a `txid` waits for operations, and comes back when they return it | `TestStaticPixCodes`, `TestUnidentifiedPix` | BR Code, pix JSON, journals |
 
 ## Platform-wide
 
 | # | Scenario | Automated test |
 |---|----------|----------------|
-| G1 | Ledger invariants L1–L5 after every flow | `internal/ledger` `TestSpecCatalogue`; `TestEndToEnd`; `platform verify-ledger` |
+| G1 | Ledger invariants L1–L9 after every flow, and an alert when one is violated | The end of every test in `internal/e2e`; `TestLedgerChecks`; `internal/ledger` `TestVerifyFindsDamage`, `TestSpecCatalogue`; `platform verify-ledger` |
 | G2 | Concurrent payouts cannot overdraw | `TestConcurrentDebitsNeverOverdraw` |
 | G3 | API idempotency keys (replay, in flight, reuse) | `TestEndToEnd` (idempotency) |
 | G4 | Webhook signatures (Standard Webhooks) | `internal/webhooks` `TestSpecVector`; `TestEndToEnd` |
 | G5 | Environment guards (no plain TCP or template dialects outside the sandbox; no software keys in production) | `internal/config` tests |
 | G6 | The real binaries together over sockets and mutual TLS | `go run ./cmd/smoke` (CI) |
-| G7 | Merchant status enforced (no payments or payouts unless active); revoked terminals and API keys refused; every change audited | `TestOperations` (lifecycle, revocation) |
+| G7 | Merchant status enforced (no payments or payouts unless active); revoked terminals, phones and API keys refused; every change audited | `TestOperations` (lifecycle, revocation), `TestStoppingAPhone`, `TestATerminalTakesItsPhoneAlong` |
 | G8 | Periodic jobs run on one replica at a time | `TestOperations` (jobs lease) |
 | G9 | Operator commands and `/metrics` against the real binaries | `go run ./cmd/smoke` (chargeback import, card and Pix reconciliation, scrape) |
 | G10 | Security controls: tenant isolation, scopes, input limits, rate limits, SSRF, sealed secrets, no card data in logs or columns, STAN reuse | `internal/e2e/security_test.go` ([security assessment](security-assessment.md)) |
+| G11 | What takes money out of a merchant is signed, by the partner's server or by a phone with somebody at it, and recorded with its signature | `TestAPartnersServerSignsWhatSendsMoneyOut`, `TestMoneyOutNeedsSomebodyAtThePhone`; `npm run check` (6g) |
+| G12 | A test sale through each site every minute, undone through the same site; one that fails is seen, one that works again too, and the books never hear of it | `TestTestSales`, `TestExchangeAtOneSite`, `TestTry` |
+| G13 | One sale can be followed from the API to the card host, the signer, the webhook and the relays, and no card number leaves with it | `TestASaleIsFollowed`, `TestFailuresAreAlwaysKept`, `TestNoCardNumberLeaves`; `go run ./cmd/smoke` |
+| G14 | A card sale typed on one phone of a shop is charged once, on another, whatever is lost between the two; what a stranger or a stopped phone says is not heard | `TestACardTakenOnAColleaguesPhone`, `TestMessageKeysOfAShopsPhones`; the apps' `ColleaguesTest(s)`, `RelaysTest(s)` and `testACardIsTakenOnAColleaguesPhone` against the sandbox |

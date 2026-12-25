@@ -1,0 +1,30 @@
+{
+  "about": "A secret key under a password (NIP-49). The first is the text's own example, the others were made with nostr-tools; npm run check opens them with it, and both apps with their own code.",
+  "secret": "3501454135014541350145413501453fefb02227e449e57cf4d3a3ce05378683",
+  "cases": [
+    {
+      "about": "the example of NIP-49",
+      "password": "nostr",
+      "log_n": 16,
+      "ncryptsec": "ncryptsec1qgg9947rlpvqu76pj5ecreduf9jxhselq2nae2kghhvd5g7dgjtcxfqtd67p9m0w57lspw8gsq6yphnm8623nsl8xn9j4jdzz84zm3frztj3z7s35vpzmqf6ksu8r89qk5z2zxfmu5gv8th8wclt0h4p"
+    },
+    {
+      "about": "a password that has to be normalized (NFKC), as NIP-49 spells it out",
+      "password": "\u212b\u2126\u1e9b\u0323",
+      "log_n": 8,
+      "ncryptsec": "ncryptsec1qgy0r4u5we530cyk92qysz2k6273dwtu5mrlrtwj8fam6xvwhdmnadlrk4a699tc9t3szmypl4agt4vpexg6t2qccrapr0t6k3gyat4klnf85tlpu7xdnxhlkr3s7y399tmg88pexpkcfj5cdqrdxh2s"
+    },
+    {
+      "about": "words with accents, typed as one letter each",
+      "password": "caf\u00e9 com p\u00e3o de queijo",
+      "log_n": 4,
+      "ncryptsec": "ncryptsec1qgzru9shx3d7pwlpw8hhq8f6lekka38vh6k80gjvn7ds7c2tmd5z535xegm4v4xgyxxsph326t9lge7k2dqkjlja867edglq4jc8847sruf70dm6cah7tq8j3t2fzf69mgxp8rc0j7ywwxgad5y8p2dv"
+    },
+    {
+      "about": "the same words, typed as letters and accents",
+      "password": "cafe\u0301 com pa\u0303o de queijo",
+      "log_n": 4,
+      "ncryptsec": "ncryptsec1qgzwd9wjh3w2jgn9yrz9ctfh3c0myjhz6smkrlv24z5kx0dpu80w7ws2hmxhc938c60s9q69w25e6mqmhk3u3ge9ex66pnv6xz3uxwevz0kmljwl8r7q6qfnnestv3h8jvgqrux0ql75w3ckuu2tkuq8"
+    }
+  ]
+}

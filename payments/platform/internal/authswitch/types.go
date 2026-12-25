@@ -44,6 +44,7 @@ type Card struct {
 	PANSequence string
 	EntryMode   string // DE 22, e.g. 071 contactless chip
 	EMVHex      string // DE 55 TLV, hex
+	AID         string // the application the reader selected, hex
 	PINBlockHex string // translated PIN block, hex
 	Funding     string // credit, debit, prepaid
 	Brand       string // visa, mastercard, elo, …
@@ -76,6 +77,8 @@ type Request struct {
 	// Routing inputs (03 §6): merchant discount and estimated interchange for this transaction.
 	MDRCents         int64
 	InterchangeCents int64
+
+	route, site string // a test sale's (Try): where it goes, and nowhere else
 }
 
 // Result of an authorization or a reversal.
@@ -94,6 +97,7 @@ type Result struct {
 	Replayed     bool // idempotent replay of an earlier request
 	SentAt       time.Time
 	CompletedAt  time.Time
+	Waited       time.Duration // for the card host: the rest of the time was the platform's own
 }
 
 // Record is the persisted authorization (no clear card data).
@@ -125,8 +129,12 @@ type Record struct {
 	AuthCode        string
 	NetworkTxnID    string
 	ReversedAmount  int64
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	// CVM is how the cardholder was verified (online_pin, or no_cvm); Chip what the chip signed. They are
+	// the evidence of a disputed sale: the switch only writes them.
+	CVM       string
+	Chip      map[string]string
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 // Reversal is a store-and-forward item: a 0400 (or, after MaxReversalAge, a 0420 advice)
@@ -161,9 +169,18 @@ type Store interface {
 	// Begin inserts rec. If (tenant, terminal, terminal STAN, local date) exists, it returns the existing record.
 	Begin(ctx context.Context, rec *Record) (existing *Record, err error)
 	MarkSent(ctx context.Context, authID, route, networkSTAN, rrn, de7 string) error
+	// Complete records the outcome of an authorization still open (received or sent). One that
+	// was closed meanwhile keeps its outcome: ErrNotFound.
 	Complete(ctx context.Context, authID string, status Status, rc, authCode, networkTxnID string) error
+	// TimeOut closes a sent authorization as timed out and queues its reversal, both or
+	// neither; ErrNotFound when it is no longer open.
+	TimeOut(ctx context.Context, authID string, r Reversal) error
+	// Unfinished lists authorizations still open that nothing touched for olderThan.
+	Unfinished(ctx context.Context, olderThan time.Duration, limit int) ([]Record, error)
 	Get(ctx context.Context, authID string) (*Record, error)
 	AddReversed(ctx context.Context, authID string, amount int64, status Status) error
+	// EnqueueReversal queues the reversal of an authorization and marks it reversal_pending, both
+	// or neither.
 	EnqueueReversal(ctx context.Context, r Reversal) error
 	DueReversals(ctx context.Context, now time.Time, limit int) ([]Reversal, error)
 	UpdateReversal(ctx context.Context, id int64, done bool, attempts int, next time.Time, lastErr string) error

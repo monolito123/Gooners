@@ -1,0 +1,33 @@
+/* The page behind a payment link (docs/02 §4.8). It builds on the receipt page's style (claim.css). */
+.card h1 { overflow-wrap: anywhere; }
+.card h2 { font-size: 18px; margin: 0 0 var(--space-xs); }
+.card .merchant { margin-bottom: var(--space-md); overflow-wrap: anywhere; }
+.card .who { margin: var(--space-xs) 0 0; }
+.test {
+  margin: 0 0 var(--space-md); padding: var(--space-sm) var(--space-md);
+  border: 1px solid var(--attention-text); border-radius: var(--radius-md); color: var(--attention-text); font-size: 14px;
+}
+.tick { color: var(--success-text); }
+a.button {
+  display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 var(--space-lg);
+  border: 1px solid var(--action-border); border-radius: var(--radius-md); color: var(--text-primary); font-weight: 600; text-decoration: none;
+}
+a.button.primary { background: var(--action-fill); color: var(--on-action); border-color: var(--action-fill); }
+a.button:focus-visible { outline: 3px solid var(--focus-ring); outline-offset: 2px; }
+.wide { width: 100%; min-height: var(--size-cta-height); }
+#pay > :last-child { margin-bottom: 0; }
+#pay:focus { outline: none; }
+
+/* On a phone the code is copied, not scanned: the button comes first. */
+.code { display: flex; flex-direction: column; gap: var(--space-md); }
+.code .qr { align-self: center; background: #FFFFFF; padding: var(--space-md); border-radius: var(--radius-md); line-height: 0; }
+.code .qr svg { width: min(240px, 60vw); height: auto; }
+.code .text {
+  margin: 0; padding: var(--space-md); border: 1px solid var(--border); border-radius: var(--radius-md);
+  max-height: 6.5em; overflow: auto; user-select: all; -webkit-user-select: all;
+}
+.how { margin: 0; padding-left: 1.3em; color: var(--text-secondary); font-size: 14px; }
+@media (min-width: 561px) {
+  .code .qr { order: -1; }
+}
+.left { font-weight: 400; color: var(--text-secondary); font-size: 14px; }

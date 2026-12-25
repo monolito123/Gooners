@@ -157,7 +157,7 @@ func (s *Service) ReconcileCardReport(ctx context.Context, tenantID, reportID st
 	if reportID == "" {
 		return nil, invalid("a report ID is required")
 	}
-	if err := s.ledger.EnsureAccount(ctx, ledger.Account{TenantID: tenantID, ID: ledger.AccReconSuspense, Code: "liability.recon_suspense", Currency: s.cfg.Currency, NormalSide: ledger.Credit, AllowNegative: true}); err != nil {
+	if err := s.suspenseAccount(ctx, tenantID); err != nil {
 		return nil, err
 	}
 	var done bool
@@ -293,9 +293,9 @@ func (s *Service) matchSettlementLine(ctx context.Context, tenantID, reportID st
 		return refundID, nil, nil
 	default: // chargeback, chargeback_reversal
 		var dpID string
-		var amount int64
+		var amount, recovered int64
 		var status string
-		err := s.pool.QueryRow(ctx, `SELECT id, amount, status FROM disputes WHERE tenant_id = $1 AND scheme = $2 AND network_case_id = $3`, tenantID, l.Brand, l.CaseID).Scan(&dpID, &amount, &status)
+		err := s.pool.QueryRow(ctx, `SELECT id, amount, recovered, status FROM disputes WHERE tenant_id = $1 AND scheme = $2 AND network_case_id = $3`, tenantID, l.Brand, l.CaseID).Scan(&dpID, &amount, &recovered, &status)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "", exc("unmatched_"+l.RecordType, "no dispute with case "+l.CaseID+"; import the chargeback notice, then allocate the suspense", nil, i64(l.Net)), nil
 		}
@@ -315,9 +315,9 @@ func (s *Service) matchSettlementLine(ctx context.Context, tenantID, reportID st
 		if status != DisputeWon {
 			return "", exc("unexpected_reversal", "the scheme reversed dispute "+dpID+" which is "+status+"; record the outcome, then allocate the suspense", nil, i64(l.Net)), nil
 		}
-		bal.add(ledger.SchemeReceivable(l.Brand), -amount)
-		if amount != l.Net {
-			return dpID, exc("amount_mismatch", "chargeback reversal "+dpID, i64(amount), i64(l.Net)), nil
+		bal.add(ledger.SchemeReceivable(l.Brand), -recovered)
+		if recovered != l.Net {
+			return dpID, exc("amount_mismatch", "chargeback reversal "+dpID, i64(recovered), i64(l.Net)), nil
 		}
 		return dpID, nil, nil
 	}
@@ -381,9 +381,10 @@ func (s *Service) unsettledCaptures(ctx context.Context, tenantID string, day ti
 }
 
 // ReconcilePix compares the Pix the PSP received on a business day (Brasília time) with the
-// ledger. Missed webhooks are healed by replaying the Pix through OnPix, which re-reads it
-// from the PSP and is idempotent; MED returns and refunds listed on each Pix are applied the
-// same way. What cannot be healed becomes an exception.
+// ledger. A Pix neither the webhook nor FindLostPix brought is healed by replaying it through
+// OnPix, which re-reads it from the PSP and is idempotent; MED returns and refunds listed on
+// each Pix are applied the same way. What cannot be healed becomes an exception. A Pix nobody can
+// place is no tenant's: OnPix keeps it in the platform's own books, and the summary counts it.
 func (s *Service) ReconcilePix(ctx context.Context, tenantID string, day time.Time) (*ReconRun, error) {
 	if s.pix == nil {
 		return nil, fmt.Errorf("%w: Pix PSP", ErrDisabled)
@@ -395,45 +396,64 @@ func (s *Service) ReconcilePix(ctx context.Context, tenantID string, day time.Ti
 		return nil, err
 	}
 	run := &ReconRun{ID: ids.New("rec"), Kind: "pix_daily", Source: start.Format("2006-01-02"), Date: start.Format("2006-01-02")}
-	var pspTotal, healedTotal int64
-	healed, unidentified := 0, 0
+	var pspTotal, healedTotal, returnedTotal int64
+	healed, returned, unidentified := 0, 0, 0
 	seen := map[string]bool{}
 	for _, p := range list {
 		amount, err := apipix.ParseValor(p.Valor)
 		if err != nil {
 			return nil, err
 		}
-		var piTenant, piID string
-		var expected int64
-		err = s.pool.QueryRow(ctx, `SELECT tenant_id::text, id, amount FROM payment_intents WHERE pix_txid = $1`, p.TxID).Scan(&piTenant, &piID, &expected)
-		if p.TxID == "" || errors.Is(err, pgx.ErrNoRows) {
-			unidentified++
-			run.Exceptions = append(run.Exceptions, ReconItem{Kind: "unidentified_pix", Reference: p.EndToEndID, Actual: i64(amount),
-				Detail: "received without a known txid: return it with a devolução or allocate it"})
-			continue
-		}
+		known, _, err := s.pixBooked(ctx, tenantID, p.EndToEndID)
 		if err != nil {
 			return nil, err
 		}
-		if piTenant != tenantID {
+		piTenant, piID, expected, err := s.pixPayment(ctx, p)
+		placed := err == nil
+		if !placed && !errors.Is(err, ErrNotFound) {
+			return nil, err
+		}
+		if placed && piTenant != tenantID {
 			continue // another tenant shares the PSP account; its own run covers it
 		}
-		seen[p.EndToEndID] = true
-		pspTotal += amount
-		var credited bool
-		if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM journals WHERE tenant_id = $1 AND idempotency_key = $2)`, tenantID, "pix:"+p.EndToEndID).Scan(&credited); err != nil {
-			return nil, err
+		if placed {
+			seen[p.EndToEndID] = true
+			pspTotal += amount
 		}
 		if err := s.OnPix(ctx, p); err != nil {
 			run.Exceptions = append(run.Exceptions, ReconItem{Kind: "replay_failed", Reference: p.EndToEndID, Actual: i64(amount), Detail: err.Error()})
 			continue
 		}
-		if !credited {
+		if !placed { // it paid no charge, and OnPix gave it to its shop or to operations
+			piTenant, piID, expected, err = s.pixPayment(ctx, p)
+			if errors.Is(err, ErrNotFound) {
+				unidentified++
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			if piTenant != tenantID {
+				continue
+			}
+			seen[p.EndToEndID] = true
+			pspTotal += amount
+		}
+		credited, sentBack, err := s.pixBooked(ctx, tenantID, p.EndToEndID)
+		if err != nil {
+			return nil, err
+		}
+		if sentBack { // nobody was waiting for it: no merchant was credited
+			returned++
+			returnedTotal += amount
+			continue
+		}
+		if credited && !known {
 			healed++
 			healedTotal += amount
 		}
-		if amount != expected {
-			run.Exceptions = append(run.Exceptions, ReconItem{Kind: "amount_mismatch", Reference: piID, Expected: i64(expected), Actual: i64(amount), Detail: "paid amount differs from the charge"})
+		if expected != nil && amount != *expected {
+			run.Exceptions = append(run.Exceptions, ReconItem{Kind: "amount_mismatch", Reference: piID, Expected: expected, Actual: i64(amount), Detail: "paid amount differs from the charge"})
 		}
 	}
 	// Credited in the ledger that day but not listed by the PSP.
@@ -441,27 +461,58 @@ func (s *Service) ReconcilePix(ctx context.Context, tenantID string, day time.Ti
 	if err != nil {
 		return nil, err
 	}
-	var notAtPSP []ReconItem
-	for rows.Next() {
-		var e2e, piID string
-		if err := rows.Scan(&e2e, &piID); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		if !seen[e2e] {
-			notAtPSP = append(notAtPSP, ReconItem{Kind: "not_at_psp", Reference: piID, Detail: "credited for " + e2e + " but the PSP does not list it for this day"})
-		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+	type credit struct{ e2e, piID string }
+	credits, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (credit, error) {
+		var c credit
+		return c, r.Scan(&c.e2e, &c.piID)
+	})
+	if err != nil {
 		return nil, err
 	}
-	run.Exceptions = append(run.Exceptions, notAtPSP...)
-	run.Summary = map[string]any{"psp_pix": len(list), "psp_total": pspTotal, "healed": healed, "healed_total": healedTotal, "unidentified": unidentified}
+	for _, c := range credits {
+		if seen[c.e2e] {
+			continue
+		}
+		// Paid before midnight and booked after it, unless the PSP does not know it at all.
+		if _, err := s.pix.GetPix(ctx, c.e2e); apipix.IsNotFound(err) {
+			run.Exceptions = append(run.Exceptions, ReconItem{Kind: "not_at_psp", Reference: c.piID, Detail: "credited for " + c.e2e + ", which the PSP does not know"})
+		} else if err != nil {
+			return nil, err
+		}
+	}
+	run.Summary = map[string]any{"psp_pix": len(list), "psp_total": pspTotal, "healed": healed, "healed_total": healedTotal, "returned": returned, "returned_total": returnedTotal, "unidentified": unidentified}
 	return run, s.saveRun(ctx, tenantID, run, start)
 }
 
+// pixPayment finds the payment a Pix belongs to: the one whose charge it was for, with the amount
+// that charge asked, or the sale it became without a charge.
+func (s *Service) pixPayment(ctx context.Context, p apipix.Pix) (tenantID, id string, asked *int64, err error) {
+	err = s.pool.QueryRow(ctx, `SELECT tenant_id::text, id, CASE WHEN pix_txid IS NOT NULL THEN amount END FROM payment_intents WHERE pix_txid = $1 OR pix_e2e = $2`, p.TxID, p.EndToEndID).
+		Scan(&tenantID, &id, &asked)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = ErrNotFound
+	}
+	return tenantID, id, asked, err
+}
+
+// pixBooked says what became of a Pix here: credited to a merchant, or sent back to its payer.
+func (s *Service) pixBooked(ctx context.Context, tenantID, e2e string) (credited, sentBack bool, err error) {
+	err = s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM journals WHERE tenant_id = $1 AND idempotency_key = 'pix:' || $2::text), EXISTS (SELECT 1 FROM pix_returns WHERE end_to_end_id = $2)`,
+		tenantID, e2e).Scan(&credited, &sentBack)
+	return credited, sentBack, err
+}
+
+// suspenseAccount opens the account that holds cash nobody could match yet.
+func (s *Service) suspenseAccount(ctx context.Context, tenantID string) error {
+	return s.ledger.EnsureAccount(ctx, ledger.Account{TenantID: tenantID, ID: ledger.AccReconSuspense, Code: "liability.recon_suspense", Currency: s.cfg.Currency, NormalSide: ledger.Credit, AllowNegative: true})
+}
+
 func (s *Service) saveRun(ctx context.Context, tenantID string, run *ReconRun, day time.Time) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error { return saveRun(ctx, tx, tenantID, run, day) })
+}
+
+// saveRun records a reconciliation and raises its exceptions, in tx.
+func saveRun(ctx context.Context, tx pgx.Tx, tenantID string, run *ReconRun, day time.Time) error {
 	run.Status = "balanced"
 	if len(run.Exceptions) > 0 {
 		run.Status = "exceptions"
@@ -470,22 +521,20 @@ func (s *Service) saveRun(ctx context.Context, tenantID string, run *ReconRun, d
 		run.Exceptions = []ReconItem{}
 	}
 	sum, _ := json.Marshal(run.Summary)
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `INSERT INTO recon_runs (id, tenant_id, kind, source, business_date, status, summary) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-			run.ID, tenantID, run.Kind, run.Source, day, run.Status, sum); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO recon_runs (id, tenant_id, kind, source, business_date, status, summary) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+		run.ID, tenantID, run.Kind, run.Source, day, run.Status, sum); err != nil {
+		return err
+	}
+	for _, e := range run.Exceptions {
+		d, _ := json.Marshal(map[string]string{"detail": e.Detail})
+		// An exception still open from an earlier run is not raised twice.
+		if _, err := tx.Exec(ctx, `INSERT INTO recon_exceptions (run_id, tenant_id, kind, reference, expected, actual, detail)
+			SELECT $1, $2, $3, $4, $5, $6, $7 WHERE NOT EXISTS (SELECT 1 FROM recon_exceptions WHERE tenant_id = $2 AND kind = $3 AND reference = $4 AND resolved_at IS NULL)`,
+			run.ID, tenantID, e.Kind, e.Reference, e.Expected, e.Actual, d); err != nil {
 			return err
 		}
-		for _, e := range run.Exceptions {
-			d, _ := json.Marshal(map[string]string{"detail": e.Detail})
-			// An exception still open from an earlier run is not raised twice.
-			if _, err := tx.Exec(ctx, `INSERT INTO recon_exceptions (run_id, tenant_id, kind, reference, expected, actual, detail)
-				SELECT $1, $2, $3, $4, $5, $6, $7 WHERE NOT EXISTS (SELECT 1 FROM recon_exceptions WHERE tenant_id = $2 AND kind = $3 AND reference = $4 AND resolved_at IS NULL)`,
-				run.ID, tenantID, e.Kind, e.Reference, e.Expected, e.Actual, d); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	}
+	return nil
 }
 
 // ResolveException closes a reconciliation exception with the operator's explanation.
@@ -523,8 +572,12 @@ func (s *Service) AllocateSuspense(ctx context.Context, tenantID string, amount 
 	if amount < 0 {
 		ps = ledger.Reverse([]ledger.Posting{{Account: ledger.AccReconSuspense, Direction: ledger.Debit, Amount: -amount}, {Account: account, Direction: ledger.Credit, Amount: -amount}})
 	}
-	if strings.HasPrefix(account, "liability.merchant_wallet.") && amount > 0 {
-		ps = append(ps, ledger.SafeguardTopup(amount)...) // new client money is safeguarded at once
+	if strings.HasPrefix(account, "liability.merchant_wallet.") {
+		if amount > 0 {
+			ps = append(ps, ledger.SafeguardTopup(amount)...) // new client money is safeguarded at once
+		} else {
+			ps = append(ps, ledger.SafeguardRelease(-amount)...)
+		}
 	}
 	if err := s.post(ctx, tenantID, ids.New("alloc"), "suspense_allocation", reason, ps); err != nil {
 		return err

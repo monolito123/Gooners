@@ -19,14 +19,14 @@ flowchart TB
     AUI["Compose UI + design system"]
     AMPOC["MPoC SDK (licensed): NFC kernel, PIN on glass, A&M"]
     AKEY["Keystore / StrongBox"]
-    AWM["WorkManager + Room"]
+    AWM["App-private files: journal, open sales"]
   end
   subgraph iOS["iOS app (Swift, SwiftUI)"]
     IUI["SwiftUI + design system"]
     ITTP["ProximityReader (Tap to Pay on iPhone)"]
     IBLE["CoreBluetooth mPOS reader SDK"]
     ISE["Secure Enclave + App Attest"]
-    IBG["BGTaskScheduler + SwiftData"]
+    IBG["App-private files: journal, open sales"]
   end
   VEC --> KCORE
   VEC --> SCORE
@@ -36,7 +36,7 @@ flowchart TB
 
 **Decision: native UI, native cores, one behaviour.** Payment UI is platform-specific by nature (NFC on Android, ProximityReader on iOS), and both design systems need native feel and accessibility. The parts that must behave *identically* (Nostr event bytes, signatures, NIP-98 logins, DPoP proofs, device lists, money formatting, BR Code checks) are written once per platform and held identical by tests: the Go platform generates [`mobile/conformance/vectors.json`](../mobile/conformance/vectors.json) (`go run ./cmd/conformance`), and the Kotlin core, the Swift package and the JavaScript spec checker all reproduce it byte for byte, along with every signed event in [`nostr/examples/`](../nostr/examples). Both cores also run the whole app protocol against a live sandbox in CI.
 
-The first version of this module put that code in Kotlin Multiplatform. The apps built so far ([`mobile/`](../mobile)) use a native core per platform instead, for three reasons: the iOS core must call CryptoKit and the Secure Enclave directly, which is simpler from Swift than through a Kotlin/Native framework; the shared logic is small (about a thousand lines per platform) next to the platform code around it; and a vector file checked by three languages catches more drift than one shared implementation would. Revisit Kotlin Multiplatform when the offline outbox and journal chain (§2.5) land, since that logic is larger and stateful.
+The first version of this module put that code in Kotlin Multiplatform. The apps built so far ([`mobile/`](../mobile)) use a native core per platform instead, for three reasons: the iOS core must call CryptoKit and the Secure Enclave directly, which is simpler from Swift than through a Kotlin/Native framework; the shared logic is small (about a thousand lines per platform) next to the platform code around it; and a vector file checked by three languages catches more drift than one shared implementation would. The journal's chain (§2.5) was the case to reconsider this for, being larger and stateful. It came to about 150 lines per platform, and both cores reproduce the signed examples from the same vectors, so the decision stands.
 
 ---
 
@@ -50,8 +50,8 @@ The first version of this module put that code in Kotlin Multiplatform. The apps
 | UI | Jetpack Compose, Material 3 with custom tokens ([06](06-design-system.md)) | One-activity architecture, type-safe navigation |
 | State | Unidirectional: `ViewModel` → `StateFlow<UiState>`, intents in | Every screen state is a sealed type that can be tested |
 | DI | Hilt | |
-| Persistence | Room (outbox, receipts, journal), DataStore (preferences) | SQLCipher-free: sensitive rows are encrypted with a Keystore AES key at field level |
-| Background | WorkManager (expedited for the outbox) | Survives process death and reboots |
+| Persistence | App-private JSON files, written atomically: the journal, the sales under way, and one per day for past sales and statements (§2.5); `SharedPreferences` for settings; the Keystore for what is secret (§2.6) | None of them holds a secret or a card number, and backups are off. A month is read a day at a time, so files do, and a database (Room) would be one more library |
+| Background | None. What waits is sent at the next login (§2.5) | Nothing that protects money may depend on background time: the platform reverses, asks again and settles by itself |
 | Network | OkHttp 5 with an mTLS client key held in Android Keystore, certificate pinning, HTTP/2 | The terminal certificate key never leaves the TEE / StrongBox |
 | Serialization | kotlinx.serialization | Canonical JSON for Nostr is done in the shared core |
 | Card acceptance | **Licensed PCI MPoC SDK** (EMV contactless kernels, PIN on glass, attestation and monitoring backend) | ADR-03: build in-house only when volume pays for kernel certification and MPoC evaluation |
@@ -75,13 +75,16 @@ flowchart LR
   fpayout --> data
   fonb --> data
   data --> network[":core:network (mTLS, pinning)"]
-  data --> db[":core:database (Room)"]
   data --> shared[":core (protocol core, conformance-tested)"]
   acceptance --> security[":core:security (Keystore, Play Integrity)"]
   network --> security
 ```
 
+Today the app is two modules: `:app` (screens, Keystore, readers) and `:core` (the protocol, pure Kotlin, tested on the JVM). The graph is where to split them once the MPoC SDK arrives.
+
 The MPoC SDK is reachable **only** from `:core:acceptance`, behind an interface. Feature modules never see card data or SDK types, which keeps the PCI-relevant surface in one auditable module.
+
+**What the reference app builds.** The seam, in [`android/core`](../mobile/android/core) package `mpoc`: an `MpocSdk` interface (read a card for an amount and application; failures as reasons, each with the cashier's sentence), an `MpocCardReader` that forwards the SDK's blob only in a format the platform decrypts (`dukpt-tdes-cbc-tlv-v1` or `dukpt-aes128-cbc-tlv-v1`, [02 §4.5](02-api-reference.md#45-post-v1terminalauthorizations-card-present-cde)), and an `MpocSdkProvider` the app finds through `ServiceLoader`, so the vendor's SDK arrives as a module of its own in the builds that carry it. The sandbox has an emulated SDK that encrypts test cards under TDES DUKPT (ANSI X9.24-1), checked against the platform's own vectors, so the readers' real format runs end to end. `MpocSdk.product` names the SDK and its version (`acme-mpoc/2.3.1`), which is what the kill switch stops (§2.4). Asked for the PIN (`MpocRequest.pin`), the SDK returns a PIN block under the same transaction's PIN key, which the reader forwards beside the card data (§2.3). The vendor's module is not built: it comes with the MPoC contract.
 
 ### 2.3 Checkout state machine
 
@@ -89,18 +92,37 @@ The MPoC SDK is reachable **only** from `:core:acceptance`, behind an interface.
 stateDiagram-v2
   [*] --> Entering
   Entering --> Method: tap "Cobrar"
-  Method --> WaitingForCard: Crédito / Débito
-  Method --> PixQr: Pix
+  Method --> Preparing: tap a method
+  Preparing --> WaitingForCard: Crédito / Débito
+  Preparing --> PixQr: Pix
   WaitingForCard --> Reading: card in field
   Reading --> Authorizing: kernel done (≤ 500 ms)
   Reading --> WaitingForCard: read error, "aproxime de novo"
-  Authorizing --> PinEntry: pin_required
-  PinEntry --> Authorizing: PIN captured (MPoC PIN on glass)
+  Authorizing --> PinEntry: pin_required (a new intent)
+  PinEntry --> Authorizing: card tapped again, PIN captured (MPoC PIN on glass)
   Authorizing --> Approved: approved
   Authorizing --> Declined: declined
   Authorizing --> Retry: timeout (reversal queued)
   Retry --> WaitingForCard
+  Authorizing --> Checking: no answer
+  Checking --> Approved: the sale had passed
+  Checking --> Declined: it failed, or never arrived
+  Checking --> Entering: "Nova venda" after 20 s, followed on the keypad
   PixQr --> Approved: Pix notification
+  PixQr --> Entering: "Cancelar" (the charge is canceled)
+  Preparing --> StaticQr: Pix, and the platform does not answer (§2.5)
+  StaticQr --> Approved: the Pix came
+  StaticQr --> Entering: "Vi o Pix feito" or "Não pagou", looked for all the same
+  Method --> Approved: Dinheiro ("Venda anotada")
+  Preparing --> Handed: a card, on another phone of the shop (§2.11)
+  Handed --> Approved: it was approved there
+  Handed --> Declined: declined there, or not taken
+  Handed --> Entering: "Cancelar" (the charge is canceled)
+  Preparing --> CryptoQr: Cripto
+  CryptoQr --> Arriving: the transfer was seen
+  CryptoQr --> Entering: "Cancelar" (the charge is canceled)
+  Arriving --> Approved: confirmed and sold for reais
+  Arriving --> Entering: "Nova venda", followed on the keypad
   Approved --> Entering: next sale (auto after 4 s)
   Declined --> Method: try another method
 ```
@@ -110,7 +132,7 @@ stateDiagram-v2
 sealed interface CheckoutUiState {
     data class Entering(val amount: Money = Money.zero()) : CheckoutUiState
     data class Method(val amount: Money) : CheckoutUiState
-    data class WaitingForCard(val amount: Money, val application: EmvApplication, val antenna: AntennaHint?) : CheckoutUiState
+    data class WaitingForCard(val amount: Money, val application: EmvApplication) : CheckoutUiState
     data class Reading(val amount: Money) : CheckoutUiState
     data class Authorizing(val amount: Money) : CheckoutUiState
     data class PinEntry(val amount: Money, val attemptsLeft: Int) : CheckoutUiState
@@ -136,14 +158,14 @@ class CheckoutViewModel @Inject constructor(
 
     fun onCardMethod(amount: Money, application: EmvApplication) = viewModelScope.launch {
         val intent = payments.createCardPresentIntent(amount)
-        _state.value = CheckoutUiState.WaitingForCard(amount, application, acceptance.antennaHint())
+        _state.value = CheckoutUiState.WaitingForCard(amount, application)
         journal.append(JournalEntry.TapStarted(intent.id, amount))
 
         acceptance.read(amount, application).collect { event ->
             when (event) {
                 is ReadEvent.CardDetected -> _state.value = CheckoutUiState.Reading(amount)
                 is ReadEvent.Completed -> authorize(intent, amount, event.encrypted)
-                is ReadEvent.RetryableError -> _state.value = CheckoutUiState.WaitingForCard(amount, application, acceptance.antennaHint())
+                is ReadEvent.RetryableError -> _state.value = CheckoutUiState.WaitingForCard(amount, application)
             }
         }
     }
@@ -165,23 +187,41 @@ class CheckoutViewModel @Inject constructor(
 }
 ```
 
+**When the answer never comes.** Built, in both cores (`CheckoutController` and `OpenSales`), with the same tests. A lost answer is neither a sale nor a refusal, and a cashier who taps again on a guess may charge the customer twice. So the app never guesses:
+
+- **Written down first.** A sale goes to the phone's disk before its card is sent or its QR code is asked for. It leaves the disk once the cashier has seen how it ended.
+- **Asked, not assumed.** After a lost connection or an error the app shows "Conferindo a venda…" and reads the payment every 2 seconds until it has ended ([02 §4.5](02-api-reference.md#45-post-v1terminalauthorizations-card-present-cde)). An approval is shown as the approval it was, and stays until the cashier has read it. A failure is shown in the platform's words. A payment its card never reached is canceled, so that nothing still on its way charges anybody.
+- **The counter goes on.** After 20 seconds without an answer the screen says that nobody knows yet, and offers "Nova venda". The sale becomes a card above the keypad. The app keeps asking, at most every 15 seconds and also after a restart, and puts the result there: "Ver venda" opens it, to hand over the receipt or to cancel.
+- **A QR code outlasts the connection.** The customer pays with their own phone, so the code stays, with a line that says so. "Cancelar" reaches the platform at once, or as soon as there is a connection, and money that still arrives goes back to the customer ([02 §4.4](02-api-reference.md#44-pix)).
+- **Crypto on its way.** Once the platform has seen the customer's transfer, the QR code goes away, so nobody pays it twice, and the screen waits: "Aguardando a rede" until the network confirms it, "Pagamento recebido" while the coins are sold ([02 §11.1](02-api-reference.md#111-a-payment-in-crypto)). It tells the cashier to hand the goods over only after the confirmation. "Nova venda" moves the sale to the keypad, where its card says how it ended. A payment compliance holds may take days, so the app says so and leaves it to Vendas.
+- **An exchange that does not answer.** A conversion without an outcome reads "Em processamento", and the app asks about it every 5 seconds until it reads bought, sold in part or not done ([09 §2.1](09-digital-assets-international-b3.md#21-when-a-venue-does-not-answer)). An order at B3 says in the list whether it is under way, settles on a day or was not executed.
+- **Asked twice is done once.** "Cancelar venda", a payout, a conversion and the creation of a QR code keep their `Idempotency-Key` until the platform has answered, so "Tente de novo" is the same request. "Cancelar venda" reverses a card sale on its day and refunds it afterwards.
+- **No surprise fingerprint.** An expired session is renewed, for which the phone asks for a finger or a face, only for the sale on screen or when the cashier taps "Conferir agora". What runs in the background never asks.
+- **One tap, one sale.** The sheet gives way to "Preparando a venda…" at the first tap, so a second one starts nothing.
+- **The receipt after the tick.** The platform says that a sale is paid a moment before it has signed the receipt. A phone that reads the payment in that moment shows the approval at once, and the customer's code appears as soon as it is signed.
+
+What the counter sells when the platform does not answer at all is in §2.5.
+
 ### 2.4 Attestation and device integrity
 
 Tap-to-phone on a consumer phone is safe only if the platform can tell, continuously, that the phone and app are genuine. Three layers, all checked server-side:
 
 | Layer | Signal | Checked | Failure action |
 |-------|--------|---------|----------------|
-| Hardware key attestation | Terminal mTLS key generated in StrongBox (or TEE) with a server challenge. The certificate chain proves hardware residence, a locked bootloader, verified boot state, the OS patch level and the app's signing certificate digest | At terminal registration and every certificate renewal (30 days) | Refuse the certificate |
-| Play Integrity | Device recognition (`MEETS_STRONG_INTEGRITY` preferred, `MEETS_DEVICE_INTEGRITY` minimum), app recognition, licensing | At session start and every 15 minutes. A fresh token travels with each authorization | Block tap-to-phone and offer Pix and payment links |
+| Hardware key attestation | Terminal mTLS key generated in StrongBox (or TEE) with the terminal's challenge, SHA-256("goonerspay/v1/terminal-key:" + terminal ID). The certificate chain proves hardware residence, a locked bootloader, verified boot state, the OS patch level and the app's signing certificate digest | At terminal registration and every certificate renewal (30 days) | Refuse the certificate |
+| Play Integrity | Device recognition (`MEETS_STRONG_INTEGRITY` with `PLAY_INTEGRITY_STRONG`, `MEETS_DEVICE_INTEGRITY` minimum), app recognition and signing certificate, licensing | With each card sale: a standard request whose `requestHash` is the SHA-256 of the authorization's body, decoded by Google on the platform | Refuse the sale (`403 integrity_refused`) and offer Pix and payment links |
 | MPoC SDK attestation and monitoring | Runtime protections (hooking, debugger, emulator, overlay and accessibility abuse, screen recording), SDK integrity, kernel integrity | Continuously by the SDK and its attestation-and-monitoring backend | SDK stops accepting cards. The platform disables the terminal |
 
+The app prepares Play's token provider at login, with the Google Cloud project number linked to it in the Play Console (`-Pgoonerspay.playCloudProject`). Just before each card authorization it asks for a token over that body and sends it in `Play-Integrity-Token`. A stale provider is prepared again once. A phone that cannot get a token (no Play services, a build Play did not install) sends none, and a platform that requires one refuses the sale.
+
 ```kotlin
-// :core:security — terminal key with hardware attestation (StrongBox when present)
+// app/…/security/TerminalCertificates.kt — terminal key with hardware attestation (StrongBox when present)
 fun generateTerminalKey(challenge: ByteArray): List<X509Certificate> {
     fun spec(strongBox: Boolean) = KeyGenParameterSpec.Builder(TERMINAL_KEY_ALIAS, KeyProperties.PURPOSE_SIGN)
         .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
-        .setDigests(KeyProperties.DIGEST_SHA256)
-        .setAttestationChallenge(challenge)          // server nonce, single use
+        // NONE: TLS hands the Keystore the handshake's digest to sign; SHA-256 signs the CSR
+        .setDigests(KeyProperties.DIGEST_NONE, KeyProperties.DIGEST_SHA256)
+        .setAttestationChallenge(challenge)          // SHA-256("goonerspay/v1/terminal-key:" + terminal ID)
         .setIsStrongBoxBacked(strongBox)
         .build()
 
@@ -198,98 +238,63 @@ fun generateTerminalKey(challenge: ByteArray): List<X509Certificate> {
 }
 ```
 
-The server verifies the chain up to Google's attestation roots, checks the revocation list Google publishes, parses the attestation extension, and enforces policy: `attestationSecurityLevel ≥ TRUSTED_ENVIRONMENT`, `verifiedBootState = VERIFIED`, `deviceLocked = true`, OS patch level no older than 12 months, the expected package name and signing digest.
+The app sends the chain with the key's CSR to `POST /v1/terminals/{id}/certificate` ([02 §8.4](02-api-reference.md#84-post-v1terminals)), and the platform's terminal CA signs the 30-day client certificate only for the attested key. The server verifies the chain up to Google's attestation roots, checks the revocation list Google publishes, parses the attestation extension, and enforces policy: `attestationSecurityLevel ≥ TRUSTED_ENVIRONMENT`, `verifiedBootState = VERIFIED`, `deviceLocked = true`, OS patch level no older than 12 months, the expected package name and signing digest.
+
+The app asks for the first certificate with its session right after login, and keeps it with the key's alias. The response names the terminal host (`terminal_url`). From then on card sales go there over mutual TLS, presenting the key through an `X509ExtendedKeyManager`, and carry no session; Play Integrity still comes with each one. Every six hours while it runs, the app checks the certificate. Once a third of its 30 days is left, it renews over the same mutual-TLS connection; the certificate it replaces keeps working until the new one is first presented. A certificate that expired anyway stops being used, and the next round asks with the session again.
+
+On an iPhone the terminal key is a Secure Enclave key kept in the keychain (`kSecAttrTokenIDSecureEnclave`, `privateKeyUsage`, this device only). The issued certificate joins it there, the two form the identity URLSession presents to the terminal host, and the flow is the same. Apple attests no key outside App Attest and managed devices, so the platform cannot check where an iPhone's terminal key lives: the App Attest assertion that still signs each card sale is what ties it to the genuine app.
 
 **App hardening.** `FLAG_SECURE` on every payment and PIN screen; `filterTouchesWhenObscured` against tapjacking; R8 with obfuscation; no WebViews in the payment flow; pinned TLS; and a server-driven **kill switch** by app and SDK version, which MPoC requires so a compromised version can be stopped within minutes.
 
+**The kill switch.** Built. The app sends its build number and its card SDK's name and version with every request, and one operator can stop any range of versions from the back-office or the command line ([runbook §4.16](../integration/operations-runbook.md#416-stopping-a-compromised-version)): card sales only, or the whole app until it is updated. The server enforces it within 15 seconds, on sessions and on the terminal's mutual TLS ([02 §3.3](02-api-reference.md#33-what-a-phone-runs-and-stopped-versions)). The app then hides nothing: the method sheet says card sales are off and why Pix still works, or an update screen opens the store. A sale already under way can still be followed and canceled.
+
 ### 2.5 Offline-first queue and Nostr sync
 
-Signed journal entries, queued receipts and outgoing notifications go to a Room outbox first, then to relays. An event is "published" when **two relays** have acknowledged it with NIP-01 `OK true`.
+The phone has one thing to say that must survive a lost connection, a closed app and a restart: its signed journal ([03 §7.1](03-nostr-layer.md#71-hash-chained-journal)). Receipts, statements and messages go the other way, from the platform to the relays ([03 §8.3](03-nostr-layer.md#83-durability-model)).
 
 ```mermaid
 sequenceDiagram
-  participant VM as ViewModel / TerminalJournal
-  participant DB as Room outbox
-  participant WM as WorkManager
-  participant RP as Relay pool
-  participant R1 as relay.goonerspay.example
-  participant R2 as relay2.goonerspay.example
-  VM->>VM: Build 7714 (seq, prev) and sign with the device key
-  VM->>DB: INSERT (event id, seq, gift wraps)
-  VM->>WM: enqueueUniqueWork("nostr-outbox", APPEND_OR_REPLACE)
-  Note over WM: Runs when the network is available (expedited if quota allows)
-  WM->>DB: next batch ORDER BY seq
-  WM->>RP: publish wraps
-  RP->>R1: ["EVENT", wrap]
-  RP->>R2: ["EVENT", wrap]
-  R1-->>RP: ["OK", id, true, ""]
-  R2-->>RP: ["OK", id, true, ""]
-  RP-->>WM: acks = 2
-  WM->>DB: mark published
+  participant VM as Checkout
+  participant J as Journal (app-private file)
+  participant K as Keystore
+  participant P as Platform
+  VM->>J: append(tap_started), append(auth_result)
+  Note over J: Next seq, prev = the last entry's ID.<br/>The ID needs only the public key, so the chain<br/>grows while the device key stays locked
+  Note over VM,K: Next login (biometrics or screen lock)
+  J->>K: signPending: every unsigned entry
+  J->>P: POST /v1/terminal/journal, up to 500 entries in seq order
+  P-->>J: head, missing ranges, forks
+  J->>J: Mark as accepted, except what is missing
 ```
 
-```kotlin
-// :core:database
-@Entity(tableName = "outbox", indices = [Index(value = ["seq"], unique = true)])
-data class OutboxItem(
-    @PrimaryKey val eventId: String,      // inner event id: idempotency key for every retry
-    val seq: Long,                        // journal sequence: publish order
-    val kind: Int,
-    val wrapsJson: String,                // one gift wrap per recipient
-    val createdAt: Long,
-    val acks: Int = 0,
-)
+- **Signing in batches.** The device key opens for 30 seconds of the user's presence (§2.6). Asking for it at every sale would mean a fingerprint per customer, so entries are signed at the next login, which happens several times a day.
+- **Order.** Entries are sent in `seq` order and the platform answers with the ranges it still lacks. The phone keeps the last 1,000 accepted entries to send them again. An entry already stored changes nothing.
+- **HTTPS, not relays.** The platform is the journal's only reader that has to have it, and its answer (gaps, forks) is needed at once, so the entries go to it directly, inside the session. The wraps of [03 §7.1](03-nostr-layer.md#71-hash-chained-journal) stay the format for a merchant who wants to keep the journal elsewhere.
+- **A second history.** Two different entries with one `seq` prove a cloned or altered phone. The platform keeps both, stops the terminal and takes no more payouts from the phone until it is paired again; the app says so ("o diário do aparelho foi duplicado").
+- **Sales under way** are kept in a file of their own, so an app that was closed in the middle of a sale asks what became of it when it opens again (§2.3).
+- **Written first.** An entry counts once it is on the disk. When the phone cannot write it, the cashier is told so, and nothing was sold.
 
-@Dao
-interface OutboxDao {
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun enqueue(item: OutboxItem)
+**Selling while the platform does not answer.** Built in both apps, with the same tests. [03 §7.2](03-nostr-layer.md#72-what-works-offline) says what can work without a connection at all; this is how the phone does it:
 
-    @Query("SELECT * FROM outbox WHERE acks < 2 ORDER BY seq LIMIT :limit")
-    suspend fun nextBatch(limit: Int): List<OutboxItem>
+- **The app opens.** It asks for the finger or the face as always, waits at most 15 seconds for the login, and then goes on to the keypad without a session. Only silence does that, or an error of the platform's own (HTTP 500 and above). A platform that answers "this phone is not on the list" is obeyed.
+- **What is on the sheet.** Without a session, cards and crypto leave the sheet, and Pix and "Dinheiro" stay.
+- **A Pix code of the phone's own.** The phone gives the platform 8 seconds for each answer. Then it draws a static code itself ([02 §8.9](02-api-reference.md#89-get-v1merchantsidpix-code)): the platform's key, the shop's name, the amount, and a `txid` that begins with the shop's prefix and ends in 10 random characters. It keeps what it needs for that from its last session. A refusal is an answer too, so it leads to no code.
+- **The cashier confirms it.** The phone cannot see such a Pix arrive. The screen says what to check on the customer's phone, not on a photo: a Pix made and not just scheduled, for the right amount, at this time of day. "Vi o Pix feito" goes on to the next sale and "Não pagou" puts the code away. The phone looks for the payment by its `txid` in both cases, ever less often, and the keypad says when it has come. If the customer paid another amount, it says so.
+- **A Pix that does not come.** After 10 minutes the keypad says that the customer may only have scheduled it. After a day the phone stops looking. Money that comes later is still the shop's, and stands in Vendas ([02 §4.4](02-api-reference.md#44-pix)).
+- **Cash.** A sale in cash is an entry in the journal, `cash_sale`. "Desfazer" adds another, `cash_sale_voided`. *Dinheiro* lists the day's cash on this phone, and the totals count both what the platform has heard of and what still waits here. A phone about to be unpaired says how much cash the platform has not received.
+- **Saying so.** One card says that the platform does not answer and what goes on without it. "Conectar" logs in, and asks for the finger only once the platform is there. While it is silent, the app asks for a sign of life every 15 seconds (`GET /healthz`), as long as it is on screen.
 
-    @Query("UPDATE outbox SET acks = :acks WHERE eventId = :eventId")
-    suspend fun markAcked(eventId: String, acks: Int)
-}
+**Past sales and statements on the phone.** Built in both apps, with the same tests (`Records.kt`, `Records.swift`). "Vendas por dia" in Dinheiro opens today's sales, and from there the 30 days before, one after another. A sale opens on what became of it and on its receipt's code, for a customer who comes back. Without a connection the page shows what the phone keeps, and a line says from when that is.
 
-// :core:data
-@HiltWorker
-class NostrOutboxWorker @AssistedInject constructor(
-    @Assisted context: Context,
-    @Assisted params: WorkerParameters,
-    private val outbox: OutboxDao,
-    private val relays: RelayPool,
-) : CoroutineWorker(context, params) {
+- **How they get there.** After every login, about every 15 minutes while the app is open, and whenever Dinheiro opens: today's sales again, the statements that came out, and each past day once, from 01:00 of the next day on, when nothing is added to it any more. One request follows another and the newest day comes first, so a new phone has its month after a few seconds, and an interrupted one goes on where it stopped. None of it asks for a finger. A refund of an older sale shows when its day is asked for again ("Atualizar").
+- **What this phone sells** is there at once, before the platform is asked, and stays there even if the platform's list should lack it.
+- **Compared with the statements.** The phone looks for each of its own sales in the statements, by receipt and amount ([03 §9](03-nostr-layer.md#9-cross-node-reconciliation)). When the statements of its day and of the next are out and it is in neither, Dinheiro says so right under the balance, with the amount and the day, and marks the sale in its list. A statement that fails a check is named there too. The warning goes away when the sale turns up in a later statement.
+- **What is kept.** A payment as the API gives it: amount, state, method, a card's brand and last four digits, the link of its receipt, never a card number. The files are the app's own and in no backup. The phone deletes them after 31 days, when it is unpaired, and when it learns that it was stopped. An app that is never opened again keeps what it has, behind the phone's lock and its encryption.
+- **Cash** is in the journal and not in this list. A line under it says how much cash this phone took that day.
 
-    override suspend fun doWork(): Result {
-        val deadline = TimeSource.Monotonic.markNow() + 8.minutes   // stay well inside the 10-minute limit
-        while (deadline.hasNotPassedNow()) {
-            val batch = outbox.nextBatch(limit = 50)
-            if (batch.isEmpty()) return Result.success()
-            for (item in batch) {                      // strictly in seq order: no skipping ahead
-                val acks = relays.publishAll(item.wrapsJson, timeout = 5.seconds)
-                if (acks < 2) return Result.retry()    // exponential backoff from the request
-                outbox.markAcked(item.eventId, acks)
-            }
-        }
-        return Result.retry()
-    }
+**The code on the counter.** *Ajustes* shows the shop's code without an amount, to print or to copy. It is the console's code, on the same page. Whoever pays it types the amount, and each Pix becomes a sale on every phone of the shop.
 
-    override suspend fun getForegroundInfo(): ForegroundInfo =
-        ForegroundInfo(NOTIFICATION_ID, syncNotification(applicationContext))  // needed for expedited work below Android 12
-}
-
-fun scheduleOutbox(context: Context) {
-    val request = OneTimeWorkRequestBuilder<NostrOutboxWorker>()
-        .setConstraints(Constraints(requiredNetworkType = NetworkType.CONNECTED))
-        .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
-        .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10, TimeUnit.SECONDS)
-        .build()
-    WorkManager.getInstance(context).enqueueUniqueWork("nostr-outbox", ExistingWorkPolicy.APPEND_OR_REPLACE, request)
-}
-```
-
-Ordering matters: the journal is a hash chain, and the platform flags `seq` gaps ([03 §7.1](03-nostr-layer.md#71-hash-chained-journal)). The worker therefore never publishes entry *n + 1* before entry *n* is acknowledged.
+The Kotlin and Swift versions (`Journal.kt`, `Journal.swift`) are held to the same signed examples by the conformance vectors.
 
 ### 2.6 Device Nostr key
 
@@ -334,11 +339,19 @@ fun signEventId(wrapped: WrappedNostrKey, eventId: ByteArray): ByteArray {
 
 The 30-second validity window lets a cashier take several sales after one fingerprint, while a stolen, unlocked-but-idle phone stops signing within half a minute.
 
+**What needs somebody there.** A payout, a standing payout, stopping another phone and a copy of the shop's key ([03 §4.1](03-nostr-layer.md#41-key-hierarchy)) always ask for the finger, the face or the screen lock, whatever was asked for a moment ago. For the first three, the device key then signs that very request ([02 §3.2](02-api-reference.md#32-post-v1authnostr-merchant-apps)), so the platform itself sees that somebody confirmed it, not only the app. An answer that was lost is asked for again under the same `Idempotency-Key`, with a new signature.
+
+**A lost phone.** Every phone of the shop lists the others (*Aparelhos*), and any of them can stop one that was lost or stolen ([02 §8.10](02-api-reference.md#810-stopping-a-phone)). The screen says beforehand what follows: the phone stops at once, sales go on, and payouts wait for the owner, 24 hours at most. A standing payout that the phone had set up ends with it. The owner's phone shows who stopped which phone, with two answers: *Confirmar*, which signs a list without it, and *Devolver*, for a phone that was found. A phone that was stopped says so, and by whom, when it opens or when it next asks for something. A cashier's comes back when the owner gives it back or adds it again. The owner's own comes back with an enrollment code: it still holds the root key, so nobody needs the paper.
+
+**The balance that goes out by itself.** *Dinheiro* shows the shop's standing payout ([02 §7.3](02-api-reference.md#73-post-v1payout-schedules)) in one sentence, the same one the platform writes to the merchant: "Toda sexta-feira às 18:00, o que passar de R$ 200,00 vai para a chave Pix CNPJ 12.345.678/0001-95." Under it come the next date and what became of the last one. Only the owner's phone sets one up or changes it: when, how much stays, the key, then that sentence to read, then the finger. Any phone can stop it, because the money stays where it is.
+
 ### 2.7 Tap ergonomics
 
-- **Where to tap.** On Android 14+ `NfcAdapter.getNfcAntennaInfo()` gives the antenna's position in millimetres. The waiting screen draws the target exactly there. On older versions the app falls back to a per-model table for Brazil's top 200 models, then to a generic "top back" hint.
+- **Where to tap.** Since Android 14 a phone can say where its antenna is on its body, in millimetres (`NfcAdapter.getNfcAntennaInfo()`), if its maker filled that in. The waiting screen then draws the circle over the antenna: "Encoste o cartão atrás do celular, na altura do círculo." Otherwise it shows the back of a phone with the usual place, near the top. A wrong place is worse than none, so the app does not use numbers that lie outside the phone, that do not fit this screen's shape (the outer screen of a fold), or that point to the lower part of the phone. Android 14 counts from the bottom edge and later versions from the top, and the app allows for both. There is no table of models: it would need a measurement of every one. An iPhone's antenna is always at the top edge, so there the circle comes first on the screen.
+- **When the card can go.** As soon as it was read, not when the bank has answered: "Cartão lido: já pode retirar."
 - **Reader mode** is owned by the MPoC SDK (`FLAG_READER_NFC_A | FLAG_READER_NFC_B | FLAG_READER_SKIP_NDEF_CHECK | FLAG_READER_NO_PLATFORM_SOUNDS`), so Android never shows its own NFC sound or dialog during a payment.
-- **Feedback** follows the EMV contactless indicator conventions: four status lights animated in the app, a success tone and a haptic on card read (not on approval), then a distinct approval sound.
+- **Feedback** follows the EMV contactless indicator conventions, which customers know from every other terminal: of four lights the first is on while the app waits for a card; when it was read, all four come on within 250 ms, stay and go out after a second, with the success tone (1,500 Hz for half a second) and a light tick. The approval has a sound of its own. With "reduce motion" on, the four lights come on together. Tap to Pay on iPhone signals the read itself, on Apple's own sheet.
+- **The sandbox's readers** "tap" a second and a half after they are asked, so these screens can be seen without a card.
 
 ### 2.8 Budgets and test matrix
 
@@ -352,6 +365,41 @@ The 30-second validity window lets a cashier take several sales after one finger
 
 Tests: unit tests (state machines, money), Compose UI tests with screenshot diffs in light, dark and sunlight themes ([06 §3](06-design-system.md#3-themes)), instrumented NFC tests with scheme test cards in a robotic tap rig, and the MPoC lab evaluation. A device farm covers the 50 most-used Android models in Brazil, refreshed quarterly from install analytics.
 
+### 2.9 Buying and selling at B3
+
+Built in both apps, with the same tests (`Investments.kt`, `Investments.swift`). The owner orders shares, units, FIIs, ETFs and BDRs in *Ativos*, and the platform places the order as it does one from the web console ([09 §5](09-digital-assets-international-b3.md#5-b3)).
+
+- **Questions first.** There is no order before the three suitability questions are answered. The same questions, in the same words, are in the web console. The owner can change the answers at any time. With a conservative profile, the form offers only to sell.
+- **Then the price.** The owner types a code and how many, as people write them: "petr4", "1.000". The card shows the last price and when it was that, B3's fees and what the order comes to. For a purchase it also says how much is set aside until the broker answers. While B3 is closed, it says when B3 opens and offers no button.
+- **Then the finger or the face**, for every order. A price that has been on the screen for more than two minutes is not ordered at: the app asks for the new one, and the owner confirms that.
+- **Then what became of it**: how many were bought or sold and for how much, and when the money of a sale arrives. When only a part was traded, or nothing, it says so and where the rest is.
+- **A lost answer.** The app says that nobody knows yet whether the order was placed, and looks for it among the merchant's orders, where the platform writes each one before it asks the broker. Confirming it again sends the same request with the same key, so it cannot buy twice. An order that is not there after two minutes never reached the platform: nothing was bought or sold, and the owner can start again from a new price.
+
+**On the owner's phone only.** The card is shown where the merchant's root key is, because the suitability answers are the owner's own statement and the money is theirs to risk. This is a rule of the app. The platform cannot tell which of the merchant's phones holds the root key, so it takes an order from any phone on the list.
+
+### 2.10 Payment links and the shop's profile
+
+Built in both apps, with the same tests (`ShopLinks.kt`, `ShopLinks.swift`). What a link is: [02 §4.8](02-api-reference.md#48-payment-links). What is signed: [03 §4.5](03-nostr-layer.md#45-a-shops-public-name-links-and-profile).
+
+- **Making one.** In *Dinheiro*, below what was sold for cash: what is paid for, how much, any customer or a single one, and until when. The method sheet offers a link too, for a customer who is not at the counter. It takes the amount from the keypad, and starts with one customer and seven days. The platform makes the address, so there is no new link without a connection.
+- **Giving it.** The link's page has the code to scan, sends the message through any app on the phone, copies the address and makes a page to print. While it is on the screen, the app asks how the link stands every 4 to 32 seconds, and the page says so when it is paid.
+- **Its signature.** The phone unlocks its device key first, so whoever cannot unlock it makes no link. When the platform's answer has the title, the amount, the kind and the end that were typed, the phone signs the event and hands it in, again and again for ten minutes when no answer comes. To an answer that says anything else it gives no signature. The link works without one, and a phone signs only the links it has just made.
+- **A lost answer.** Asking again sends the same request with the same key, so there is one link and not two.
+- **Closing.** The app asks first. When the customer had just paid, it says that, and the link shows as paid.
+- **The shop's name and profile**, in *Ajustes* on the owner's phone. The owner can choose the name the addresses begin with. Before the profile is signed, the app shows every line it will say in public. It does not sign one of a version it does not know, nor, in a build that carries the platform's keys, one that names somebody else as the signer of the receipts. Then come a fresh biometric confirmation and the root key.
+
+### 2.11 A card on another phone of the shop
+
+Built in both apps, with the same tests (`Colleagues.kt`, `Checkout.kt` and their Swift versions). What the phones say to each other: [03 §4.6](03-nostr-layer.md#46-a-card-sale-on-another-phone-of-the-shop).
+
+- **Choosing it.** When the shop has other phones that can take a card, the method sheet has one more line above the methods: *Passar o cartão em*, and the phone's name. A phone that reads cards itself starts with *Este aparelho*. One that cannot, such as an iPad, starts with the phone that took its last card. Without any other phone the line is not there.
+- **On the other phone** the request comes over whatever screen is open, with a knock and one firm tick: who asks, the amount, credit or debit, the instalments. *Cobrar* takes it, and the card screen is the usual one ([§2.7](#27-tap-ergonomics)). *Agora não* sends it back. An amount that was being typed there is back on the keypad afterwards. A phone in the middle of a sale is not disturbed, and the one that asks is told that it is busy.
+- **On the phone that asked**, one screen says how it goes in one sentence: being called, on that phone's screen, hold the card there, the card was read. *Cancelar* takes the sale back until the card was read. Then both show the result, and both show the customer's receipt.
+- **When the connection fails.** After 10 seconds without a word the screen says so and what to do: open the app on that phone. When it is this phone that reaches nobody, it says that instead. The result comes from the platform, so it arrives also when the other phone has gone quiet.
+- **Declined.** The phone that took the card says why, and that the sale belongs to the other phone. That one offers another try or another method.
+- **What it needs.** Both apps are open on the screen, logged in and online. There is nothing to pair and no local network to be on: a phone on 4G and an iPad on the shop's Wi-Fi reach each other. Nothing wakes a phone whose screen is off. That would take the push services of Apple and Google, and accounts with them.
+- **The screen stays on** while a sale waits on it: for a card, for the PIN, for a Pix or a crypto payment, for another phone. Otherwise the phone would lock under the customer's card, or miss its colleague's answer.
+
 ---
 
 ## 3. iOS architecture
@@ -363,7 +411,7 @@ Tests: unit tests (state machines, money), Compose UI tests with screenshot diff
 | CoreNFC does not let third-party apps select EMV payment applications | Card acceptance on iPhone goes **only** through Apple's ProximityReader framework (Tap to Pay on iPhone) |
 | Tap to Pay on iPhone needs an Apple entitlement and a payment provider Apple has enabled; it runs on iPhone XS or later | The platform must become an enabled provider (or route through one) before iPhone tap is available. Until then: BLE readers |
 | The card data that ProximityReader returns is encrypted for the payment provider | The app forwards it to `terminal.goonerspay.example` without ever seeing card data. Same posture as MPoC on Android |
-| Background execution is opportunistic | The outbox syncs on foreground, on `BGAppRefreshTask`, and after silent push. Nothing safety-critical depends on background time |
+| Background execution is opportunistic | The journal goes out at the next login (§2.5). Nothing safety-critical depends on background time |
 | Secure Enclave keys are P-256 only | The secp256k1 device key is wrapped by an Enclave key with ECIES (§3.6) |
 | The NFC and SE Platform (iOS 18.1+, selected countries) is for *presenting* credentials, not accepting them | Out of scope for acceptance. It is the path for a future in-app wallet when the platform issues BaaS cards (entitlement and country availability to be confirmed) |
 
@@ -376,15 +424,15 @@ flowchart TD
   Q1 -->|No| Q2{"BLE reader paired<br/>and battery > 10%?"}
   Q2 -->|Yes| BLE["BLE mPOS reader<br/>(PCI PTS, SRED)"]
   Q2 -->|"No / iPad"| Q3{"Another device of this merchant<br/>online (Android or iPhone)?"}
-  Q3 -->|Yes| REM["Remote charge via Nostr 27710<br/>to that terminal"]
+  Q3 -->|Yes| REM["Ask that phone (Nostr 27710)"]
   Q3 -->|No| PIX["Pix dynamic QR on screen<br/>or payment link"]
   TTP --> AUTH["POST /v1/terminal/authorizations"]
   BLE --> AUTH
-  REM --> WAIT["Wait for the 27710 status from the terminal"]
+  REM --> WAIT["Somebody there taps 'Cobrar';<br/>its terminal takes the card"] --> AUTH
   PIX --> PIXN["Pix notification"]
 ```
 
-"Multi-app terminal switching" in this design means one checkout that can be completed by whichever acceptance device is best at that moment. An iPad on the counter builds the order, and the charge is sent to the cashier's Android phone as an encrypted, ephemeral kind 27710 event ([`nostr/examples/27710-remote-charge.json`](../nostr/examples/27710-remote-charge.json)). The iPad shows live status from the 27710 replies, and both devices see the receipt. No pairing server and no local-network discovery are needed, so it works across Wi-Fi and 4G.
+One checkout, completed by whichever device can take the card at that moment: an iPad on the counter builds the order, and the cashier's Android phone reads the card. That part is built, in both directions and on both platforms ([§2.11](#211-a-card-on-another-phone-of-the-shop)). The cashier can choose another phone also when this one reads cards.
 
 ### 3.3 SwiftUI architecture
 
@@ -393,9 +441,9 @@ flowchart TD
 | UI | SwiftUI; design tokens from [06](06-design-system.md) generated as Swift constants |
 | State | Observation (`@Observable`) models on the main actor; unidirectional flow; every screen state is an `enum` |
 | Concurrency | Swift Concurrency. **Actors** own the key vault, the relay pool, the BLE reader and the ProximityReader session, so no shared mutable state escapes |
-| Persistence | SwiftData for the outbox and receipts, with sensitive fields encrypted under an Enclave-wrapped key |
-| Background | `.backgroundTask(.appRefresh("outbox"))` (BGTaskScheduler) and silent push |
-| Integrity | App Attest (`DCAppAttestService`) at session start, and an assertion per authorization request |
+| Persistence | As on Android: app-private files (the journal, the sales under way, past sales and statements), excluded from backups and under file protection; secrets wrapped by the Enclave (§3.6) |
+| Background | None (§2.5) |
+| Integrity | App Attest (`DCAppAttestService`) over a one-time challenge at pairing, then an assertion with each login and card authorization |
 | Packages | Swift packages `DesignSystem`, `Checkout`, `Acceptance` (ProximityReader + BLE + remote), `Security`, plus `GoonersPayKit`, the protocol core tested against the platform's conformance vectors (§1) |
 
 ```swift
@@ -428,7 +476,7 @@ final class CheckoutModel {
         do {
             intent = try await payments.createCardPresentIntent(amount: amount)
         } catch {
-            phase = .declined(message: "Sem conexão. Tente Pix ou link de pagamento.")
+            phase = .declined(message: "Sem conexão. Cobre com o código Pix da loja ou em dinheiro.")
             return
         }
         let mode = await router.bestMode()
@@ -456,7 +504,9 @@ final class CheckoutModel {
 ```
 
 ```swift
-// Acceptance/TapToPayAcceptor.swift — sketch; check names against the ProximityReader docs for your Xcode version.
+// Acceptance/TapToPayAcceptor.swift — sketch. The reference app's version, compiled by CI against the
+// iOS SDK, is mobile/ios/App/GoonersPay/Reader/TapToPayReader.swift: it also links the merchant's account
+// on first use, cancels the read when the cashier goes back and gives every read error a sentence.
 import ProximityReader
 
 actor TapToPayAcceptor {
@@ -478,6 +528,8 @@ actor TapToPayAcceptor {
     }
 }
 ```
+
+The built app's checkout (`mobile/ios/Sources/GoonersPayKit`) has the states of §2.3, treats a lost answer the same way, and sells without the platform as in §2.5.
 
 ### 3.4 BLE mPOS readers
 
@@ -603,7 +655,11 @@ actor DeviceKeyVault {
 }
 ```
 
-App Attest replaces Play Integrity: the app generates an attested key with `DCAppAttestService.shared.generateKey()`, the platform verifies the attestation against Apple's root once, and each authorization request carries a `generateAssertion` over the request hash.
+App Attest replaces Play Integrity. The app generates a key with `DCAppAttestService.shared.generateKey()` and has Apple attest it over the phone's device key and a one-time challenge from the platform: the enrollment code's, or the one a refused first login brings. The platform verifies the attestation against Apple's root, once. From then on that key signs the exact body of every login and every card authorization (`generateAssertion`), so a device key copied to another phone neither logs in nor sells. The assertion's counter only goes up, so the app sends signed requests one at a time.
+
+**Half a minute, as on Android.** The system asks for the face on an `LAContext`, and from then on that context opens the keys for as long as it lives ([kSecUseAuthenticationContext](https://developer.apple.com/documentation/security/ksecuseauthenticationcontext)). So the app throws each context away 30 seconds after the face was seen (`UnlockWindow` in `GoonersPayKit`), and the next use of a key asks again. Before a payout, or before another phone is stopped, it asks on a new context whatever was open, and the same look unlocks the device key that signs the request.
+
+The App Attest key does not survive deleting the app, though iOS keeps the keychain. A reinstalled app therefore pairs again: an owner sees the root key once more, to check it against the paper, before it leaves the phone. A phone that lost the key in any other way is told so when it opens. The owner's attests a new one as it comes back with an enrollment code; a cashier's does at its first login, once the owner has stopped it and added it again.
 
 ---
 
@@ -613,7 +669,41 @@ App Attest replaces Play Integrity: the app generates an attested key with `DCAp
 |----------|---------|-----|
 | Signing | Play App Signing; upload key in an HSM-backed CI secret | App Store distribution certificate in CI keychain, with a manual approval gate |
 | Staged rollout | 1% → 5% → 20% → 100%, gated on crash-free sessions ≥ 99.8% and authorization success | Phased release (7 days), same gates |
-| Kill switch | Server config by app and SDK version: disable tap, force update | Same |
+| Kill switch | By app build and card SDK version: no card sales, or update to go on ([§2.4](#24-attestation-and-device-integrity)) | Same |
 | Privacy | No analytics SDKs inside checkout. Crash reports scrubbed of amounts and IDs. No advertising IDs | Privacy manifest declared. Same scrubbing |
-| Supply chain | Dependency verification (Gradle verification metadata), SBOM per release | SwiftPM pinned revisions, SBOM per release |
+| Supply chain | Every library checked against its recorded hash, a list of components (SBOM) per release ([§4.1](#41-what-a-release-is-made-of)) | Packages pinned to their commits, a list of components (SBOM) per release |
 | Store compliance | Play's Financial Services policy declarations | App Store guidelines for payments; the Tap to Pay entitlement |
+
+### 4.1 What a release is made of
+
+**A build takes what was recorded, or stops.** Somebody who gets a changed library into a repository, or moves a version to other code, does not get it into a release:
+
+| What the builds download | Held to | Recorded in |
+|--------------------------|---------|-------------|
+| Android libraries and build plugins, with their descriptions | The SHA-256 of every file | `mobile/android/gradle/verification-metadata.xml` |
+| Gradle | The SHA-256 of the distribution; CI checks the wrapper's own file | `gradle-wrapper.properties` |
+| Swift packages | The commit of each version. The app's Xcode project gets the same record when it is generated | `mobile/ios/Package.resolved` |
+| Go modules of the platform | `go.sum`, which Go compares with its public log of checksums | `platform/go.sum` |
+| The platform's base images | Their digests | `platform/Dockerfile` |
+| Steps CI borrows, and XcodeGen | The commit of each; the SHA-256 of the download | `.github/workflows/payments-*.yml` |
+
+The tools of this specification have their own record (`tools/package-lock.json`). None of them goes into a release.
+
+**Changing an Android library.** Change its version in `gradle/libs.versions.toml`, then let Gradle record what it downloads:
+
+```bash
+cd payments/mobile/android
+GRADLE_USER_HOME=$(mktemp -d) ./gradlew --no-configuration-cache --write-verification-metadata sha256 \
+  :core:test :app:assembleDebug :app:assembleRelease :app:lintDebug :app:releaseComponents
+git diff gradle/verification-metadata.xml   # only what you expected? Then delete the old versions' entries
+```
+
+It has to start from an empty Gradle home, as CI does. Gradle records only what it reads anew, so with a warm cache some description files go missing, and then the first build elsewhere refuses them. Gradle also drops the comments in that file: put them back.
+
+Gradle records `aapt2`, the one build tool that differs between systems, only for the system it runs on. When the Android Gradle plugin changes, add the hashes of the other two from Google's repository.
+
+**Every build says what is in it.** `tools/sbom.mjs` writes a list in the CycloneDX format for the platform's image, the Android app and the iPhone app. It asks the builds, not the files that say what was wanted: Go's record inside each binary, the modules Gradle put into the release, the packages Swift resolved. Each component has its version, its hash and the components that use it. The same commit gives the same list. CI keeps them with the build (`components-platform`, `components-android`, `components-ios`): store each release's lists beside the release.
+
+**Known vulnerabilities stop a build.** `govulncheck` follows the platform's code to the functions it really calls. For the apps, `tools/sbom.mjs vulnerable` sends the names and versions of their components to [osv.dev](https://osv.dev), and nothing else. It answers for old lists too, so one command says whether a release already in the stores is affected ([runbook §4.21](../integration/operations-runbook.md#421-a-vulnerability-in-a-component)).
+
+The release image holds two programs, `platform` and `signer`. The simulators are only in the sandbox's image.

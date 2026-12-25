@@ -1,9 +1,24 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://spec.goonerspay.example/nostr/schemas/kind-27710.remote-charge.schema.json",
-  "title": "Kind 27710: remote charge between merchant devices (ephemeral, gift-wrapped as kind 21059)",
+  "title": "Kind 27710: a card sale handed to another phone of the shop, and how it goes there (signed by the sender's message key, ephemeral, gift-wrapped as kind 21059)",
   "allOf": [{ "$ref": "common.schema.json#/$defs/event" }],
-  "properties": { "kind": { "const": 27710 } },
+  "properties": {
+    "kind": { "const": 27710 },
+    "tags": {
+      "allOf": [
+        { "$ref": "common.schema.json#/$defs/merchantTag" },
+        { "contains": { "type": "array", "minItems": 2, "maxItems": 2, "prefixItems": [{ "const": "p" }, { "$ref": "common.schema.json#/$defs/hex32" }] } },
+        {
+          "description": "The sender's device key, which vouches for its message key (the event's pubkey) until a time (docs/03 §4.6).",
+          "contains": {
+            "type": "array", "minItems": 4, "maxItems": 4,
+            "prefixItems": [{ "const": "device" }, { "$ref": "common.schema.json#/$defs/hex32" }, { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$" }, { "$ref": "common.schema.json#/$defs/hex64" }]
+          }
+        }
+      ]
+    }
+  },
   "$defs": {
     "content": {
       "type": "object",
@@ -11,11 +26,22 @@
       "properties": {
         "v": { "const": 1 },
         "action": { "enum": ["charge", "cancel", "status"] },
-        "payment_intent_id": { "$ref": "common.schema.json#/$defs/ulid" },
+        "payment_intent_id": { "$ref": "common.schema.json#/$defs/ulid", "description": "The payment the asking phone made. It names the sale in every message about it." },
         "amount": { "$ref": "common.schema.json#/$defs/money" },
-        "display": { "type": "string", "maxLength": 40 },
-        "ttl_s": { "type": "integer", "minimum": 5, "maximum": 600 }
-      }
+        "method": { "enum": ["credit", "debit"] },
+        "installments": { "type": "integer", "minimum": 2, "maximum": 21 },
+        "display": { "type": "string", "maxLength": 40, "description": "What the sale is for, to show on the other phone." },
+        "state": {
+          "enum": ["shown", "busy", "unable", "refused", "charging", "authorizing", "approved", "declined", "ended"],
+          "description": "shown: it waits for somebody at the phone; busy: in the middle of another sale; unable: it takes no cards now; refused: they said no; charging: it waits for the card; authorizing: the card was sent; ended: given up, and nothing was charged."
+        },
+        "goes_on_as": { "$ref": "common.schema.json#/$defs/ulid", "description": "The bank asked for the PIN, which ends a payment: the phone made this one for the same sale." },
+        "ttl_s": { "type": "integer", "minimum": 5, "maximum": 600, "description": "For how long after created_at the message holds." }
+      },
+      "allOf": [
+        { "if": { "properties": { "action": { "const": "charge" } } }, "then": { "required": ["method"] } },
+        { "if": { "properties": { "action": { "const": "status" } } }, "then": { "required": ["state"] } }
+      ]
     }
   }
 }

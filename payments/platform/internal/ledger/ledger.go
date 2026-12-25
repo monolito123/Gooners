@@ -13,6 +13,7 @@ import (
 	"hash/fnv"
 	"log/slog"
 	"math/rand/v2"
+	"slices"
 	"sort"
 	"time"
 
@@ -66,6 +67,10 @@ type Journal struct {
 	Postings       []Posting
 	Metadata       map[string]any
 	Outbox         []OutboxEvent
+	// Also runs in the journal's transaction, before the balances move: what changes with the
+	// money changes with it or not at all. An error from it posts nothing. It does not run on a
+	// replay. A serialization conflict runs it again from the start, so it acts only through tx.
+	Also func(ctx context.Context, tx pgx.Tx) error
 }
 
 // Result of posting.
@@ -95,7 +100,7 @@ func (e *InsufficientFundsError) Error() string {
 	return fmt.Sprintf("ledger: insufficient funds on %s: balance %d, debit %d", e.Account, e.Balance, e.Needed)
 }
 
-// Ledger posts journals to PostgreSQL / CockroachDB.
+// Ledger posts journals to PostgreSQL.
 type Ledger struct {
 	pool *pgxpool.Pool
 	log  *slog.Logger
@@ -183,20 +188,39 @@ func shardOf(journalID string, shards int) int {
 // Post posts a journal. Posting the same idempotency key again returns the original journal
 // (Replayed) if the postings match, and ErrIdempotencyConflict if they differ.
 func (l *Ledger) Post(ctx context.Context, j Journal) (Result, error) {
-	if err := validate(j); err != nil {
-		return Result{}, err
+	return l.PostAfter(ctx, nil, j)
+}
+
+// PostAfter posts j right after the journals before it, in one transaction: all of them or none.
+// They may belong to other books: money that waited in the platform's own leaves those as it enters
+// a partner's. The result is j's.
+func (l *Ledger) PostAfter(ctx context.Context, before []Journal, j Journal) (Result, error) {
+	js := append(slices.Clone(before), j)
+	hashes := make([]string, len(js))
+	for i := range js {
+		if err := validate(js[i]); err != nil {
+			return Result{}, err
+		}
+		if js[i].EffectiveDate.IsZero() {
+			js[i].EffectiveDate = time.Now()
+		}
+		hashes[i] = contentHash(js[i])
 	}
-	if j.EffectiveDate.IsZero() {
-		j.EffectiveDate = time.Now()
-	}
-	hash := contentHash(j)
 	var res Result
 	var err error
 	// Serialization failures are retried with capped, jittered backoff for up to retryBudget:
 	// under contention on one account every journal eventually gets its turn.
 	deadline := time.Now().Add(retryBudget)
 	for attempt := 0; ; attempt++ {
-		res, err = l.post(ctx, j, hash)
+		err = pgx.BeginTxFunc(ctx, l.pool, pgx.TxOptions{IsoLevel: pgx.Serializable}, func(tx pgx.Tx) error {
+			for i := range js {
+				var err error
+				if res, err = post(ctx, tx, js[i], hashes[i]); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
 		if err == nil || !db.IsRetryable(err) {
 			return res, err
 		}
@@ -219,147 +243,164 @@ type acct struct {
 	status   string
 }
 
-func (l *Ledger) post(ctx context.Context, j Journal, hash string) (Result, error) {
-	var res Result
-	err := pgx.BeginTxFunc(ctx, l.pool, pgx.TxOptions{IsoLevel: pgx.Serializable}, func(tx pgx.Tx) error {
-		meta := map[string]any{}
-		for k, v := range j.Metadata {
-			meta[k] = v
-		}
-		meta["content_hash"] = hash
-		metaJSON, _ := json.Marshal(meta)
+// post posts j in tx.
+func post(ctx context.Context, tx pgx.Tx, j Journal, hash string) (Result, error) {
+	meta := map[string]any{}
+	for k, v := range j.Metadata {
+		meta[k] = v
+	}
+	meta["content_hash"] = hash
+	metaJSON, _ := json.Marshal(meta)
 
-		tag, err := tx.Exec(ctx, `INSERT INTO journals (tenant_id, journal_id, idempotency_key, type, reference, effective_date, metadata)
-			VALUES ($1, $2, $3, $4, NULLIF($5, ''), $6, $7) ON CONFLICT (tenant_id, idempotency_key) DO NOTHING`,
-			j.TenantID, j.ID, j.IdempotencyKey, j.Type, j.Reference, j.EffectiveDate, metaJSON)
+	tag, err := tx.Exec(ctx, `INSERT INTO journals (tenant_id, journal_id, idempotency_key, type, reference, effective_date, metadata)
+		VALUES ($1, $2, $3, $4, NULLIF($5, ''), $6, $7) ON CONFLICT (tenant_id, idempotency_key) DO NOTHING`,
+		j.TenantID, j.ID, j.IdempotencyKey, j.Type, j.Reference, j.EffectiveDate, metaJSON)
+	if err != nil {
+		return Result{}, err
+	}
+	if tag.RowsAffected() == 0 {
+		var existingID, existingHash string
+		err := tx.QueryRow(ctx, `SELECT journal_id, COALESCE(metadata->>'content_hash', '') FROM journals WHERE tenant_id = $1 AND idempotency_key = $2`,
+			j.TenantID, j.IdempotencyKey).Scan(&existingID, &existingHash)
 		if err != nil {
-			return err
+			return Result{}, err
 		}
-		if tag.RowsAffected() == 0 {
-			var existingID, existingHash string
-			err := tx.QueryRow(ctx, `SELECT journal_id, COALESCE(metadata->>'content_hash', '') FROM journals WHERE tenant_id = $1 AND idempotency_key = $2`,
-				j.TenantID, j.IdempotencyKey).Scan(&existingID, &existingHash)
-			if err != nil {
-				return err
-			}
-			if existingHash != hash {
-				return ErrIdempotencyConflict
-			}
-			res = Result{JournalID: existingID, Replayed: true}
-			return nil
+		if existingHash != hash {
+			return Result{}, ErrIdempotencyConflict
 		}
+		return Result{JournalID: existingID, Replayed: true}, nil
+	}
+	if j.Also != nil {
+		if err := j.Also(ctx, tx); err != nil {
+			return Result{}, err
+		}
+	}
 
-		ids := make([]string, 0, len(j.Postings))
-		seen := map[string]bool{}
-		for _, p := range j.Postings {
-			if !seen[p.Account] {
-				seen[p.Account] = true
-				ids = append(ids, p.Account)
+	ids := make([]string, 0, len(j.Postings))
+	seen := map[string]bool{}
+	for _, p := range j.Postings {
+		if !seen[p.Account] {
+			seen[p.Account] = true
+			ids = append(ids, p.Account)
+		}
+	}
+	sort.Strings(ids) // a fixed lock order avoids deadlocks between concurrent journals
+	accts := map[string]acct{}
+	rows, err := tx.Query(ctx, `SELECT account_id, normal_side, allow_negative, shard_count, currency, status
+		FROM ledger_accounts WHERE tenant_id = $1 AND account_id = ANY($2)`, j.TenantID, ids)
+	if err != nil {
+		return Result{}, err
+	}
+	for rows.Next() {
+		var id, side, cur, status string
+		var a acct
+		if err := rows.Scan(&id, &side, &a.allowNeg, &a.shards, &cur, &status); err != nil {
+			rows.Close()
+			return Result{}, err
+		}
+		a.side, a.currency, a.status = Side(side), cur, status
+		accts[id] = a
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return Result{}, err
+	}
+
+	currency := ""
+	delta := map[string]int64{}
+	for i, p := range j.Postings {
+		a, ok := accts[p.Account]
+		if !ok {
+			return Result{}, fmt.Errorf("%w: %s", ErrUnknownAccount, p.Account)
+		}
+		if a.status != "active" {
+			return Result{}, fmt.Errorf("%w: %s is %s", ErrInactiveAccount, p.Account, a.status)
+		}
+		if currency == "" {
+			currency = a.currency
+		} else if a.currency != currency {
+			return Result{}, fmt.Errorf("%w: %s is %s, journal is %s", ErrCurrencyMismatch, p.Account, a.currency, currency)
+		}
+		if p.Direction == a.side {
+			delta[p.Account] += p.Amount
+		} else {
+			delta[p.Account] -= p.Amount
+		}
+		shard := shardOf(j.ID, a.shards)
+		if _, err := tx.Exec(ctx, `INSERT INTO postings (tenant_id, journal_id, seq, account_id, shard, direction, amount, currency)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, j.TenantID, j.ID, i, p.Account, shard, string(p.Direction), p.Amount, a.currency); err != nil {
+			return Result{}, err
+		}
+	}
+
+	for _, id := range ids {
+		d := delta[id]
+		a := accts[id]
+		shard := shardOf(j.ID, a.shards)
+		if d < 0 && !a.allowNeg {
+			// Lock every shard of the account, then check the total.
+			var total int64
+			r, err := tx.Query(ctx, `SELECT balance FROM balances WHERE tenant_id = $1 AND account_id = $2 FOR UPDATE`, j.TenantID, id)
+			if err != nil {
+				return Result{}, err
+			}
+			for r.Next() {
+				var b int64
+				if err := r.Scan(&b); err != nil {
+					r.Close()
+					return Result{}, err
+				}
+				total += b
+			}
+			r.Close()
+			// A lock read that failed (a serialization failure under contention) reports
+			// only here. Without this check it looked like a zero balance and a valid
+			// debit was refused as insufficient funds.
+			if err := r.Err(); err != nil {
+				return Result{}, err
+			}
+			if total+d < 0 {
+				return Result{}, &InsufficientFundsError{Account: id, Balance: total, Needed: -d}
 			}
 		}
-		sort.Strings(ids) // a fixed lock order avoids deadlocks between concurrent journals
-		accts := map[string]acct{}
-		rows, err := tx.Query(ctx, `SELECT account_id, normal_side, allow_negative, shard_count, currency, status
-			FROM ledger_accounts WHERE tenant_id = $1 AND account_id = ANY($2)`, j.TenantID, ids)
+		if d == 0 {
+			continue
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO balances (tenant_id, account_id, shard, balance, version, updated_at)
+			VALUES ($1, $2, $3, $4, 1, now())
+			ON CONFLICT (tenant_id, account_id, shard) DO UPDATE SET balance = balances.balance + EXCLUDED.balance, version = balances.version + 1, updated_at = now()`,
+			j.TenantID, id, shard, d); err != nil {
+			return Result{}, err
+		}
+	}
+
+	for _, ev := range j.Outbox {
+		payload, err := json.Marshal(ev.Payload)
 		if err != nil {
-			return err
+			return Result{}, err
 		}
-		for rows.Next() {
-			var id, side, cur, status string
-			var a acct
-			if err := rows.Scan(&id, &side, &a.allowNeg, &a.shards, &cur, &status); err != nil {
-				rows.Close()
-				return err
-			}
-			a.side, a.currency, a.status = Side(side), cur, status
-			accts[id] = a
+		if _, err := tx.Exec(ctx, `INSERT INTO outbox (tenant_id, topic, key, payload) VALUES ($1, $2, $3, $4)`, j.TenantID, ev.Topic, ev.Key, payload); err != nil {
+			return Result{}, err
 		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
-		}
+	}
+	return Result{JournalID: j.ID}, nil
+}
 
-		currency := ""
-		delta := map[string]int64{}
-		for i, p := range j.Postings {
-			a, ok := accts[p.Account]
-			if !ok {
-				return fmt.Errorf("%w: %s", ErrUnknownAccount, p.Account)
-			}
-			if a.status != "active" {
-				return fmt.Errorf("%w: %s is %s", ErrInactiveAccount, p.Account, a.status)
-			}
-			if currency == "" {
-				currency = a.currency
-			} else if a.currency != currency {
-				return fmt.Errorf("%w: %s is %s, journal is %s", ErrCurrencyMismatch, p.Account, a.currency, currency)
-			}
-			if p.Direction == a.side {
-				delta[p.Account] += p.Amount
-			} else {
-				delta[p.Account] -= p.Amount
-			}
-			shard := shardOf(j.ID, a.shards)
-			if _, err := tx.Exec(ctx, `INSERT INTO postings (tenant_id, journal_id, seq, account_id, shard, direction, amount, currency)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, j.TenantID, j.ID, i, p.Account, shard, string(p.Direction), p.Amount, a.currency); err != nil {
-				return err
-			}
-		}
-
-		for _, id := range ids {
-			d := delta[id]
-			a := accts[id]
-			shard := shardOf(j.ID, a.shards)
-			if d < 0 && !a.allowNeg {
-				// Lock every shard of the account, then check the total.
-				var total int64
-				r, err := tx.Query(ctx, `SELECT balance FROM balances WHERE tenant_id = $1 AND account_id = $2 FOR UPDATE`, j.TenantID, id)
-				if err != nil {
-					return err
-				}
-				for r.Next() {
-					var b int64
-					if err := r.Scan(&b); err != nil {
-						r.Close()
-						return err
-					}
-					total += b
-				}
-				r.Close()
-				// A lock read that failed (a serialization failure under contention) reports
-				// only here. Without this check it looked like a zero balance and a valid
-				// debit was refused as insufficient funds.
-				if err := r.Err(); err != nil {
-					return err
-				}
-				if total+d < 0 {
-					return &InsufficientFundsError{Account: id, Balance: total, Needed: -d}
-				}
-			}
-			if d == 0 {
-				continue
-			}
-			if _, err := tx.Exec(ctx, `INSERT INTO balances (tenant_id, account_id, shard, balance, version, updated_at)
-				VALUES ($1, $2, $3, $4, 1, now())
-				ON CONFLICT (tenant_id, account_id, shard) DO UPDATE SET balance = balances.balance + EXCLUDED.balance, version = balances.version + 1, updated_at = now()`,
-				j.TenantID, id, shard, d); err != nil {
-				return err
-			}
-		}
-
-		for _, ev := range j.Outbox {
-			payload, err := json.Marshal(ev.Payload)
-			if err != nil {
-				return err
-			}
-			if _, err := tx.Exec(ctx, `INSERT INTO outbox (tenant_id, topic, key, payload) VALUES ($1, $2, $3, $4)`, j.TenantID, ev.Topic, ev.Key, payload); err != nil {
-				return err
-			}
-		}
-		res = Result{JournalID: j.ID}
-		return nil
+// Postings returns the postings of the journal with this idempotency key, in order; none when no
+// such journal was posted.
+func (l *Ledger) Postings(ctx context.Context, tenantID, key string) ([]Posting, error) {
+	rows, err := l.pool.Query(ctx, `SELECT p.account_id, p.direction, p.amount FROM postings p JOIN journals j ON j.tenant_id = p.tenant_id AND j.journal_id = p.journal_id
+		WHERE j.tenant_id = $1 AND j.idempotency_key = $2 ORDER BY p.seq`, tenantID, key)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Posting, error) {
+		var p Posting
+		var side string
+		err := r.Scan(&p.Account, &side, &p.Amount)
+		p.Direction = Side(side)
+		return p, err
 	})
-	return res, err
 }
 
 // Balance returns the balance of an account in its normal-side terms (sum of shards).
@@ -387,14 +428,19 @@ type Entry struct {
 	PostedAt  time.Time
 }
 
-// Entries lists postings on an account, newest first.
-func (l *Ledger) Entries(ctx context.Context, tenantID, accountID string, limit int) ([]Entry, error) {
+// Entries lists postings on an account, newest first. With afterJournal set it continues
+// after that posting (afterJournal, afterSeq), the last one of the previous page.
+func (l *Ledger) Entries(ctx context.Context, tenantID, accountID string, limit int, afterJournal string, afterSeq int) ([]Entry, error) {
 	if limit <= 0 || limit > 501 {
 		limit = 100
 	}
+	// Newest first: (posted_at, journal_id) descending, then seq ascending within a journal.
 	rows, err := l.pool.Query(ctx, `SELECT p.journal_id, p.seq, p.direction, p.amount, j.type, COALESCE(j.reference, ''), j.posted_at
 		FROM postings p JOIN journals j USING (tenant_id, journal_id)
-		WHERE p.tenant_id = $1 AND p.account_id = $2 ORDER BY j.posted_at DESC, p.journal_id DESC, p.seq LIMIT $3`, tenantID, accountID, limit)
+		WHERE p.tenant_id = $1 AND p.account_id = $2
+		  AND ($4 = '' OR (j.posted_at, j.journal_id) < (SELECT c.posted_at, c.journal_id FROM journals c WHERE c.tenant_id = $1 AND c.journal_id = $4)
+		       OR (j.journal_id = $4 AND p.seq > $5))
+		ORDER BY j.posted_at DESC, p.journal_id DESC, p.seq LIMIT $3`, tenantID, accountID, limit, afterJournal, afterSeq)
 	if err != nil {
 		return nil, err
 	}

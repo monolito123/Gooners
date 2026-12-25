@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+{{- if .Shop}}
+<title>{{.Title}} · {{.Shop}}</title>
+<meta property="og:type" content="website">
+<meta property="og:locale" content="pt_BR">
+<meta property="og:site_name" content="goonersPAY">
+<meta property="og:url" content="{{.URL}}">
+<meta property="og:title" content="{{.Shop}}: {{.Title}}">
+<meta property="og:description" content="{{if eq .State "open"}}{{.Price}}. Pague com Pix.{{else if eq .State "paid"}}{{.Price}}. Já foi pago.{{else}}Este link não recebe mais pagamentos.{{end}}">
+{{- else}}
+<title>Link não encontrado · goonersPAY</title>
+{{- end}}
+<link rel="stylesheet" href="/l/tokens.css">
+<link rel="stylesheet" href="/l/claim.css">
+<link rel="stylesheet" href="/l/pay.css">
+{{- if eq .State "open"}}
+<script src="/l/qrcode.js" defer></script>
+<script type="module" src="/l/pay.js"></script>
+{{- end}}
+</head>
+<body>
+<main>
+  <header class="brand"><span class="mark" aria-hidden="true"></span>goonersPAY</header>
+{{- if .Sandbox}}
+  <p class="test">Ambiente de testes: nada aqui é cobrado de verdade.</p>
+{{- end}}
+{{- if .Shop}}
+  <section class="card">
+    <h1>{{.Title}}</h1>
+    <p class="merchant">{{.Shop}}</p>
+    <p class="amount">{{.Price}}</p>
+    <p class="who muted small">{{with .CNPJ}}CNPJ {{.}}{{end}}{{if and .CNPJ .City}} · {{end}}{{.City}}</p>
+  </section>
+  <section id="pay" class="card">
+  {{- if eq .State "open"}}
+    <button id="start" class="primary wide" type="button">Pagar com Pix</button>
+    {{- with .Until}}
+    <p class="muted small">Dá para pagar até {{.}}.</p>
+    {{- end}}
+    <noscript><p>Para pagar aqui, ligue o JavaScript neste navegador.</p></noscript>
+  {{- else if eq .State "paid"}}
+    <h2><span class="tick" aria-hidden="true">✓</span> Já foi pago</h2>
+    {{- if .ReceiptURL}}
+    <p class="actions"><a class="button primary" href="{{.ReceiptURL}}">Ver comprovante</a></p>
+    {{- end}}
+  {{- else if eq .State "expired"}}
+    <h2>Este link venceu</h2>
+    <p class="muted">Ele valia até {{.Until}}. Para pagar, peça outro à loja.</p>
+  {{- else if eq .State "closed"}}
+    <h2>A loja encerrou este link</h2>
+    <p class="muted">Ele não recebe mais pagamentos. Se ainda quiser pagar, fale com a loja.</p>
+  {{- else}}
+    <h2>A loja não está recebendo pagamentos</h2>
+    <p class="muted">Fale com ela antes de tentar de novo.</p>
+  {{- end}}
+  </section>
+  <p class="note">Antes de pagar, confira se a loja e o valor são os que você espera.{{with .Receiver}} No aplicativo do seu banco, quem recebe aparece como <strong>{{.}}</strong>, que cuida dos pagamentos da loja.{{end}} Esta página não pede senha nem dados do seu banco.</p>
+{{- else}}
+  <section class="card">
+    <h1>Link não encontrado</h1>
+    <p class="muted">Confira o endereço com a loja: pode faltar um pedaço dele, ou a loja pode ter mudado de nome.</p>
+  </section>
+{{- end}}
+</main>
+</body>
+</html>

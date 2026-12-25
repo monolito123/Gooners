@@ -1,0 +1,31 @@
+{
+  "event": {
+    "id": "c658dc4579a61d79d7beebde42b7a978f125e01ab5dff08604b25300b8ba3394",
+    "pubkey": "6a22e43cc9bdbefad7f47cfa31d2b4daa4a1762445b644305b8d9a90fb7edfe2",
+    "created_at": 1793295968,
+    "kind": 27235,
+    "tags": [
+      [
+        "u",
+        "https://api.goonerspay.example/v1/payouts"
+      ],
+      [
+        "method",
+        "POST"
+      ],
+      [
+        "payload",
+        "06f288aea5d971c347e69d64378453e7de3ba4f0d3454899e3e2ad95a6ec3cbe"
+      ],
+      [
+        "idempotency-key",
+        "5e1c9b0a-7f42-4d3e-9a86-2b7d1f0c4e58"
+      ]
+    ],
+    "content": "",
+    "sig": "e7b711b9d3f5f638a93f87f5ba5d3e89aa94f83eeb5b24630805c03c2a6ddd95fb72f8f251e41bb04819e6bc6cb8b7e6ddd78b01e727210ae1b9fb86c9efa5bf"
+  },
+  "request_body": "{\"quote_id\":\"pq_01JBK7F6G7H8J9K0M1M2N3P4Q5\"}",
+  "idempotency_key": "5e1c9b0a-7f42-4d3e-9a86-2b7d1f0c4e58",
+  "step_up_header": "Nostr eyJpZCI6ImM2NThkYzQ1NzlhNjFkNzlkN2JlZWJkZTQyYjdhOTc4ZjEyNWUwMWFiNWRmZjA4NjA0YjI1MzAwYjhiYTMzOTQiLCJwdWJrZXkiOiI2YTIyZTQzY2M5YmRiZWZhZDdmNDdjZmEzMWQyYjRkYWE0YTE3NjI0NDViNjQ0MzA1YjhkOWE5MGZiN2VkZmUyIiwiY3JlYXRlZF9hdCI6MTc5MzI5NTk2OCwia2luZCI6MjcyMzUsInRhZ3MiOltbInUiLCJodHRwczovL2FwaS5nb29uZXJzcGF5LmV4YW1wbGUvdjEvcGF5b3V0cyJdLFsibWV0aG9kIiwiUE9TVCJdLFsicGF5bG9hZCIsIjA2ZjI4OGFlYTVkOTcxYzM0N2U2OWQ2NDM3ODQ1M2U3ZGUzYmE0ZjBkMzQ1NDg5OWUzZTJhZDk1YTZlYzNjYmUiXSxbImlkZW1wb3RlbmN5LWtleSIsIjVlMWM5YjBhLTdmNDItNGQzZS05YTg2LTJiN2QxZjBjNGU1OCJdXSwiY29udGVudCI6IiIsInNpZyI6ImU3YjcxMWI5ZDNmNWY2MzhhOTNmODdmNWJhNWQzZTg5YWE5NGY4M2VlYjViMjQ2MzA4MDVjMDNjMmE2ZGRkOTVmYjcyZjhmMjUxZTQxYmIwNDgxOWU2YmM2Y2I4YjdlNmRkZDc4YjAxZTcyNzIxMGFlMWI5ZmI4NmM5ZWZhNWJmIn0="
+}

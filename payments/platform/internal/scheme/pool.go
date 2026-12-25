@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/monolito123/Gooners/payments/platform/internal/metrics"
+	"github.com/monolito123/Gooners/payments/platform/internal/trace"
 	"github.com/monolito123/Gooners/payments/platform/pkg/iso8583"
 )
 
@@ -73,7 +75,7 @@ func (p *Pool) Exchange(ctx context.Context, req *iso8583.Message, timeout time.
 			continue
 		}
 		t0 := time.Now()
-		resp, err := s.Exchange(ctx, req, timeout)
+		resp, err := p.on(ctx, s, req, timeout)
 		if errors.Is(err, ErrNotSent) {
 			continue // try the other site; nothing reached the network
 		}
@@ -81,6 +83,52 @@ func (p *Pool) Exchange(ctx context.Context, req *iso8583.Message, timeout time.
 		return resp, err
 	}
 	return nil, fmt.Errorf("%w: no signed-on session on route %s", ErrNotSent, p.Name)
+}
+
+// Sites are the names of the route's sessions, one per address.
+func (p *Pool) Sites() []string {
+	out := make([]string, len(p.sessions))
+	for i, s := range p.sessions {
+		out[i] = s.cfg.Name
+	}
+	return out
+}
+
+// ExchangeAt sends req on the session named site and on no other: a test. Its outcome does not count
+// in the route's health, or a test card that stopped working would close the route to customers.
+func (p *Pool) ExchangeAt(ctx context.Context, site string, req *iso8583.Message, timeout time.Duration) (*iso8583.Message, error) {
+	for _, s := range p.sessions {
+		if s.cfg.Name == site {
+			return p.on(ctx, s, req, timeout)
+		}
+	}
+	return nil, fmt.Errorf("%w: route %s has no session %s", ErrNotSent, p.Name, site)
+}
+
+var mHost = metrics.Default.Histogram("goonerspay_card_host_seconds", "Time a card host took to answer, or was waited for in vain, by site and message type.",
+	[]float64{0.05, 0.1, 0.2, 0.3, 0.5, 0.75, 1, 1.5, 2, 3, 5, 10}, "site", "message")
+
+// on sends req on session s: a step of the trace.
+func (p *Pool) on(ctx context.Context, s *Session, req *iso8583.Message, timeout time.Duration) (*iso8583.Message, error) {
+	ctx, sp := trace.Start(ctx, "card host "+req.MTI, trace.Client)
+	defer sp.End()
+	sp.Set("goonerspay.route", p.Name)
+	sp.Set("goonerspay.site", s.cfg.Name)
+	t0 := time.Now()
+	resp, err := s.Exchange(ctx, req, timeout)
+	switch {
+	case errors.Is(err, ErrNotSent):
+		sp.Fail("not signed on")
+		return nil, err
+	case errors.Is(err, ErrTimeout):
+		sp.Fail("no answer in time")
+	case err != nil:
+		sp.Fail("the connection was lost")
+	default:
+		sp.Set("goonerspay.response_code", resp.Get(39))
+	}
+	mHost.Observe(time.Since(t0).Seconds(), s.cfg.Name, req.MTI)
+	return resp, err
 }
 
 // breaker opens when the error rate or p99 latency over a window exceeds its limits.

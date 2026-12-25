@@ -1,6 +1,7 @@
 package payments
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base32"
@@ -10,16 +11,16 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/monolito123/Gooners/payments/platform/internal/authswitch"
 	"github.com/monolito123/Gooners/payments/platform/internal/carddata"
 	"github.com/monolito123/Gooners/payments/platform/internal/ids"
-	"github.com/monolito123/Gooners/payments/platform/internal/ledger"
 	"github.com/monolito123/Gooners/payments/platform/internal/pricing"
-	"github.com/monolito123/Gooners/payments/platform/internal/receipts"
-	"github.com/monolito123/Gooners/payments/platform/pkg/apipix"
+	"github.com/monolito123/Gooners/payments/platform/internal/risk"
+	"github.com/monolito123/Gooners/payments/platform/internal/vault"
 	"github.com/monolito123/Gooners/payments/platform/pkg/nostr"
 )
 
@@ -49,6 +50,11 @@ type IntentInput struct {
 	StatementDescriptor string `json:"-"`
 	// ReceiptRecipient is a customer npub: the receipt is also gift-wrapped to it.
 	ReceiptRecipient string `json:"-"`
+	// Splits divide the amount among accounts of the tenant (splits.go).
+	Splits        []Split `json:"splits"`
+	SplitReversal string  `json:"split_reversal"`
+
+	link *PaymentLink // the one the customer opened
 }
 
 // Intent is the API view of a payment intent.
@@ -68,37 +74,59 @@ type Intent struct {
 	Metadata       map[string]string `json:"metadata,omitempty"`
 	LatestAttempt  map[string]any    `json:"latest_attempt"`
 	NextAction     map[string]any    `json:"next_action,omitempty"`
-	Receipt        map[string]any    `json:"receipt"`
-	CreatedAt      string            `json:"created_at"`
-	UpdatedAt      string            `json:"updated_at"`
+	// CancellationReason is the caller's reason, or expired or compliance when nobody canceled it.
+	CancellationReason string `json:"cancellation_reason,omitempty"`
+	// LatePayments are Pix that arrived when nobody was waiting for them, on their way back.
+	LatePayments  []LatePayment  `json:"late_payments,omitempty"`
+	Receipt       map[string]any `json:"receipt"`
+	Splits        []Split        `json:"splits,omitempty"`
+	SplitReversal string         `json:"split_reversal,omitempty"`
+	PaymentLinkID string         `json:"payment_link_id,omitempty"`
+	CreatedAt     string         `json:"created_at"`
+	UpdatedAt     string         `json:"updated_at"`
 
+	splits                                                []storedSplit
 	tenantID, authID, panToken, txid, e2e, brand, funding string
+	codeTxid                                              string // the static code's it was paid with
 	installments                                          int
 	installmentType                                       string
 	descriptor, recipient                                 string
+	capturedAt, pixExpiresAt                              time.Time
+	pixOpen                                               bool // the PSP may still take a Pix for it
 }
 
 const intentCols = `id, tenant_id::text, merchant_id, status, amount, amount_captured, amount_refunded, currency, channel, capture_method,
 	installments, installment_type, COALESCE(description, ''), COALESCE(metadata, '{}'::jsonb), COALESCE(auth_id, ''), COALESCE(card_brand, ''),
 	COALESCE(card_last4, ''), COALESCE(card_funding, ''), COALESCE(pan_token, ''), COALESCE(pix_txid, ''), COALESCE(pix_e2e, ''),
 	COALESCE(pix_copia_e_cola, ''), COALESCE(decline_code, ''), COALESCE(receipt_event_id, ''), COALESCE(receipt_claim_url, ''), created_at, updated_at,
-	COALESCE(statement_descriptor, ''), COALESCE(receipt_recipient, '')`
+	COALESCE(statement_descriptor, ''), COALESCE(receipt_recipient, ''), COALESCE(splits, 'null'::jsonb), COALESCE(split_reversal, ''), captured_at,
+	COALESCE(cancellation_reason, ''), pix_open, pix_expires_at, COALESCE(pix_code_txid, ''), COALESCE(payment_link_id, '')`
 
 func scanIntent(row pgx.Row) (*Intent, error) {
 	in := &Intent{Object: "payment_intent", CaptureMethod: "automatic"}
-	var meta []byte
+	var meta, splits []byte
 	var last4, copia, decline, receiptID, claim string
 	var created, updated time.Time
+	var captured, expires *time.Time
 	err := row.Scan(&in.ID, &in.tenantID, &in.MerchantID, &in.Status, &in.Amount, &in.AmountCaptured, &in.AmountRefunded, &in.Currency, &in.Channel,
 		&in.CaptureMethod, &in.installments, &in.installmentType, &in.Description, &meta, &in.authID, &in.brand, &last4, &in.funding,
-		&in.panToken, &in.txid, &in.e2e, &copia, &decline, &receiptID, &claim, &created, &updated, &in.descriptor, &in.recipient)
+		&in.panToken, &in.txid, &in.e2e, &copia, &decline, &receiptID, &claim, &created, &updated, &in.descriptor, &in.recipient, &splits, &in.SplitReversal, &captured,
+		&in.CancellationReason, &in.pixOpen, &expires, &in.codeTxid, &in.PaymentLinkID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
+	if captured != nil {
+		in.capturedAt = *captured
+	}
+	if expires != nil {
+		in.pixExpiresAt = *expires
+	}
 	_ = json.Unmarshal(meta, &in.Metadata)
+	_ = json.Unmarshal(splits, &in.splits)
+	in.Splits = publicSplits(in.splits)
 	in.Installments = map[string]any{"count": in.installments, "type": in.installmentType}
 	in.CreatedAt, in.UpdatedAt = created.UTC().Format(time.RFC3339), updated.UTC().Format(time.RFC3339)
 	if in.brand != "" || decline != "" {
@@ -108,17 +136,26 @@ func scanIntent(row pgx.Row) (*Intent, error) {
 		}
 		if decline != "" {
 			att["decline_code"] = decline
+			if in.Status == StatusFailed {
+				att["customer_message"] = failureMessage(decline)
+			}
 		}
 		in.LatestAttempt = att
 	}
-	if in.txid != "" {
-		att := map[string]any{"type": "pix", "txid": in.txid}
+	if in.txid != "" || in.e2e != "" {
+		att := map[string]any{"type": "pix"}
+		if txid := cmp.Or(in.txid, in.codeTxid); txid != "" {
+			att["txid"] = txid
+		}
+		if in.codeTxid != "" {
+			att["static_code"] = true
+		}
 		if in.e2e != "" {
 			att["end_to_end_id"] = in.e2e
 		}
 		in.LatestAttempt = att
 		if in.Status == StatusRequiresAction {
-			in.NextAction = map[string]any{"type": "pix_qr", "txid": in.txid, "br_code": copia}
+			in.NextAction = map[string]any{"type": "pix_qr", "txid": in.txid, "br_code": copia, "expires_at": in.pixExpiresAt.UTC().Format(time.RFC3339)}
 		}
 	}
 	if receiptID != "" {
@@ -142,11 +179,11 @@ func (s *Service) CreateIntent(ctx context.Context, tenantID string, in IntentIn
 		return nil, invalid("currency %s is not supported", in.Currency)
 	}
 	switch in.Channel {
-	case "card_present", "pix", "ecommerce":
+	case "card_present", "pix", "ecommerce", "crypto":
 	case "":
 		in.Channel = "card_present"
 	default:
-		return nil, invalid("channel must be card_present, pix or ecommerce")
+		return nil, invalid("channel must be card_present, pix, crypto or ecommerce")
 	}
 	if in.Installments < 1 {
 		in.Installments = 1
@@ -175,11 +212,22 @@ func (s *Service) CreateIntent(ctx context.Context, tenantID string, in IntentIn
 		}
 		recipient = h
 	}
+	splits, reversal, err := s.validateSplits(ctx, tenantID, m, in)
+	if err != nil {
+		return nil, err
+	}
+	var splitsJSON []byte
+	if len(splits) > 0 {
+		splitsJSON, _ = json.Marshal(splits)
+	}
 	meta, _ := json.Marshal(in.Metadata)
+	link := cmp.Or(in.link, &PaymentLink{})
 	id := ids.New("pi")
-	if _, err := s.pool.Exec(ctx, `INSERT INTO payment_intents (id, tenant_id, merchant_id, status, amount, currency, channel, capture_method, installments, installment_type, description, metadata, statement_descriptor, receipt_recipient)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, 'automatic', $8, $9, NULLIF($10, ''), $11, NULLIF($12, ''), NULLIF($13, ''))`,
-		id, tenantID, in.MerchantID, StatusRequiresPaymentMethod, in.Amount, in.Currency, in.Channel, in.Installments, in.InstallmentType, in.Description, meta, in.StatementDescriptor, recipient); err != nil {
+	if _, err := s.pool.Exec(ctx, `INSERT INTO payment_intents (id, tenant_id, merchant_id, status, amount, currency, channel, capture_method, installments, installment_type, description, metadata, statement_descriptor, receipt_recipient, splits, split_reversal,
+			payment_link_id, link_paid_once)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, 'automatic', $8, $9, NULLIF($10, ''), $11, NULLIF($12, ''), NULLIF($13, ''), $14, NULLIF($15, ''), NULLIF($16, ''), $17)`,
+		id, tenantID, in.MerchantID, StatusRequiresPaymentMethod, in.Amount, in.Currency, in.Channel, in.Installments, in.InstallmentType, in.Description, meta, in.StatementDescriptor, recipient,
+		splitsJSON, reversal, link.ID, link.SingleUse); err != nil {
 		return nil, err
 	}
 	return s.GetIntent(ctx, tenantID, id)
@@ -187,7 +235,14 @@ func (s *Service) CreateIntent(ctx context.Context, tenantID string, in IntentIn
 
 // GetIntent loads a payment intent.
 func (s *Service) GetIntent(ctx context.Context, tenantID, id string) (*Intent, error) {
-	return scanIntent(s.pool.QueryRow(ctx, `SELECT `+intentCols+` FROM payment_intents WHERE tenant_id = $1 AND id = $2`, tenantID, id))
+	in, err := scanIntent(s.pool.QueryRow(ctx, `SELECT `+intentCols+` FROM payment_intents WHERE tenant_id = $1 AND id = $2`, tenantID, id))
+	if err == nil && in.txid != "" && in.Status != StatusRequiresAction {
+		in.LatePayments, err = s.latePayments(ctx, in)
+	}
+	if err == nil && in.Channel == "crypto" {
+		s.cryptoAction(ctx, in) // the address, amount and price the customer pays with
+	}
+	return in, err
 }
 
 // claim moves an intent from one of `from` to `to`; ErrConflict if it is in another state.
@@ -207,6 +262,9 @@ func (s *Service) claim(ctx context.Context, tenantID, id, to string, from ...st
 
 // ---------------------------------------------------------------- card present
 
+// EncryptedPIN is a reader's online PIN block, as the terminal sends it.
+type EncryptedPIN = carddata.EncryptedPIN
+
 // TerminalAuth is a card-present authorization from a terminal.
 type TerminalAuth struct {
 	PaymentIntentID string
@@ -216,8 +274,19 @@ type TerminalAuth struct {
 	Application     string // credit or debit (the AID the kernel selected)
 	Format, KSN     string
 	Ciphertext      []byte
-	DeviceRiskMilli int
-	JournalEventID  string
+	// PIN is the reader's encrypted PIN block, when the cardholder entered the PIN (online PIN).
+	PIN            *EncryptedPIN
+	Device         risk.Device // the phone's own score (docs/07 §3), inside the authenticated request
+	JournalEventID string
+	// Gone reports whether the terminal is no longer waiting for the answer. A sale it cannot
+	// be told about is not made.
+	Gone func() bool
+}
+
+// IssuerResponse is what the issuer sent back for the card (DE 55): the ARPC and any issuer
+// scripts, hex, for the terminal to hand to the card.
+type IssuerResponse struct {
+	ARPCAndScripts string `json:"arpc_and_scripts"`
 }
 
 // TerminalResult is returned to the terminal.
@@ -230,10 +299,16 @@ type TerminalResult struct {
 	DeclineCode     string         `json:"decline_code,omitempty"`
 	CustomerMessage string         `json:"customer_message,omitempty"`
 	Card            map[string]any `json:"card,omitempty"`
-	IssuerEMV       string         `json:"issuer_response,omitempty"`
-	Receipt         map[string]any `json:"receipt,omitempty"`
-	Settlement      map[string]any `json:"settlement,omitempty"`
+	// CVM is how the cardholder was verified: online_pin when the issuer approved the PIN.
+	CVM            string          `json:"cvm,omitempty"`
+	IssuerResponse *IssuerResponse `json:"issuer_response,omitempty"`
+	Receipt        map[string]any  `json:"receipt,omitempty"`
+	Settlement     map[string]any  `json:"settlement,omitempty"`
+	// Waited is how much of the time went into waiting for the card host.
+	Waited time.Duration `json:"-"`
 }
+
+var emvAID = regexp.MustCompile(`^[0-9A-F]{10,32}$`)
 
 // AuthorizeTerminal decrypts the card data, authorizes through the switch and, on approval,
 // captures: ledger journals, receivables, instant release when eligible, receipt, webhook.
@@ -248,9 +323,12 @@ func (s *Service) AuthorizeTerminal(ctx context.Context, tenantID string, ta Ter
 	if !terminalSTAN.MatchString(ta.TerminalSTAN) {
 		return nil, invalid("stan must be the terminal's 6-digit trace number")
 	}
-	var termMerchant string
-	if err := s.pool.QueryRow(ctx, `SELECT merchant_id FROM terminals WHERE tenant_id = $1 AND id = $2 AND status = 'active'`, tenantID, ta.TerminalID).Scan(&termMerchant); err != nil {
+	var termMerchant, termStatus string
+	if err := s.pool.QueryRow(ctx, `SELECT merchant_id, status FROM terminals WHERE tenant_id = $1 AND id = $2 AND status IN ('active', 'frozen')`, tenantID, ta.TerminalID).Scan(&termMerchant, &termStatus); err != nil {
 		return nil, fmt.Errorf("%w: unknown terminal", ErrNotFound)
+	}
+	if termStatus == "frozen" {
+		return nil, fmt.Errorf("%w: the terminal is frozen for a risk review", ErrConflict)
 	}
 	if termMerchant != pi.MerchantID {
 		return nil, invalid("terminal belongs to another merchant")
@@ -266,22 +344,49 @@ func (s *Service) AuthorizeTerminal(ctx context.Context, tenantID string, ta Ter
 		return nil, err
 	}
 	fail := func(code string) {
-		_, _ = s.pool.Exec(ctx, `UPDATE payment_intents SET status = $3, decline_code = $4, updated_at = now() WHERE tenant_id = $1 AND id = $2`, tenantID, pi.ID, StatusFailed, code)
+		if _, err := s.failPayment(ctx, tenantID, pi.ID, code); err != nil {
+			s.log.Error("fail a payment", "payment_intent", pi.ID, "code", code, "err", err) // FinishInterruptedPayments ends it
+		}
 	}
 
 	card, err := s.dec.Decrypt(ctx, ta.Format, ta.KSN, ta.Ciphertext)
 	if err != nil {
-		fail("processing_error")
+		fail(declineProcessing)
 		return nil, invalid("card data: %v", err)
+	}
+	if ta.PIN != nil {
+		// The reader's PIN block goes to the network's PIN key inside the payment HSM, bound to
+		// this card's PAN (carddata/pin.go).
+		switch {
+		case card.PINBlockHex != "":
+			err = errors.New("the card data already carries a PIN")
+		case s.pins == nil:
+			err = errors.New("online PIN is not set up here")
+		default:
+			card.PINBlockHex, err = s.pins.TranslatePIN(ctx, *ta.PIN, card.PAN)
+		}
+		if err != nil {
+			card = carddata.Card{}
+			fail(declineProcessing)
+			return nil, invalid("pin: %v", err)
+		}
+	}
+	cvm := "no_cvm"
+	if card.PINBlockHex != "" {
+		cvm = "online_pin"
 	}
 	brand := carddata.BrandFromAID(card.AID)
 	if brand == "" {
 		brand = carddata.BrandFromPAN(card.PAN)
 	}
 	stored, err := s.vault.Store(ctx, tenantID, card.PAN)
-	if err != nil {
+	switch {
+	case errors.Is(err, vault.ErrNumber):
 		fail("invalid_number")
 		return nil, invalid("card: %v", err)
+	case err != nil: // the vault's KMS or database, not the card
+		fail(declineProcessing)
+		return nil, err
 	}
 	funding := ta.Application
 	if funding != "debit" {
@@ -290,30 +395,92 @@ func (s *Service) AuthorizeTerminal(ctx context.Context, tenantID string, ta Ter
 	mdr := pricing.MDR(m.Plan, pi.Amount, funding, pi.installments)
 	ic := s.cfg.Costs.Interchange(pi.Amount, funding)
 
+	// The fraud shield decides before the issuer sees anything (docs/07 §3.6).
+	ra, err := s.assessRisk(ctx, tenantID, pi, m, ta.TerminalID, newRiskCard(stored.Fingerprint, stored.BIN, card.Expiry, card.PANSequence, card.EMVHex), ta.Device)
+	if err != nil {
+		fail(declineProcessing)
+		return nil, err
+	}
+	cardView := map[string]any{"brand": brand, "last4": stored.Last4, "funding": funding}
+	method := map[string]any{"type": "card", "brand": brand, "funding": funding, "last4": stored.Last4, "entry_mode": "contactless", "cvm": cvm}
+	if aid := strings.ToUpper(card.AID); emvAID.MatchString(aid) {
+		method["aid"] = aid
+	}
+	if card.Label != "" {
+		method["application_label"] = card.Label
+	}
+	if act := ra.act(); act.Declines() || (act.StepsUp() && card.PINBlockHex == "") {
+		card = carddata.Card{}
+		out := &TerminalResult{PaymentIntentID: pi.ID, Status: "declined", DeclineCode: declineRisk, Card: cardView, CustomerMessage: failureMessage(declineRisk)}
+		if !act.Declines() {
+			out.Status, out.DeclineCode, out.CustomerMessage = "pin_required", "authentication_required", "Por segurança, este cartão precisa da senha."
+		}
+		if _, err := s.pool.Exec(ctx, `UPDATE payment_intents SET card_brand = $3, card_last4 = $4, card_funding = $5, pan_token = $6, updated_at = now()
+			WHERE tenant_id = $1 AND id = $2`, tenantID, pi.ID, brand, stored.Last4, funding, stored.Token); err != nil {
+			return nil, err
+		}
+		fail(out.DeclineCode)
+		s.riskOutcome(ctx, ra, "risk_"+out.Status)
+		if act == risk.DeclineFreeze { // a declined or stepped-up sale holds no money to review
+			if err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error { return s.openReview(ctx, tx, tenantID, m.ID, ta.TerminalID, pi.ID, ra) }); err != nil {
+				s.log.Error("open risk review", "assessment", ra.id, "err", err)
+			}
+		}
+		mAuthorizations.Inc("risk_" + out.Status)
+		return out, nil
+	}
+
+	gone := func() bool { return ta.Gone != nil && ta.Gone() }
+	lost := &TerminalResult{PaymentIntentID: pi.ID, Status: "declined", DeclineCode: declineConnectionLost, Card: cardView, CustomerMessage: failureMessage(declineConnectionLost)}
+	if gone() {
+		card = carddata.Card{}
+		fail(declineConnectionLost)
+		s.riskOutcome(ctx, ra, "risk_connection_lost")
+		mAuthorizations.Inc("connection_lost")
+		return lost, nil
+	}
+	// Written before anything is sent: whatever happens next, the payment leads to its
+	// authorization.
 	authID := ids.New("auth")
+	if _, err := s.pool.Exec(ctx, `UPDATE payment_intents SET auth_id = $3, card_brand = $4, card_last4 = $5, card_funding = $6, pan_token = $7, updated_at = now()
+		WHERE tenant_id = $1 AND id = $2`, tenantID, pi.ID, authID, brand, stored.Last4, funding, stored.Token); err != nil {
+		fail(declineProcessing)
+		return nil, err
+	}
 	res, err := s.sw.Authorize(ctx, authswitch.Request{
 		AuthID: authID, TenantID: tenantID, PaymentIntentID: pi.ID, Kind: authswitch.Purchase, Amount: pi.Amount,
 		CurrencyNumeric: s.cfg.CurrencyNumeric, Channel: "card_present", TerminalID: ta.TerminalID, TerminalSTAN: ta.TerminalSTAN,
 		TerminalLocal: ta.LocalTime, AcquirerID: s.cfg.AcquirerID, MDRCents: mdr, InterchangeCents: ic,
 		Card: authswitch.Card{PAN: card.PAN, PANRef: stored.Token, Expiry: card.Expiry, Track2: card.Track2, PANSequence: card.PANSequence,
-			EntryMode: "071", EMVHex: card.EMVHex, PINBlockHex: card.PINBlockHex, Funding: funding, Brand: brand},
+			EntryMode: "071", EMVHex: card.EMVHex, AID: card.AID, PINBlockHex: card.PINBlockHex, Funding: funding, Brand: brand},
 		Merchant: authswitch.Merchant{SchemeMID: m.SchemeMID, MCC: m.MCC, Name: firstNonEmpty(pi.descriptor, m.TradeName), City: m.City, Country: "BR"},
 	})
 	card = carddata.Card{} // drop clear card data as soon as the switch has it
 	if errors.Is(err, authswitch.ErrInFlight) || errors.Is(err, authswitch.ErrSTANReused) {
 		// Nothing was sent for this payment: release it so the terminal can retry with a fresh STAN.
-		_ = s.claim(ctx, tenantID, pi.ID, StatusRequiresPaymentMethod, StatusProcessing)
+		_, _ = s.pool.Exec(ctx, `UPDATE payment_intents SET status = $3, auth_id = NULL, card_brand = NULL, card_last4 = NULL, card_funding = NULL, pan_token = NULL, updated_at = now()
+			WHERE tenant_id = $1 AND id = $2 AND status = $4`, tenantID, pi.ID, StatusRequiresPaymentMethod, StatusProcessing)
 		return nil, fmt.Errorf("%w: terminal STAN %s is already used today (%v)", ErrConflict, ta.TerminalSTAN, err)
 	}
-	if err != nil {
-		fail("processing_error")
-		return nil, err
+	out := &TerminalResult{PaymentIntentID: pi.ID, ResponseCode: res.ResponseCode, AuthCode: res.AuthCode, RRN: res.RRN, Card: cardView, Waited: res.Waited}
+	// notWritten answers for a sale that was undone because the platform could not write it down.
+	notWritten := func() *TerminalResult {
+		s.riskOutcome(ctx, ra, "risk_processing_error")
+		mAuthorizations.Inc("given_up")
+		out.Status, out.DeclineCode, out.CustomerMessage, out.IssuerResponse = "declined", declineProcessing, failureMessage(declineProcessing), nil
+		return out
 	}
-	cardView := map[string]any{"brand": brand, "last4": stored.Last4, "funding": funding}
-	out := &TerminalResult{PaymentIntentID: pi.ID, ResponseCode: res.ResponseCode, AuthCode: res.AuthCode, RRN: res.RRN, Card: cardView, IssuerEMV: res.IssuerEMVHex}
-	if _, err := s.pool.Exec(ctx, `UPDATE payment_intents SET auth_id = $3, card_brand = $4, card_last4 = $5, card_funding = $6, pan_token = $7, updated_at = now()
-		WHERE tenant_id = $1 AND id = $2`, tenantID, pi.ID, authID, brand, stored.Last4, funding, stored.Token); err != nil {
-		return nil, err
+	if err != nil {
+		// What the bank answered is not known, nor whether that was written down: an approval nobody
+		// knows of would stay on the customer's card.
+		s.log.Error("authorize", "payment_intent", pi.ID, "authorization", authID, "err", err)
+		if _, gerr := s.giveUp(ctx, tenantID, pi.ID, declineProcessing); gerr != nil {
+			return nil, errors.Join(err, gerr) // FinishInterruptedPayments gives it up
+		}
+		return notWritten(), nil
+	}
+	if res.IssuerEMVHex != "" {
+		out.IssuerResponse = &IssuerResponse{ARPCAndScripts: strings.ToUpper(res.IssuerEMVHex)}
 	}
 	if !res.Approved {
 		code := res.Decline.Code
@@ -325,141 +492,51 @@ func (s *Service) AuthorizeTerminal(ctx context.Context, tenantID string, ta Ter
 			out.Status = "pin_required"
 		}
 		fail(code)
+		if res.Status == authswitch.StatusError {
+			// No route could take it. That is the platform's own failure: no bank declined the card, and
+			// a terminal is no card tester for having been switched on during an outage.
+			s.riskOutcome(ctx, ra, "risk_not_sent")
+			mAuthorizations.Inc("not_sent")
+			return out, nil
+		}
+		s.riskOutcome(ctx, ra, out.Status)
 		mAuthorizations.Inc(out.Status)
-		s.notify(ctx, tenantID, "payment_intent.failed", map[string]any{"id": pi.ID, "decline_code": code})
 		return out, nil
 	}
 
-	settle, err := s.capture(ctx, tenantID, pi, m, brand, funding, mdr, ic)
+	if gone() {
+		// The bank approved, but the terminal that would show it has left. The cashier will charge
+		// again, so this sale is undone before it exists.
+		s.riskOutcome(ctx, ra, "risk_connection_lost")
+		mAuthorizations.Inc("connection_lost")
+		lost.Waited = res.Waited
+		if _, err := s.giveUp(ctx, tenantID, pi.ID, declineConnectionLost); err != nil {
+			return nil, err // FinishInterruptedPayments goes on with it
+		}
+		return lost, nil
+	}
+	receipt := receiptInput{
+		Method:         method,
+		Authorization:  map[string]any{"code": res.AuthCode, "rrn": res.RRN, "stan": res.NetworkSTAN, "terminal_id": ta.TerminalID, "approved_at": s.cfg.Now().UTC().Format(time.RFC3339)},
+		JournalEventID: ta.JournalEventID, At: s.cfg.Now(),
+	}
+	settle, err := s.capture(ctx, tenantID, pi, m, cardSale{brand: brand, funding: funding, mdr: mdr, interchange: ic, receipt: receipt,
+		hold: ra.act().Holds(), terminal: ta.TerminalID, assessment: ra})
+	if errors.Is(err, errGivenUp) {
+		return notWritten(), nil
+	}
 	if err != nil {
 		return nil, err
 	}
 	out.Status = "approved"
+	if cvm == "online_pin" {
+		out.CVM = cvm
+	}
+	s.riskOutcome(ctx, ra, out.Status)
 	mAuthorizations.Inc(out.Status)
 	out.Settlement = settle
-	out.Receipt = s.issueReceipt(ctx, tenantID, pi, m, map[string]any{
-		"type": "card", "brand": brand, "funding": funding, "last4": stored.Last4, "entry_mode": "contactless", "cvm": "no_cvm",
-	}, map[string]any{"code": res.AuthCode, "rrn": res.RRN, "stan": res.NetworkSTAN, "terminal_id": ta.TerminalID, "approved_at": s.cfg.Now().UTC().Format(time.RFC3339)}, ta.JournalEventID)
-	s.notify(ctx, tenantID, "payment_intent.captured", map[string]any{"id": pi.ID, "object": "payment_intent", "status": StatusCaptured, "amount": pi.Amount, "currency": pi.Currency, "merchant_id": pi.MerchantID})
+	out.Receipt = s.issueReceipt(ctx, tenantID, pi, m, receipt)
 	return out, nil
-}
-
-// capture posts the capture journal and the receivables, and releases instantly when the
-// merchant is eligible (docs/07 §1).
-func (s *Service) capture(ctx context.Context, tenantID string, pi *Intent, m *Merchant, brand, funding string, mdr, ic int64) (map[string]any, error) {
-	fees := s.cfg.Costs.SchemeFees(pi.Amount)
-	if err := s.post(ctx, tenantID, "capture:"+pi.ID, "card_capture", pi.ID,
-		ledger.CardCapture(brand, m.ID, ledger.CardCaptureAmounts{Gross: pi.Amount, MDR: mdr, Interchange: ic, SchemeFees: fees})); err != nil {
-		return nil, err
-	}
-	payable := pi.Amount - mdr
-	dates := pricing.SettlementDates(s.cfg.Now(), funding, pi.installments)
-	parts := pricing.Split(payable, len(dates))
-	annual, eligible := s.cfg.Costs.AnnualRate(m.Plan.Tier)
-	instant := m.Plan.Instant && eligible
-	var feeTotal int64
-	for i, d := range dates {
-		status, fee := "pending", int64(0)
-		if instant {
-			fee = pricing.AdvanceFee(parts[i], annual, pricing.BusinessDaysBetween(s.cfg.Now(), d))
-			if err := s.post(ctx, tenantID, fmt.Sprintf("release:%s:%d", pi.ID, i), "instant_release", pi.ID, releaseInstant(m.ID, parts[i], fee)); err != nil {
-				return nil, err
-			}
-			status = "advanced"
-			feeTotal += fee
-		}
-		if _, err := s.pool.Exec(ctx, `INSERT INTO receivables (tenant_id, merchant_id, payment_intent_id, brand, settles_on, amount, status, advance_fee)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, tenantID, m.ID, pi.ID, brand, d, parts[i], status, fee); err != nil {
-			return nil, err
-		}
-	}
-	if _, err := s.pool.Exec(ctx, `UPDATE payment_intents SET status = $3, amount_captured = amount, updated_at = now() WHERE tenant_id = $1 AND id = $2`, tenantID, pi.ID, StatusCaptured); err != nil {
-		return nil, err
-	}
-	mode := "standard"
-	if instant {
-		mode = "instant"
-	}
-	return map[string]any{"mode": mode, "merchant_discount": mdr, "advance_fee": feeTotal, "net_available": payable - feeTotal, "settles_on": dates[len(dates)-1].Format("2006-01-02")}, nil
-}
-
-func (s *Service) issueReceipt(ctx context.Context, tenantID string, pi *Intent, m *Merchant, method, auth map[string]any, journal string) map[string]any {
-	if s.receipts == nil {
-		return nil
-	}
-	r := receipts.Receipt{PaymentIntentID: pi.ID, MerchantID: m.ID, MerchantName: m.TradeName, MerchantRootPub: m.rootPubHex, Amount: pi.Amount,
-		Currency: pi.Currency, Method: method, Authorization: auth, Installments: pi.installments, InstallmentType: pi.installmentType,
-		SettlementDate: pricing.Date(s.cfg.Now()).Format("2006-01-02"), JournalEventID: journal, RelayURL: s.cfg.RelayURL, CreatedAt: s.cfg.Now()}
-	issued, err := s.receipts.Issue(r)
-	if err != nil {
-		s.log.Error("issue receipt", "payment_intent", pi.ID, "err", err)
-		return nil
-	}
-	_, _ = s.pool.Exec(ctx, `UPDATE payment_intents SET receipt_event_id = $3, receipt_claim_url = $4 WHERE tenant_id = $1 AND id = $2`, tenantID, pi.ID, issued.Receipt.ID, issued.ClaimURL)
-	evs := []*nostr.Event{issued.ClaimWrap}
-	if issued.MerchantWrap != nil {
-		evs = append(evs, issued.MerchantWrap)
-	}
-	if pi.recipient != "" {
-		if _, w, err := nostr.Wrap(issued.Receipt, s.receipts.Author, pi.recipient, nostr.WrapOptions{}); err == nil {
-			evs = append(evs, w) // the customer asked for the receipt in their own Nostr inbox
-		}
-	}
-	if s.publisher != nil {
-		go func() {
-			c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second) // publishing outlives the request
-			defer cancel()
-			if _, err := s.publisher.Publish(c, evs...); err != nil {
-				s.log.Warn("publish receipt", "payment_intent", pi.ID, "err", err) // republished from the archive by the sweeper (docs/03 §9)
-			}
-		}()
-	}
-	return map[string]any{"nostr_event_id": issued.Receipt.ID, "claim_qr": issued.ClaimURL}
-}
-
-// ---------------------------------------------------------------- Pix
-
-// ConfirmPix creates the immediate charge at the PSP and returns the dynamic BR Code.
-func (s *Service) ConfirmPix(ctx context.Context, tenantID, id string) (*Intent, error) {
-	if s.pix == nil {
-		return nil, fmt.Errorf("%w: Pix PSP", ErrDisabled)
-	}
-	pi, err := s.GetIntent(ctx, tenantID, id)
-	if err != nil {
-		return nil, err
-	}
-	if pi.Channel != "pix" {
-		return nil, invalid("payment intent channel is %s", pi.Channel)
-	}
-	if pi.Status == StatusRequiresAction {
-		return pi, nil // idempotent: the same QR
-	}
-	m, err := s.GetMerchant(ctx, tenantID, pi.MerchantID)
-	if err != nil {
-		return nil, err
-	}
-	if err := requireActive(m); err != nil {
-		return nil, err
-	}
-	if err := s.claim(ctx, tenantID, id, StatusProcessing, StatusRequiresPaymentMethod); err != nil {
-		return nil, err
-	}
-	txid := strings.ReplaceAll(strings.ToLower(pi.ID[3:]), "_", "") + "px" // 26 + 2 = 28 alphanumerics, derived from the intent
-	cob, err := s.pix.CreateCob(ctx, txid, apipix.CobRequest{
-		Calendario: apipix.Calendario{Expiracao: int(s.cfg.PixExpiry.Seconds())}, Valor: apipix.Valor{Original: apipix.FormatValor(pi.Amount)},
-		Chave: s.cfg.PixKey, SolicitacaoPagador: truncate(m.TradeName+" "+pi.Description, 140),
-		InfoAdicionais: []apipix.InfoAdicional{{Nome: "pedido", Valor: pi.ID}},
-	})
-	if err != nil {
-		_ = s.claim(ctx, tenantID, id, StatusRequiresPaymentMethod, StatusProcessing)
-		return nil, err
-	}
-	if _, err := s.pool.Exec(ctx, `UPDATE payment_intents SET status = $3, pix_txid = $4, pix_copia_e_cola = $5, updated_at = now() WHERE tenant_id = $1 AND id = $2`,
-		tenantID, id, StatusRequiresAction, txid, cob.PixCopiaECola); err != nil {
-		return nil, err
-	}
-	s.notify(ctx, tenantID, "payment_intent.requires_action", map[string]any{"id": id, "next_action": "pix_qr"})
-	return s.GetIntent(ctx, tenantID, id)
 }
 
 var terminalSTAN = regexp.MustCompile(`^[0-9]{6}$`)
@@ -482,362 +559,8 @@ func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n-- // never half an accented letter
+	}
 	return s[:n]
-}
-
-// OnPix handles one webhook item from the PSP. It never trusts the webhook body: the Pix is
-// re-read with GET /pix/{e2eid} before any money moves. Safe to call repeatedly.
-func (s *Service) OnPix(ctx context.Context, hint apipix.Pix) error {
-	if s.pix == nil {
-		return ErrDisabled
-	}
-	p, err := s.pix.GetPix(ctx, hint.EndToEndID)
-	if err != nil {
-		return err
-	}
-	var tenantID, id string
-	if err := s.pool.QueryRow(ctx, `SELECT tenant_id::text, id FROM payment_intents WHERE pix_txid = $1`, p.TxID).Scan(&tenantID, &id); err != nil {
-		s.log.Warn("pix for unknown txid", "txid", p.TxID, "e2e", p.EndToEndID)
-		return nil // not ours; acknowledge so the PSP stops retrying
-	}
-	pi, err := s.GetIntent(ctx, tenantID, id)
-	if err != nil {
-		return err
-	}
-	if err := s.applyDevolucoes(ctx, pi, p); err != nil {
-		return err
-	}
-	if pi.Status != StatusRequiresAction {
-		return nil // already captured (or canceled): idempotent
-	}
-	amount, err := apipix.ParseValor(p.Valor)
-	if err != nil {
-		return err
-	}
-	if amount != pi.Amount {
-		s.log.Error("pix amount differs from the charge", "payment_intent", pi.ID, "paid", amount, "expected", pi.Amount)
-	}
-	m, err := s.GetMerchant(ctx, tenantID, pi.MerchantID)
-	if err != nil {
-		return err
-	}
-	fee := pricing.PixFee(m.Plan, amount)
-	if err := s.post(ctx, tenantID, "pix:"+p.EndToEndID, "pix_received", pi.ID, pixReceived(m.ID, amount, fee)); err != nil {
-		return err
-	}
-	tag, err := s.pool.Exec(ctx, `UPDATE payment_intents SET status = $3, amount_captured = $4, pix_e2e = $5, updated_at = now() WHERE tenant_id = $1 AND id = $2 AND status = $6`,
-		tenantID, pi.ID, StatusCaptured, amount, p.EndToEndID, StatusRequiresAction)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 1 {
-		mPixReceived.Inc()
-		pi.e2e = p.EndToEndID
-		s.issueReceipt(ctx, tenantID, pi, m, map[string]any{"type": "pix", "end_to_end_id": p.EndToEndID}, nil, "")
-		s.notify(ctx, tenantID, "payment_intent.captured", map[string]any{"id": pi.ID, "object": "payment_intent", "status": StatusCaptured, "amount": amount, "currency": pi.Currency, "merchant_id": pi.MerchantID})
-	}
-	return nil
-}
-
-// applyDevolucoes settles Pix refunds whose final status arrived with the webhook, and
-// applies returns the payer's PSP made under the MED.
-func (s *Service) applyDevolucoes(ctx context.Context, pi *Intent, p *apipix.Pix) error {
-	for _, d := range p.Devolucoes {
-		if d.Status != apipix.DevolucaoDevolvido && d.Status != apipix.DevolucaoNaoRealizado {
-			continue
-		}
-		if d.Natureza == apipix.NaturezaMEDFraude || d.Natureza == apipix.NaturezaMEDOperacional {
-			if d.Status == apipix.DevolucaoDevolvido {
-				if err := s.applyMED(ctx, pi, p.EndToEndID, d); err != nil {
-					return err
-				}
-			}
-			continue
-		}
-		var refundID string
-		var amount int64
-		var status string
-		err := s.pool.QueryRow(ctx, `SELECT id, amount, status FROM refunds WHERE tenant_id = $1 AND payment_intent_id = $2 AND devolucao_id = $3`, pi.tenantID, pi.ID, d.ID).Scan(&refundID, &amount, &status)
-		if errors.Is(err, pgx.ErrNoRows) || status != "pending" {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		if d.Status == apipix.DevolucaoDevolvido {
-			if err := s.post(ctx, pi.tenantID, "refund-done:"+refundID, "pix_refund_confirm", refundID, outflowConfirmed(amount)); err != nil {
-				return err
-			}
-			_, _ = s.pool.Exec(ctx, `UPDATE refunds SET status = 'succeeded', updated_at = now() WHERE id = $1`, refundID)
-			s.notify(ctx, pi.tenantID, "refund.succeeded", map[string]any{"id": refundID, "payment_intent_id": pi.ID, "amount": amount})
-		} else {
-			if err := s.post(ctx, pi.tenantID, "refund-failed:"+refundID, "pix_refund_returned", refundID, ledger.PayoutReturned(pi.MerchantID, amount)); err != nil {
-				return err
-			}
-			_, _ = s.pool.Exec(ctx, `UPDATE refunds SET status = 'failed', updated_at = now() WHERE id = $1`, refundID)
-			_, _ = s.pool.Exec(ctx, `UPDATE payment_intents SET amount_refunded = amount_refunded - $3 WHERE tenant_id = $1 AND id = $2`, pi.tenantID, pi.ID, amount)
-			s.notify(ctx, pi.tenantID, "refund.failed", map[string]any{"id": refundID, "payment_intent_id": pi.ID})
-		}
-	}
-	return nil
-}
-
-// applyMED debits the merchant for a Pix the payer's PSP returned under the Mecanismo
-// Especial de Devolução. The money already left the platform's account, so whatever the
-// merchant's balance cannot cover is booked as owed (and recovered by RecoverShortfalls).
-func (s *Service) applyMED(ctx context.Context, pi *Intent, e2e string, d apipix.Devolucao) error {
-	amount, err := apipix.ParseValor(d.Valor)
-	if err != nil {
-		return err
-	}
-	key := "med:" + e2e + ":" + d.ID
-	var done bool
-	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM journals WHERE tenant_id = $1 AND idempotency_key = $2)`, pi.tenantID, key).Scan(&done); err != nil || done {
-		return err
-	}
-	for attempt := 0; ; attempt++ {
-		avail, err := s.ledger.Balance(ctx, pi.tenantID, ledger.MerchantWallet(pi.MerchantID))
-		if err != nil {
-			return err
-		}
-		w := min(max(avail, 0), amount)
-		ps := []ledger.Posting{}
-		if w > 0 {
-			ps = append(ps, ledger.Posting{Account: ledger.MerchantWallet(pi.MerchantID), Direction: ledger.Debit, Amount: w},
-				ledger.Posting{Account: ledger.AccSafeguardingReserve, Direction: ledger.Credit, Amount: w})
-		}
-		if r := amount - w; r > 0 {
-			ps = append(ps, ledger.Posting{Account: ledger.MerchantRecoverable(pi.MerchantID), Direction: ledger.Debit, Amount: r},
-				ledger.Posting{Account: ledger.AccSettlementBank, Direction: ledger.Credit, Amount: r})
-		}
-		err = s.post(ctx, pi.tenantID, key, "pix_med_return", pi.ID, ps)
-		if errors.Is(err, ledger.ErrIdempotencyConflict) {
-			return nil // posted by a concurrent delivery with the balance it saw
-		}
-		if err == nil {
-			break
-		}
-		if !errors.Is(err, ErrFunds) || attempt == 2 {
-			return err
-		}
-	}
-	if _, err := s.pool.Exec(ctx, `UPDATE payment_intents SET amount_refunded = LEAST(amount_captured, amount_refunded + $3),
-		status = CASE WHEN amount_refunded + $3 >= amount_captured THEN 'refunded' ELSE 'partially_refunded' END, updated_at = now()
-		WHERE tenant_id = $1 AND id = $2`, pi.tenantID, pi.ID, amount); err != nil {
-		return err
-	}
-	mMED.Inc(d.Natureza)
-	s.log.Warn("pix returned under MED", "payment_intent", pi.ID, "e2e", e2e, "natureza", d.Natureza, "amount", amount)
-	s.notify(ctx, pi.tenantID, "payment_intent.med_returned", map[string]any{"id": pi.ID, "object": "payment_intent", "amount": amount, "natureza": d.Natureza, "devolucao_id": d.ID})
-	return nil
-}
-
-// ---------------------------------------------------------------- cancel and refund
-
-// Cancel reverses a captured card payment before clearing (or cancels an unpaid intent).
-func (s *Service) Cancel(ctx context.Context, tenantID, id string) (*Intent, error) {
-	pi, err := s.GetIntent(ctx, tenantID, id)
-	if err != nil {
-		return nil, err
-	}
-	switch pi.Status {
-	case StatusRequiresPaymentMethod, StatusRequiresAction:
-		if err := s.claim(ctx, tenantID, id, StatusCanceled, StatusRequiresPaymentMethod, StatusRequiresAction); err != nil {
-			return nil, err
-		}
-		return s.GetIntent(ctx, tenantID, id)
-	case StatusCaptured:
-	default:
-		return nil, fmt.Errorf("%w: cannot cancel a %s payment intent", ErrConflict, pi.Status)
-	}
-	if pi.authID == "" {
-		return nil, fmt.Errorf("%w: captured Pix payments are refunded, not canceled", ErrConflict)
-	}
-	// Reverse the ledger first: if the merchant's wallet cannot cover an instant release that
-	// was already paid out, the cancellation is refused before anything reaches the network.
-	m, err := s.GetMerchant(ctx, tenantID, pi.MerchantID)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.reverseCaptureJournals(ctx, tenantID, pi, m); err != nil {
-		return nil, err
-	}
-	if _, err := s.sw.Reverse(ctx, pi.authID, 0, "requested_by_merchant"); err != nil {
-		return nil, err // reversal_pending is not an error: store-and-forward delivers it
-	}
-	if _, err := s.pool.Exec(ctx, `UPDATE payment_intents SET status = $3, updated_at = now() WHERE tenant_id = $1 AND id = $2`, tenantID, id, StatusCanceled); err != nil {
-		return nil, err
-	}
-	s.notify(ctx, tenantID, "payment_intent.canceled", map[string]any{"id": id})
-	return s.GetIntent(ctx, tenantID, id)
-}
-
-func (s *Service) reverseCaptureJournals(ctx context.Context, tenantID string, pi *Intent, m *Merchant) error {
-	rows, err := s.pool.Query(ctx, `SELECT id, amount, status, advance_fee FROM receivables WHERE tenant_id = $1 AND payment_intent_id = $2 ORDER BY id`, tenantID, pi.ID)
-	if err != nil {
-		return err
-	}
-	type rcv struct {
-		id          int64
-		amount, fee int64
-		status      string
-	}
-	var rs []rcv
-	for rows.Next() {
-		var r rcv
-		if err := rows.Scan(&r.id, &r.amount, &r.status, &r.fee); err != nil {
-			rows.Close()
-			return err
-		}
-		rs = append(rs, r)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	var ps []ledger.Posting
-	for _, r := range rs {
-		switch r.status {
-		case "advanced":
-			ps = append(ps, ledger.Reverse(releaseInstant(m.ID, r.amount, r.fee))...)
-		case "released":
-			ps = append(ps, ledger.Reverse(releaseScheduled(m.ID, r.amount))...)
-		}
-	}
-	mdr := pricing.MDR(m.Plan, pi.Amount, pi.funding, pi.installments)
-	ps = append(ps, ledger.Reverse(ledger.CardCapture(pi.brand, m.ID, ledger.CardCaptureAmounts{
-		Gross: pi.Amount, MDR: mdr, Interchange: s.cfg.Costs.Interchange(pi.Amount, pi.funding), SchemeFees: s.cfg.Costs.SchemeFees(pi.Amount)}))...)
-	if err := s.post(ctx, tenantID, "cancel:"+pi.ID, "card_capture_reversal", pi.ID, ps); err != nil {
-		return err
-	}
-	_, err = s.pool.Exec(ctx, `UPDATE receivables SET status = 'reversed' WHERE tenant_id = $1 AND payment_intent_id = $2`, tenantID, pi.ID)
-	return err
-}
-
-// Refund is the API view of a refund.
-type Refund struct {
-	ID              string `json:"id"`
-	Object          string `json:"object"`
-	PaymentIntentID string `json:"payment_intent_id"`
-	Amount          int64  `json:"amount"`
-	Currency        string `json:"currency"`
-	Status          string `json:"status"`
-	Method          string `json:"method"`
-}
-
-// CreateRefund refunds a captured payment: an online refund authorization for cards, a
-// devolução for Pix. The merchant's wallet funds it.
-func (s *Service) CreateRefund(ctx context.Context, tenantID, piID string, amount int64) (*Refund, error) {
-	pi, err := s.GetIntent(ctx, tenantID, piID)
-	if err != nil {
-		return nil, err
-	}
-	if pi.Status != StatusCaptured && pi.Status != StatusPartiallyRefunded {
-		return nil, fmt.Errorf("%w: only captured payments can be refunded", ErrConflict)
-	}
-	if amount <= 0 {
-		amount = pi.AmountCaptured - pi.AmountRefunded
-	}
-	if amount > pi.AmountCaptured-pi.AmountRefunded {
-		return nil, invalid("amount exceeds the refundable balance")
-	}
-	var disputed bool
-	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM disputes WHERE tenant_id = $1 AND payment_intent_id = $2 AND status IN ('evidence_required', 'represented', 'pre_arbitration'))`,
-		tenantID, piID).Scan(&disputed); err != nil {
-		return nil, err
-	}
-	if disputed {
-		// The chargeback already returns the money to the cardholder; a refund would pay twice.
-		return nil, fmt.Errorf("%w: the payment has an open dispute", ErrConflict)
-	}
-	// Reserve the refundable amount atomically, so two concurrent refunds cannot exceed it.
-	tag, err := s.pool.Exec(ctx, `UPDATE payment_intents SET amount_refunded = amount_refunded + $3, updated_at = now()
-		WHERE tenant_id = $1 AND id = $2 AND amount_refunded + $3 <= amount_captured`, tenantID, piID, amount)
-	if err != nil {
-		return nil, err
-	}
-	if tag.RowsAffected() == 0 {
-		return nil, invalid("amount exceeds the refundable balance")
-	}
-	unreserve := func() {
-		_, _ = s.pool.Exec(ctx, `UPDATE payment_intents SET amount_refunded = amount_refunded - $3 WHERE tenant_id = $1 AND id = $2`, tenantID, piID, amount)
-	}
-	ref := &Refund{ID: ids.New("re"), Object: "refund", PaymentIntentID: piID, Amount: amount, Currency: pi.Currency}
-	if pi.txid != "" {
-		ref.Method, ref.Status = "pix_return", "pending"
-		devID := strings.ToLower(ref.ID[3:]) // 26 alphanumerics
-		if err := s.post(ctx, tenantID, "refund:"+ref.ID, "pix_refund_send", ref.ID, ledger.PixRefundSend(pi.MerchantID, amount)); err != nil {
-			unreserve()
-			return nil, err
-		}
-		if _, err := s.pix.Devolver(ctx, pi.e2e, devID, apipix.DevolucaoRequest{Valor: apipix.FormatValor(amount), Natureza: "ORIGINAL"}); err != nil {
-			_ = s.post(ctx, tenantID, "refund-failed:"+ref.ID, "pix_refund_returned", ref.ID, ledger.PayoutReturned(pi.MerchantID, amount))
-			unreserve()
-			return nil, err
-		}
-		if _, err := s.pool.Exec(ctx, `INSERT INTO refunds (id, tenant_id, payment_intent_id, amount, status, method, devolucao_id) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-			ref.ID, tenantID, piID, amount, ref.Status, ref.Method, devID); err != nil {
-			return nil, err
-		}
-	} else {
-		ref.Method = "card_credit"
-		if err := s.refundCard(ctx, tenantID, pi, ref); err != nil {
-			unreserve()
-			return nil, err
-		}
-	}
-	newStatus := StatusPartiallyRefunded
-	if pi.AmountRefunded+amount == pi.AmountCaptured {
-		newStatus = StatusRefunded
-	}
-	_, _ = s.pool.Exec(ctx, `UPDATE payment_intents SET status = $3 WHERE tenant_id = $1 AND id = $2`, tenantID, piID, newStatus)
-	return ref, nil
-}
-
-func (s *Service) refundCard(ctx context.Context, tenantID string, pi *Intent, ref *Refund) error {
-	var terminal, mcc, mid, name, city string
-	if err := s.pool.QueryRow(ctx, `SELECT a.terminal_id, m.mcc, m.scheme_mid, m.trade_name, m.city FROM authorizations a JOIN merchants m ON m.id = $2
-		WHERE a.auth_id = $1`, pi.authID, pi.MerchantID).Scan(&terminal, &mcc, &mid, &name, &city); err != nil {
-		return err
-	}
-	pan, err := s.vault.RevealPAN(ctx, pi.panToken)
-	if err != nil {
-		return err
-	}
-	// Refunds are not tapped. Their idempotency key on the terminal comes from a namespace the
-	// terminal can never use (terminal STANs are digits), derived from the refund ID.
-	res, err := s.sw.Authorize(ctx, authswitch.Request{
-		AuthID: ids.New("auth"), TenantID: tenantID, PaymentIntentID: pi.ID, Kind: authswitch.Refund, Amount: ref.Amount,
-		CurrencyNumeric: s.cfg.CurrencyNumeric, Channel: "card_present", TerminalID: terminal, TerminalSTAN: platformSTAN(ref.ID),
-		AcquirerID: s.cfg.AcquirerID,
-		Card:       authswitch.Card{PAN: pan, PANRef: pi.panToken, EntryMode: "012", Funding: pi.funding, Brand: pi.brand},
-		Merchant:   authswitch.Merchant{SchemeMID: mid, MCC: mcc, Name: name, City: city, Country: "BR"},
-	})
-	if err != nil {
-		return err
-	}
-	if !res.Approved {
-		return fmt.Errorf("%w: refund authorization %s (%s)", ErrDeclined, res.ResponseCode, res.Decline.Code)
-	}
-	if err := s.post(ctx, tenantID, "refund:"+ref.ID, "refund", ref.ID, cardRefund(pi.brand, pi.MerchantID, ref.Amount)); err != nil {
-		return err
-	}
-	ref.Status = "succeeded"
-	if _, err := s.pool.Exec(ctx, `INSERT INTO refunds (id, tenant_id, payment_intent_id, amount, status, method, auth_id) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-		ref.ID, tenantID, pi.ID, ref.Amount, ref.Status, ref.Method, res.AuthID); err != nil {
-		return err
-	}
-	s.notify(ctx, tenantID, "refund.succeeded", map[string]any{"id": ref.ID, "payment_intent_id": pi.ID, "amount": ref.Amount})
-	return nil
-}
-
-// GetRefund loads a refund.
-func (s *Service) GetRefund(ctx context.Context, tenantID, id string) (*Refund, error) {
-	r := &Refund{Object: "refund", Currency: s.cfg.Currency}
-	err := s.pool.QueryRow(ctx, `SELECT id, payment_intent_id, amount, status, method FROM refunds WHERE tenant_id = $1 AND id = $2`, tenantID, id).
-		Scan(&r.ID, &r.PaymentIntentID, &r.Amount, &r.Status, &r.Method)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, ErrNotFound
-	}
-	return r, err
 }

@@ -1,7 +1,7 @@
 {
-  "id": "574826e2711a552ef2b22fae86e432168bce1c2d5a4e67977bceb3651be3158a",
+  "id": "df1a0389ba9a3832fd8e80b8afe5f13b91842f53a3dfce2e43d248213fc04e6f",
   "pubkey": "efdc9ee499d020d1fd772e619bf637377a9384624aaf4830e3b2740f84ff15f6",
-  "created_at": 1793382130,
+  "created_at": 1793302930,
   "kind": 7712,
   "tags": [
     [
@@ -10,11 +10,11 @@
     ],
     [
       "e",
-      "b7ca94f3f94a6ab17c0812e0110636c8b55617a08271e188579296e4e26ac9f0",
+      "f7f891e21ba91ff57a5c2aced701474df8c770dfec66c21830721480318fc772",
       "wss://relay.goonerspay.example",
       "receipt"
     ]
   ],
-  "content": "{\"amount\":{\"currency\":\"BRL\",\"exponent\":2,\"value\":10000},\"payment_intent_id\":\"pi_01JBK8V6B5N4M3Q2W1E0R9T8Y7\",\"processed_at\":\"2026-10-30T17:42:10Z\",\"reason\":\"requested_by_customer\",\"refund_id\":\"re_01JBMQ0A9S8D7F6G5H4J3K2M1N\",\"type\":\"refund\",\"v\":1}",
-  "sig": "5b12f4dafc3bc9e19d45fdab1bdddb57805ba3daf1c3448dc888b0c96bf8f2e39483945f0f629d90cfd146cde7f915987560773c12304c1fcaa2dcbdc1759ee6"
+  "content": "{\"adjustment_id\":\"adj_01JBMQ0A9S8D7F6G5H4J3K2M1P\",\"amount\":{\"currency\":\"BRL\",\"exponent\":2,\"value\":10000},\"payment_intent_id\":\"pi_01JBK8V6B5N4M3Q2W1E0R9T8Y7\",\"processed_at\":\"2026-10-29T19:42:10Z\",\"reason\":\"requested_by_customer\",\"refund_id\":\"re_01JBMQ0A9S8D7F6G5H4J3K2M1N\",\"type\":\"refund\",\"v\":1}",
+  "sig": "bcbd6581b3e7eb84c9fc4851929de94520f9a7aa578ea19290bb176130daf3569f9c8ae1fb130f70f2245d554de877431a9bab19428804eda7652acdd4a66d1c"
 }

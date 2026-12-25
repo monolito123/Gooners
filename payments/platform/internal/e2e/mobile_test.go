@@ -6,6 +6,7 @@ package e2e
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -34,6 +35,10 @@ type phone struct {
 	account  string
 	terminal string
 	deviceID string
+	platform string // as its device list names it; android when empty
+	app      string // GoonersPay-App: what the phone says it runs
+	// assert signs a login's exact body with the iPhone's App Attest key (App-Attest-Assertion).
+	assert func(body []byte) string
 }
 
 func newPhone(st *stack) *phone {
@@ -47,7 +52,7 @@ func deviceList(t *testing.T, root nostr.Keys, merchant string, at time.Time, ph
 	t.Helper()
 	tags := [][]string{{"v", "1"}, {"merchant", merchant}}
 	for i, p := range phones {
-		tags = append(tags, []string{"device", p.device.PubHex, "android", fmt.Sprintf("Caixa %d", i+1), strconv.FormatInt(at.Unix(), 10)})
+		tags = append(tags, []string{"device", p.device.PubHex, cmp.Or(p.platform, "android"), fmt.Sprintf("Caixa %d", i+1), strconv.FormatInt(at.Unix(), 10)})
 	}
 	ev := nostr.Event{CreatedAt: at.Unix(), Kind: mobileauth.KindDeviceAuthorization, Tags: tags, Content: ""}
 	if err := ev.Sign(root, nil); err != nil {
@@ -56,7 +61,8 @@ func deviceList(t *testing.T, root nostr.Keys, merchant string, at time.Time, ph
 	return ev
 }
 
-func (p *phone) raw(method, path, auth string, body []byte, dpop string) (int, map[string]any) {
+// raw sends a request as given; header holds more names and values, which come last.
+func (p *phone) raw(method, path, auth string, body []byte, dpop string, header ...string) (int, map[string]any) {
 	p.st.t.Helper()
 	req, _ := http.NewRequest(method, p.st.api+path, bytes.NewReader(body))
 	if auth != "" {
@@ -65,8 +71,17 @@ func (p *phone) raw(method, path, auth string, body []byte, dpop string) (int, m
 	if dpop != "" {
 		req.Header.Set("DPoP", dpop)
 	}
+	if p.app != "" {
+		req.Header.Set("GoonersPay-App", p.app)
+	}
+	if p.assert != nil && path == "/v1/auth/nostr" {
+		req.Header.Set("App-Attest-Assertion", p.assert(body))
+	}
 	if method == "POST" {
 		req.Header.Set("Idempotency-Key", fmt.Sprintf("k%d", time.Now().UnixNano()))
+	}
+	for i := 0; i+1 < len(header); i += 2 {
+		req.Header.Set(header[i], header[i+1])
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -102,9 +117,32 @@ func (p *phone) do(method, path string, body any) (int, map[string]any) {
 	return p.raw(method, path, "DPoP "+p.token, b, p.proof(method, pathOnly))
 }
 
+// confirmed is do for what needs somebody at the phone: once a finger unlocked it, the device key
+// signs the request itself.
+func (p *phone) confirmed(method, path string, body any) (int, map[string]any) {
+	p.st.t.Helper()
+	b, _ := json.Marshal(body)
+	key := fmt.Sprintf("k%d", time.Now().UnixNano())
+	sig, err := mobileauth.SignStepUp(p.device, method, p.st.api+path, b, key, time.Now())
+	if err != nil {
+		p.st.t.Fatal(err)
+	}
+	return p.raw(method, path, "DPoP "+p.token, b, p.proof(method, path), "Idempotency-Key", key, mobileauth.StepUpHeader, sig)
+}
+
 func (p *phone) login(t *testing.T) (int, map[string]any) {
 	t.Helper()
-	body, _ := json.Marshal(map[string]any{"dpop_jwk": mobileauth.PublicJWK(p.dpop)})
+	return p.loginWith(t, nil)
+}
+
+// loginWith logs in, sending attestation evidence with the login when given.
+func (p *phone) loginWith(t *testing.T, attestation map[string]any) (int, map[string]any) {
+	t.Helper()
+	req := map[string]any{"dpop_jwk": mobileauth.PublicJWK(p.dpop)}
+	if attestation != nil {
+		req["attestation"] = attestation
+	}
+	body, _ := json.Marshal(req)
 	auth, err := mobileauth.SignNIP98(p.device, "POST", p.st.api+"/v1/auth/nostr", body, time.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -172,12 +210,19 @@ func TestMerchantAppProtocol(t *testing.T) {
 	if c, b := owner.do("GET", "/v1/accounts/"+owner.account+"/balance", nil); c != 200 || num(b["available"]) <= 0 {
 		t.Fatalf("balance: %d %v", c, b)
 	}
-	c, q := owner.do("POST", "/v1/payouts/quotes", map[string]any{"account_id": owner.account, "amount": 1000, "destination": map[string]any{"type": "pix", "key_type": "CNPJ", "key": "12345678000195"}})
+	c, q := owner.do("POST", "/v1/payouts/quotes", map[string]any{"account_id": owner.account, "amount": 1000, "destination": map[string]any{"type": "pix", "key_type": "cnpj", "key": "12345678000195"}})
 	if c != 201 {
 		t.Fatalf("quote: %d %v", c, q)
 	}
-	if c, po := owner.do("POST", "/v1/payouts", map[string]any{"quote_id": q["id"]}); c != 201 || po["status"] != "paid" {
+	if c, out := owner.do("POST", "/v1/payouts", map[string]any{"quote_id": q["id"]}); c != http.StatusForbidden || out["code"] != "step_up_required" {
+		t.Fatalf("a payout from a phone with nobody at it: %d %v", c, out)
+	}
+	c, po := owner.confirmed("POST", "/v1/payouts", map[string]any{"quote_id": q["id"]})
+	if c != 201 || po["status"] != "paid" {
 		t.Fatalf("payout: %d %v", c, po)
+	}
+	if c, again := owner.do("GET", "/v1/payouts/"+po["id"].(string), nil); c != 200 || again["end_to_end_id"] != po["end_to_end_id"] {
+		t.Fatalf("the payout read again: %d %v", c, again)
 	}
 
 	// ---- attacks ----
@@ -228,17 +273,40 @@ func TestMerchantAppProtocol(t *testing.T) {
 		{"POST", "/v1/payment-intents/" + otherPI["id"].(string) + "/cancel", nil, 404},
 		{"POST", "/v1/payment-intents", map[string]any{"merchant_id": other, "amount": 100}, 404},
 		{"GET", "/v1/accounts/" + otherAccount + "/balance", nil, 404},
-		{"POST", "/v1/payouts/quotes", map[string]any{"account_id": otherAccount, "amount": 100, "destination": map[string]any{"type": "pix", "key_type": "CNPJ", "key": "1"}}, 404},
+		{"POST", "/v1/payouts/quotes", map[string]any{"account_id": otherAccount, "amount": 100, "destination": map[string]any{"type": "pix", "key_type": "cnpj", "key": "1"}}, 404},
 		{"POST", "/v1/merchants/" + other + "/enrollment-codes", nil, 404},
-		{"POST", "/v1/refunds", map[string]any{"payment_intent_id": pi["id"], "amount": 100}, 403},
+		{"POST", "/v1/refunds", map[string]any{"payment_intent_id": otherPI["id"], "amount": 100}, 404},
 		{"GET", "/v1/disputes", nil, 403},
 		{"POST", "/v1/merchants", map[string]any{}, 403},
 		{"POST", "/v1/webhook-endpoints", map[string]any{"url": "http://x"}, 403},
 		{"POST", "/v1/terminals", map[string]any{"merchant_id": merchant}, 403},
+		{"GET", "/v1/merchants/" + other + "/summary", nil, 404},
+		{"GET", "/v1/merchants/" + other + "/summary/period", nil, 404},
+		{"GET", "/v1/payment-intents?merchant_id=" + other, nil, 404},
+		{"POST", "/v1/sandbox/pix/payments/" + otherPI["id"].(string), nil, 404},
+		{"GET", "/v1/merchants", nil, 403},
+		{"GET", "/v1/webhook-endpoints", nil, 403},
 	} {
 		if code, out := owner.do(c.method, c.path, c.body); code != c.want {
 			t.Errorf("session %s %s: HTTP %d (want %d) %v", c.method, c.path, code, c.want, out)
 		}
+	}
+	// Its list of payments is its own merchant's, without asking.
+	if c, l := owner.do("GET", "/v1/payment-intents?limit=100", nil); c != 200 {
+		t.Errorf("session listing its payments: HTTP %d", c)
+	} else {
+		for _, x := range l["data"].([]any) {
+			if m := x.(map[string]any)["merchant_id"]; m != merchant {
+				t.Errorf("session lists a payment of %v", m)
+			}
+		}
+		if len(l["data"].([]any)) == 0 {
+			t.Error("session lists none of its own payments")
+		}
+	}
+	// A refund goes back to the payer only; the app may undo its own sales (docs/06 §5).
+	if c, out := owner.do("POST", "/v1/refunds", map[string]any{"payment_intent_id": pi["id"], "amount": 100}); c != 201 {
+		t.Fatalf("a session refunding its own sale: %d %v", c, out)
 	}
 	_, pi2 := owner.do("POST", "/v1/payment-intents", map[string]any{"amount": 700})
 	tapBody["payment_intent_id"], tapBody["terminal_id"], tapBody["stan"] = pi2["id"], "T0THER00", "000102"
@@ -278,5 +346,20 @@ func TestMerchantAppProtocol(t *testing.T) {
 	_ = st.pool.QueryRow(context.Background(), `SELECT status FROM terminals WHERE id = $1`, owner.terminal).Scan(&terminalStatus)
 	if terminalStatus != "revoked" {
 		t.Fatalf("a removed device's terminal is %s", terminalStatus)
+	}
+
+	// Removing and re-adding a phone revives the terminal that the removal revoked, never one
+	// revoked or frozen for another reason (a lost phone, a forked journal, a risk review).
+	st.call("POST", "/v1/terminals/"+cashier.terminal+"/revoke", map[string]any{"reason": "device lost"}, 200)
+	ownerBack := deviceList(t, root, merchant, time.Now().Add(4*time.Second), owner)
+	st.call("POST", "/v1/merchants/"+merchant+"/devices", map[string]any{"device_npub": npub, "platform": "android", "authorization_event": ownerBack}, 201)
+	both = deviceList(t, root, merchant, time.Now().Add(5*time.Second), owner, cashier)
+	st.call("POST", "/v1/merchants/"+merchant+"/devices", map[string]any{"device_npub": cashierNpub, "platform": "android", "authorization_event": both}, 201)
+	for id, want := range map[string]string{owner.terminal: "active|", cashier.terminal: "revoked|device lost"} {
+		var status, reason string
+		_ = st.pool.QueryRow(context.Background(), `SELECT status, COALESCE(revoked_reason, '') FROM terminals WHERE id = $1`, id).Scan(&status, &reason)
+		if status+"|"+reason != want {
+			t.Errorf("terminal %s after remove and re-add: %s|%s, want %s", id, status, reason, want)
+		}
 	}
 }

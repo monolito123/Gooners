@@ -1,10 +1,12 @@
 name: goonersPAY mobile (Android, iOS)
 
 on:
+  # Só no ramo principal: num PR já roda o pull_request, e com os dois cada envio rodava tudo em dobro.
   push:
-    paths: ['payments/mobile/**', 'payments/platform/**', 'payments/nostr/examples/**', '.github/workflows/payments-mobile.yml']
+    branches: [main, claude/gooners-interactive-website-xszyfd]
+    paths: ['payments/mobile/**', 'payments/platform/**', 'payments/nostr/examples/**', 'payments/design/**', 'payments/docs/02-api-reference.md', 'payments/tools/sbom.mjs', '.github/workflows/payments-mobile.yml']
   pull_request:
-    paths: ['payments/mobile/**', 'payments/platform/**', 'payments/nostr/examples/**', '.github/workflows/payments-mobile.yml']
+    paths: ['payments/mobile/**', 'payments/platform/**', 'payments/nostr/examples/**', 'payments/design/**', 'payments/docs/02-api-reference.md', 'payments/tools/sbom.mjs', '.github/workflows/payments-mobile.yml']
   workflow_dispatch:
 
 permissions:
@@ -33,22 +35,26 @@ jobs:
     env:
       GOONERSPAY_SANDBOX: ${{ github.workspace }}/sandbox.json
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: payments/platform/go.mod
           cache-dependency-path: payments/platform/go.sum
 
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
           java-version: '21'
 
-      - uses: gradle/actions/setup-gradle@v4
+      # O Maven Central limita os endereços que pedem demais, e os do CI estão entre eles. Sem isto,
+      # só o ramo principal guarda o que baixou, e cada execução de um PR começa do zero.
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+        with:
+          cache-read-only: false
 
       - name: Wrapper do Gradle íntegro
-        uses: gradle/actions/wrapper-validation@v4
+        uses: gradle/actions/wrapper-validation@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
 
       - name: Android SDK 37
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-37.0" "build-tools;37.0.0" > /dev/null
@@ -66,17 +72,28 @@ jobs:
 
       - name: Núcleo Kotlin (conformidade + sandbox), app (debug, release, lint)
         working-directory: payments/mobile/android
-        run: ./gradlew --no-configuration-cache :core:test :app:assembleDebug :app:assembleRelease :app:lintDebug
+        run: ./gradlew --no-configuration-cache :core:test :app:assembleDebug :app:assembleRelease :app:lintDebug :app:releaseComponents
 
       # O pacote Swift no Linux, na mesma rede do sandbox.
       - name: GoonersPayKit (Swift, Linux)
         run: |
           docker run --rm --network host -v "$GITHUB_WORKSPACE:/w" -w /w/payments/mobile/ios \
-            -e GOONERSPAY_SANDBOX=/w/sandbox.json swift:6.2-noble swift test
+            -e GOONERSPAY_SANDBOX=/w/sandbox.json swift:6.2-noble swift test --force-resolved-versions
+
+      # O que cada app leva dentro, e se o osv.dev conhece falha em alguma dessas versões (docs/05 §4.1).
+      - name: Componentes do app Android (CycloneDX) e vulnerabilidades conhecidas
+        run: |
+          node payments/tools/sbom.mjs android payments/mobile/android/app/build/outputs/components.txt payments/mobile/android/gradle/verification-metadata.xml > "$RUNNER_TEMP/goonerspay-android.cdx.json"
+          node payments/tools/sbom.mjs vulnerable "$RUNNER_TEMP/goonerspay-android.cdx.json"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: components-android
+          path: ${{ runner.temp }}/goonerspay-android.cdx.json
 
       - name: Relatórios
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: android-reports
           path: |
@@ -86,7 +103,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: APK de desenvolvimento
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: goonerspay-debug-apk
           path: payments/mobile/android/app/build/outputs/apk/debug/app-debug.apk
@@ -99,7 +116,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Xcode mais recente
         run: |
@@ -109,11 +126,24 @@ jobs:
 
       - name: GoonersPayKit (Swift, macOS)
         working-directory: payments/mobile/ios
-        run: swift test
+        run: swift test --force-resolved-versions
+
+      - name: Componentes do app do iPhone (CycloneDX) e vulnerabilidades conhecidas
+        working-directory: payments/mobile/ios
+        run: |
+          swift package --force-resolved-versions show-dependencies --format json > "$RUNNER_TEMP/dependencies.json"
+          node ../../tools/sbom.mjs ios App/project.yml Package.resolved "$RUNNER_TEMP/dependencies.json" > "$RUNNER_TEMP/goonerspay-ios.cdx.json"
+          node ../../tools/sbom.mjs vulnerable "$RUNNER_TEMP/goonerspay-ios.cdx.json"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: components-ios
+          path: ${{ runner.temp }}/goonerspay-ios.cdx.json
 
       - name: XcodeGen 2.46.0
         run: |
           curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.46.0/xcodegen.zip
+          echo "4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
           unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
           "$RUNNER_TEMP/xcodegen/bin/xcodegen" --version
 
@@ -127,7 +157,7 @@ jobs:
         run: |
           xcodebuild -project GoonersPay.xcodeproj -scheme GoonersPay -configuration Debug \
             -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/dd" \
-            -skipPackagePluginValidation CODE_SIGNING_ALLOWED=NO build > "$RUNNER_TEMP/sim.log" 2>&1 || { grep -E "error:" "$RUNNER_TEMP/sim.log" | sort -u | head -100; tail -40 "$RUNNER_TEMP/sim.log"; exit 1; }
+            -onlyUsePackageVersionsFromResolvedFile -skipPackagePluginValidation CODE_SIGNING_ALLOWED=NO build > "$RUNNER_TEMP/sim.log" 2>&1 || { grep -E "error:" "$RUNNER_TEMP/sim.log" | sort -u | head -100; tail -40 "$RUNNER_TEMP/sim.log"; exit 1; }
           grep -E "GoonersPay/.*(warning|error):" "$RUNNER_TEMP/sim.log" | sort -u || true
 
       - name: App para aparelho (Release, sem assinatura)
@@ -135,5 +165,5 @@ jobs:
         run: |
           xcodebuild -project GoonersPay.xcodeproj -scheme GoonersPay -configuration Release \
             -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/dd" \
-            -skipPackagePluginValidation CODE_SIGNING_ALLOWED=NO build > "$RUNNER_TEMP/device.log" 2>&1 || { grep -E "error:" "$RUNNER_TEMP/device.log" | sort -u | head -100; tail -40 "$RUNNER_TEMP/device.log"; exit 1; }
+            -onlyUsePackageVersionsFromResolvedFile -skipPackagePluginValidation CODE_SIGNING_ALLOWED=NO build > "$RUNNER_TEMP/device.log" 2>&1 || { grep -E "error:" "$RUNNER_TEMP/device.log" | sort -u | head -100; tail -40 "$RUNNER_TEMP/device.log"; exit 1; }
           grep -E "GoonersPay/.*(warning|error):" "$RUNNER_TEMP/device.log" | sort -u || true

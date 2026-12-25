@@ -1,7 +1,9 @@
 package br.com.gooners.pay.core.auth
 
+import br.com.gooners.pay.core.api.EnrolledDevice
 import br.com.gooners.pay.core.base64
 import br.com.gooners.pay.core.base64Url
+import br.com.gooners.pay.core.nostr.Bech32
 import br.com.gooners.pay.core.nostr.Event
 import br.com.gooners.pay.core.nostr.NostrKeys
 import br.com.gooners.pay.core.randomBytes
@@ -15,16 +17,20 @@ import kotlinx.serialization.json.putJsonObject
 
 internal val json = Json { ignoreUnknownKeys = true; explicitNulls = false; encodeDefaults = true }
 
-/** NIP-98 (kind 27235): the device signs the exact URL, method and body of its login. */
+/**
+ * NIP-98 (kind 27235): the device signs the exact URL, method and body of its login, and of each
+ * request that somebody has to confirm on the phone (docs/02 §3.2). That one is tied to the
+ * request's Idempotency-Key, so sending it again repeats nothing.
+ */
 object Nip98 {
     const val KIND = 27235
 
-    fun event(keys: NostrKeys, method: String, url: String, body: ByteArray, createdAt: Long, aux: ByteArray? = null): Event =
+    fun event(keys: NostrKeys, method: String, url: String, body: ByteArray, createdAt: Long, aux: ByteArray? = null, idempotencyKey: String? = null): Event =
         Event(createdAt = createdAt, kind = KIND, content = "",
-            tags = listOf(listOf("u", url), listOf("method", method), listOf("payload", sha256(body).toHex())))
+            tags = listOfNotNull(listOf("u", url), listOf("method", method), listOf("payload", sha256(body).toHex()), idempotencyKey?.let { listOf("idempotency-key", it) }))
             .signedBy(keys, aux)
 
-    /** The Authorization header value: "Nostr " + base64(event JSON). */
+    /** The value of the Authorization header, or of Step-Up: "Nostr " + base64(event JSON). */
     fun header(event: Event): String = "Nostr " + base64(json.encodeToString(Event.serializer(), event).toByteArray(Charsets.UTF_8))
 }
 
@@ -89,16 +95,47 @@ fun derToRaw(der: ByteArray): ByteArray {
     return int() + int()
 }
 
+/** Android key attestation (docs/05 §2.4). */
+object KeyAttestation {
+    /**
+     * What the app passes to setAttestationChallenge when it generates its DPoP key: binds
+     * the hardware-attested key to the device's Nostr key (conformance vector).
+     */
+    fun challenge(devicePubkeyHex: String): ByteArray = sha256("goonerspay/v1/key-attestation:$devicePubkeyHex")
+}
+
 /** The merchant root key's device authorization list (kind 17710, docs/03 §4.2). */
 object DeviceList {
     const val KIND = 17710
+    const val MAX = 20
 
     data class Entry(val pubkeyHex: String, val platform: String, val label: String)
 
+    /** A phone the platform lists, as an entry of the next list. */
+    fun entry(d: EnrolledDevice) = Entry(Bech32.decode("npub", d.deviceNpub).toHex(), d.platform, d.label.orEmpty())
+
+    /** The first list a phone signs as the owner's: itself, then the phones the owner still has (docs/03 §4.4). */
+    fun first(own: Entry, stay: List<Entry>): List<Entry> = (listOf(own) + stay.filter { it.pubkeyHex != own.pubkeyHex })
+        .also { require(it.size <= MAX) { "Uma loja tem até $MAX aparelhos. Desmarque pelo menos um." } }
+
     fun event(root: NostrKeys, merchantId: String, devices: List<Entry>, createdAt: Long, aux: ByteArray? = null): Event {
-        require(devices.size in 1..20) { "a device list holds 1 to 20 devices" }
+        require(devices.size in 1..MAX) { "a device list holds 1 to $MAX devices" }
         val tags = mutableListOf(listOf("v", "1"), listOf("merchant", merchantId))
         devices.forEach { tags += listOf("device", it.pubkeyHex, it.platform, it.label.take(40), createdAt.toString()) }
         return Event(createdAt = createdAt, kind = KIND, tags = tags, content = "").signedBy(root, aux)
+    }
+}
+
+/** The merchant's root key on a new phone: typed from the paper the owner wrote it on, or from a copy with a password (docs/03 §4.4). */
+object WrittenRootKey {
+    /** The key, once its checksum and the merchant's npub match; [password] opens a copy. The caller wipes it. */
+    fun read(typed: String, rootNpub: String, password: String = ""): NostrKeys {
+        val key = KeyCopy.find(typed)?.let { KeyCopy.open(it, password) } ?: runCatching { NostrKeys.fromNsec(typed.filterNot(Char::isWhitespace)) }.getOrNull()
+        requireNotNull(key) { "A chave digitada não confere. Ela começa com nsec1: compare letra por letra com o papel." }
+        if (key.npub != rootNpub) {
+            key.wipe()
+            throw IllegalArgumentException("Esta não é a chave desta loja. Confira se é o papel ou a cópia certa.")
+        }
+        return key
     }
 }

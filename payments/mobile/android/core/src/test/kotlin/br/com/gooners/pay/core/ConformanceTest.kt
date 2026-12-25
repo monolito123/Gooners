@@ -1,17 +1,33 @@
 package br.com.gooners.pay.core
 
+import br.com.gooners.pay.core.api.PaymentLink
+import br.com.gooners.pay.core.api.PayoutTerms
+import br.com.gooners.pay.core.api.PixCode
+import br.com.gooners.pay.core.api.ProfileContent
 import br.com.gooners.pay.core.auth.DeviceList
 import br.com.gooners.pay.core.auth.Jwk
 import br.com.gooners.pay.core.auth.Nip98
+import br.com.gooners.pay.core.journal.Journal
+import br.com.gooners.pay.core.journal.MemoryJournalStore
+import br.com.gooners.pay.core.links.PublicEvents
 import br.com.gooners.pay.core.nostr.Bech32
+import br.com.gooners.pay.core.nostr.CanonicalJson
+import br.com.gooners.pay.core.nostr.ChaCha20
 import br.com.gooners.pay.core.nostr.Event
+import br.com.gooners.pay.core.nostr.GiftWrap
+import br.com.gooners.pay.core.nostr.Nip44
 import br.com.gooners.pay.core.nostr.NostrKeys
 import br.com.gooners.pay.core.pix.BrCode
+import br.com.gooners.pay.core.remote.ChargeMessage
+import br.com.gooners.pay.core.remote.MessageIdentity
+import br.com.gooners.pay.core.remote.MessageKey
 import br.com.gooners.pay.core.sandbox.DevCard
 import br.com.gooners.pay.core.sandbox.DevFormat
+import br.com.gooners.pay.core.wording.Wording
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -75,6 +91,16 @@ class ConformanceTest {
         assertEquals(x.s("authorization_header"), Nip98.header(rebuilt))
     }
 
+    /** What the phone signs when somebody confirms a payout on it (docs/02 §3.2). */
+    @Test fun stepUpHeaderIsReproduced() {
+        val x = v["step_up"]!!.jsonObject
+        val ev = event(x["event"]!!.jsonObject)
+        val device = NostrKeys(sha256("goonerspay-spec/test-key/merchant-device-android"))
+        val rebuilt = Nip98.event(device, x.s("method"), x.s("url"), x.s("body").toByteArray(), ev.createdAt, x.s("aux").hexToBytes(), x.s("idempotency_key"))
+        assertEquals(ev, rebuilt)
+        assertEquals(x.s("header"), Nip98.header(rebuilt))
+    }
+
     @Test fun jwkThumbprint() {
         val x = v["jwk_thumbprint"]!!.jsonObject
         assertEquals(x.s("thumbprint"), json.decodeFromJsonElement(Jwk.serializer(), x["jwk"]!!).thumbprint())
@@ -86,6 +112,55 @@ class ConformanceTest {
         val root = NostrKeys(sha256("goonerspay-spec/test-key/merchant-root"))
         val entries = ev.tags.filter { it[0] == "device" }.map { DeviceList.Entry(it[1], it[2], it[3]) }
         assertEquals(ev, DeviceList.event(root, ev.tag("merchant")!![1], entries, ev.createdAt, x.s("aux").hexToBytes()))
+    }
+
+    @Test fun canonicalJson() {
+        for (x in v["canonical_json"]!!.jsonArray.map { it.jsonObject }) {
+            assertEquals(x.s("canonical"), CanonicalJson.encode(json.parseToJsonElement(x.s("json"))))
+        }
+    }
+
+    @Test fun journalEntriesAreReproduced() {
+        val j = v["journal"]!!.jsonObject
+        val device = NostrKeys(sha256("goonerspay-spec/test-key/" + j.s("device_role")))
+        val entries = j["entries"]!!.jsonArray.map { it.jsonObject }
+        for (x in entries) {
+            val ev = event(x["event"]!!.jsonObject)
+            assertEquals(ev.content, CanonicalJson.encode(x["fields"]!!))
+            assertEquals(ev, ev.copy(id = "", sig = "", pubkey = "").signedBy(device, x.s("aux").hexToBytes()))
+        }
+        // The journal itself writes the whole chain byte for byte, before any key is unwrapped.
+        var now = 0L
+        val journal = Journal(MemoryJournalStore(), device.publicKeyHex, event(entries[0]["event"]!!.jsonObject).tag("merchant")!![1], "0.1.0", { now }, java.time.ZoneOffset.ofHours(-3))
+        for (x in entries) {
+            val f = x["fields"]!!.jsonObject
+            val want = event(x["event"]!!.jsonObject)
+            now = want.createdAt
+            val wrote = when (val type = f.s("type")) {
+                "cash_sale" -> journal.cashSale(f["amount"]!!.jsonObject["value"]!!.jsonPrimitive.long)
+                "cash_sale_voided" -> journal.undoCashSale(f.s("voids"))
+                else -> journal.append(type, JsonObject(f - setOf("v", "seq", "prev", "type", "local_time", "app")))
+            }
+            assertEquals(f.s("type"), want.id, wrote.id)
+        }
+    }
+
+    @Test fun deviceRiskModel() {
+        val x = v["device_risk"]!!.jsonObject
+        assertEquals(x.s("model"), br.com.gooners.pay.core.risk.DeviceModel.NAME)
+        assertEquals(x["max_signals"]!!.jsonPrimitive.int, br.com.gooners.pay.core.risk.DeviceModel.MAX_SIGNALS)
+        assertEquals(x["weights"]!!.jsonObject.mapValues { it.value.jsonPrimitive.int }, br.com.gooners.pay.core.risk.DeviceModel.WEIGHTS)
+        for (c in x["cases"]!!.jsonArray) {
+            val o = c.jsonObject
+            val got = br.com.gooners.pay.core.risk.DeviceModel.score(o["signals"]!!.jsonArray.map { it.jsonPrimitive.content })
+            assertEquals(o.toString(), o["score_milli"]!!.jsonPrimitive.int, got.milli)
+            assertEquals(o.toString(), o["sent"]!!.jsonArray.map { it.jsonPrimitive.content }, got.signals)
+        }
+    }
+
+    @Test fun keyAttestationChallenge() {
+        val x = v["key_attestation_challenge"]!!.jsonObject
+        assertEquals(x.s("challenge"), br.com.gooners.pay.core.auth.KeyAttestation.challenge(x.s("device_pubkey")).toHex())
     }
 
     @Test fun sandboxCardFormat() {
@@ -106,6 +181,154 @@ class ConformanceTest {
             val broken = x.s("code").dropLast(1) + if (x.s("code").last() == '0') '1' else '0'
             assertTrue(runCatching { BrCode.decode(broken) }.isFailure)
         }
+    }
+
+    /** The codes the phone makes while the platform does not answer are the platform's own, byte for byte. */
+    @Test fun staticCodesAreReproduced() {
+        for (x in v["static_codes"]!!.jsonArray.map { it.jsonObject }) {
+            val shop = PixCode(x.s("key"), x.s("description"), x.s("merchant_name"), x.s("merchant_city"), "GPA", 1, "")
+            assertEquals(x.s("code"), BrCode.static(shop, x.s("txid"), x["centavos"]!!.jsonPrimitive.long))
+        }
+        val shop = PixCode("k", "", "n", "c", "GPA43WG9TM7C", 1, "")
+        val txids = List(200) { BrCode.saleTxid(shop) }
+        assertTrue(txids.all { Regex("GPA43WG9TM7C[0-9A-Z]{10}").matches(it) })
+        assertEquals(200, txids.toSet().size)
+        assertTrue(runCatching { BrCode.static(shop, "x".repeat(96), 0) }.isFailure) // too long for its field: no code rather than a broken one
+    }
+
+    /** What a shop signs for everybody: the platform takes only what it would write itself. */
+    @Test fun publicEventsAreReproduced() {
+        val x = v["public_events"]!!.jsonObject
+        val (device, root) = listOf("device_role", "root_role").map { NostrKeys(sha256("goonerspay-spec/test-key/" + x.s(it))) }
+        val links = x["links"]!!.jsonArray.map { it.jsonObject }
+        for (l in links) {
+            val ev = event(l["event"]!!.jsonObject)
+            assertEquals(ev, PublicEvents.link(json.decodeFromJsonElement(PaymentLink.serializer(), l["link"]!!), root.publicKeyHex, ev.createdAt).signedBy(device, l.s("aux").hexToBytes()))
+        }
+        val profiles = x["profiles"]!!.jsonArray.map { it.jsonObject }
+        for (p in profiles) {
+            val ev = event(p["event"]!!.jsonObject)
+            assertEquals(ev, PublicEvents.profile(json.decodeFromJsonElement(ProfileContent.serializer(), p["profile"]!!), ev.createdAt).signedBy(root, p.s("aux").hexToBytes()))
+        }
+        assertTrue(links.size >= 4 && profiles.size >= 2)
+    }
+
+    private fun refused(f: () -> Unit) = runCatching(f).exceptionOrNull() is IllegalArgumentException
+
+    @Test fun textsForOneOtherKey() {
+        // RFC 8439 §2.4.2.
+        val plain = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.".toByteArray()
+        assertEquals("6e2e359a2568f98041ba0728dd0d6981e97e7aec1d4360c20a27afccfd9fae0bf91b65c5524733ab8f593dabcd62b3571639d624e65152ab8f530c359f0861d8" +
+            "07ca0dbf500d6a6156a38e088a22b65e52bc514d16ccf806818ce91ab77937365af90bbf74a35be6b40b8eedf2785e42874d",
+            ChaCha20.xor(ByteArray(32) { it.toByte() }, "000000000000004a00000000".hexToBytes(), plain, counter = 1).toHex())
+
+        val x = v["nip44"]!!.jsonObject
+        val standard = x["standard"]!!.jsonObject
+        val pair = x["pair"]!!.jsonObject
+        val a = NostrKeys(pair.s("secret_a").hexToBytes())
+        val key = Nip44.conversationKey(a, pair.s("public_b"))
+        assertEquals(pair.s("conversation_key"), key.toHex())
+        assertEquals(pair.s("conversation_key"), Nip44.conversationKey(NostrKeys(pair.s("secret_b").hexToBytes()), pair.s("public_a")).toHex())
+        val first = Nip44.conversationKey(NostrKeys(standard.s("secret_a").hexToBytes()), NostrKeys(standard.s("secret_b").hexToBytes()).publicKeyHex)
+        assertEquals(standard.s("conversation_key"), first.toHex())
+        for ((k, t) in x["valid"]!!.jsonArray.map { key to it.jsonObject } + (first to standard)) {
+            assertEquals(t.s("payload"), Nip44.encrypt(t.s("plaintext"), k, t.s("nonce").hexToBytes()))
+            assertEquals(t.s("plaintext"), Nip44.decrypt(t.s("payload"), k))
+        }
+        for ((why, payload) in x["invalid"]!!.jsonObject) assertTrue(why, refused { Nip44.decrypt(payload.jsonPrimitive.content, key) })
+        for (k in x["not_a_key"]!!.jsonArray) assertTrue(refused { Nip44.conversationKey(a, k.jsonPrimitive.content) })
+        assertTrue(refused { Nip44.encrypt("", key) })
+        assertTrue(refused { Nip44.encrypt("x".repeat(65_536), key) })
+        val longest = "x".repeat(65_535)
+        assertEquals(longest, Nip44.decrypt(Nip44.encrypt(longest, key), key))
+        assertFalse("each text has a nonce of its own", Nip44.encrypt("a", key) == Nip44.encrypt("a", key))
+    }
+
+    private val now = 1_793_295_730L // 2026-10-29T17:42:10Z, when the examples were written
+
+    @Test fun aDeviceKeyVouchesForAMessageKey() {
+        for (x in v["message_keys"]!!.jsonArray.map { it.jsonObject }) {
+            val device = NostrKeys(sha256("goonerspay-spec/test-key/" + x.s("device_role")))
+            val key = json.decodeFromJsonElement(MessageKey.serializer(), x["message_key"]!!)
+            val until = x.s("until").toLong()
+            assertEquals(key, MessageKey.sign(device, NostrKeys(x.s("secret").hexToBytes()).publicKeyHex, until, x.s("aux").hexToBytes()))
+            assertTrue(key.vouchedBy(device.publicKeyHex, now))
+            assertTrue("clocks may be two minutes apart", key.vouchedBy(device.publicKeyHex, until - MessageKey.LIFE - 120))
+            for ((why, wrong) in mapOf(
+                "over" to key.vouchedBy(device.publicKeyHex, until),
+                "for more than a day" to key.vouchedBy(device.publicKeyHex, until - MessageKey.LIFE - 121),
+                "another phone's" to key.vouchedBy(NostrKeys.generate().publicKeyHex, now),
+                "another key" to key.copy(pubkey = device.publicKeyHex).vouchedBy(device.publicKeyHex, now),
+                "a later end" to key.copy(expiresAt = "2026-10-30T10:22:11Z").vouchedBy(device.publicKeyHex, now),
+                "an end written otherwise" to key.copy(expiresAt = "2026-10-30T10:22:10+00:00").vouchedBy(device.publicKeyHex, now),
+                "no date" to key.copy(expiresAt = "2026-02-30T10:22:10Z").vouchedBy(device.publicKeyHex, now),
+                "capital letters" to key.copy(sig = key.sig.uppercase()).vouchedBy(device.publicKeyHex, now),
+                "no signature" to key.copy(sig = "").vouchedBy(device.publicKeyHex, now),
+            )) assertFalse(why, wrong)
+        }
+    }
+
+    @Test fun phonesUnderstandEachOther() {
+        val vouched = v["message_keys"]!!.jsonArray.map { it.jsonObject }.associate {
+            it.s("device_role").removePrefix("merchant-device-") to (NostrKeys(it.s("secret").hexToBytes()) to MessageIdentity.Vouched(
+                NostrKeys(sha256("goonerspay-spec/test-key/" + it.s("device_role"))).publicKeyHex, json.decodeFromJsonElement(MessageKey.serializer(), it["message_key"]!!)))
+        }
+        val root = NostrKeys(sha256("goonerspay-spec/test-key/merchant-root")).publicKeyHex
+        for (x in v["remote_charges"]!!.jsonArray.map { it.jsonObject }) {
+            val (sender, word) = vouched.getValue(x.s("from"))
+            val (reader, _) = vouched.getValue(x.s("to"))
+            val inner = event(x["event"]!!.jsonObject)
+            val wrap = event(x["wrap"]!!.jsonObject)
+            assertEquals(inner, GiftWrap.open(wrap, reader))
+            val heard = ChargeMessage.read(inner, root, inner.createdAt)!!
+            assertEquals(sender.publicKeyHex, heard.key)
+            assertEquals(word.device, heard.device)
+            val says = x["says"]!!.jsonObject
+            assertEquals(says.s("action"), heard.message.action.name.lowercase())
+            assertEquals(says.s("payment_intent_id"), heard.message.payment)
+            assertEquals(says["amount"]!!.jsonObject.s("value").toLong(), heard.message.amount.value)
+            assertEquals(says["method"]?.jsonPrimitive?.content, heard.message.method?.name?.lowercase())
+            assertEquals(says["installments"]?.jsonPrimitive?.int, heard.message.installments)
+            assertEquals(says["display"]?.jsonPrimitive?.content, heard.message.display)
+            assertEquals(says["state"]?.jsonPrimitive?.content, heard.message.state?.name?.lowercase())
+            assertEquals(says["goes_on_as"]?.jsonPrimitive?.content, heard.message.goesOnAs)
+            // Written here, it is the same event; wrapped here, the other phone reads it.
+            assertEquals(inner, heard.message.event(reader.publicKeyHex, root, sender, word, inner.createdAt, x.s("aux").hexToBytes()))
+            val mine = GiftWrap.wrap(inner, sender, reader.publicKeyHex)
+            assertEquals(inner, GiftWrap.open(mine, reader))
+            assertFalse("a key used once", mine.pubkey in setOf(sender.publicKeyHex, reader.publicKeyHex))
+
+            // Nobody else opens it, and nothing in it can be changed on the way.
+            assertEquals(null, GiftWrap.open(wrap, sender))
+            assertEquals(null, GiftWrap.open(wrap.copy(createdAt = wrap.createdAt + 1), reader))
+            assertEquals(null, GiftWrap.open(wrap.copy(kind = 1059).signedBy(sender), reader))
+            // Sealed by somebody else, a phone's signed message is not a message of theirs.
+            assertEquals(null, GiftWrap.open(GiftWrap.wrap(inner, NostrKeys.generate(), reader.publicKeyHex), reader))
+
+            // It is for this shop, by a phone whose device key says so, and for now.
+            assertEquals(null, ChargeMessage.read(inner, reader.publicKeyHex, inner.createdAt))
+            assertEquals(null, ChargeMessage.read(inner, "", inner.createdAt))
+            assertEquals(null, ChargeMessage.read(inner.copy(kind = 1).signedBy(sender), root, inner.createdAt))
+            assertEquals(null, ChargeMessage.read(inner.signedBy(NostrKeys.generate()), root, inner.createdAt))
+            assertEquals(null, ChargeMessage.read(inner.copy(tags = inner.tags.dropLast(1)).signedBy(sender), root, inner.createdAt))
+            assertTrue(ChargeMessage.read(inner, root, inner.createdAt + 140) != null)
+            assertEquals(null, ChargeMessage.read(inner, root, inner.createdAt + 141))
+            assertTrue(ChargeMessage.read(inner, root, inner.createdAt - 120) != null)
+            assertEquals(null, ChargeMessage.read(inner, root, inner.createdAt - 121))
+            for (never in listOf(Long.MAX_VALUE, Long.MIN_VALUE, Long.MIN_VALUE + 1)) assertEquals(null, ChargeMessage.read(inner.copy(createdAt = never).signedBy(sender), root, inner.createdAt))
+            for ((from, to) in listOf("pi_01JBK3Z9Y8X7W6V5T4S3R2Q1P0" to "pi_01JBK3Z9Y8X7W6V5T4S3R2Q1P/../x", "\"v\":1" to "\"v\":2", "\"action\"" to "\"acts\"",
+                "\"currency\":\"BRL\"," to "", "\"ttl_s\":20," to "", ",\"v\":1" to "")) {
+                assertTrue(from, from in inner.content)
+                assertEquals(to, null, ChargeMessage.read(inner.copy(content = inner.content.replace(from, to)).signedBy(sender), root, inner.createdAt))
+            }
+        }
+    }
+
+    /** A standing payout is described in the sentence the platform writes to the merchant. */
+    @Test fun standingPayoutsReadAlike() {
+        val cases = v["payout_schedules"]!!.jsonArray.map { it.jsonObject }
+        assertTrue(cases.size >= 11)
+        for (x in cases) assertEquals(x.s("words"), Wording.standing(json.decodeFromJsonElement(PayoutTerms.serializer(), x["schedule"]!!)))
     }
 
     @Test fun money() {

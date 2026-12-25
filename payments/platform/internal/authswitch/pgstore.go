@@ -9,7 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// PgStore persists authorizations and the reversal queue in PostgreSQL / CockroachDB.
+// PgStore persists authorizations and the reversal queue in PostgreSQL.
 type PgStore struct{ pool *pgxpool.Pool }
 
 // NewPgStore returns a store on a migrated database.
@@ -36,11 +36,11 @@ func scanRecord(row pgx.Row) (*Record, error) {
 
 func (s *PgStore) Begin(ctx context.Context, r *Record) (*Record, error) {
 	tag, err := s.pool.Exec(ctx, `INSERT INTO authorizations (auth_id, tenant_id, payment_intent_id, kind, terminal_id, terminal_stan, local_date,
-			amount, currency_numeric, processing_code, entry_mode, pan_ref, merchant_mid, mcc, merchant_name, merchant_city, acquirer_id, status)
-		VALUES ($1, $2, NULLIF($3, ''), $4, $5, $6, $7, $8, $9, $10, NULLIF($11, ''), NULLIF($12, ''), $13, $14, $15, $16, NULLIF($17, ''), $18)
+			amount, currency_numeric, processing_code, entry_mode, pan_ref, merchant_mid, mcc, merchant_name, merchant_city, acquirer_id, status, cvm, chip)
+		VALUES ($1, $2, NULLIF($3, ''), $4, $5, $6, $7, $8, $9, $10, NULLIF($11, ''), NULLIF($12, ''), $13, $14, $15, $16, NULLIF($17, ''), $18, NULLIF($19, ''), $20)
 		ON CONFLICT (tenant_id, terminal_id, terminal_stan, local_date) DO NOTHING`,
 		r.AuthID, r.TenantID, r.PaymentIntentID, string(r.Kind), r.TerminalID, r.TerminalSTAN, r.LocalDate, r.Amount, r.CurrencyNumeric,
-		r.ProcessingCode, r.EntryMode, r.PANRef, r.MerchantMID, r.MCC, r.MerchantName, r.MerchantCity, r.AcquirerID, string(r.Status))
+		r.ProcessingCode, r.EntryMode, r.PANRef, r.MerchantMID, r.MCC, r.MerchantName, r.MerchantCity, r.AcquirerID, string(r.Status), r.CVM, r.Chip)
 	if err != nil {
 		return nil, err
 	}
@@ -58,7 +58,28 @@ func (s *PgStore) MarkSent(ctx context.Context, authID, route, stan, rrn, de7 st
 
 func (s *PgStore) Complete(ctx context.Context, authID string, st Status, rc, code, ntid string) error {
 	return s.exec1(ctx, `UPDATE authorizations SET status = $2, response_code = NULLIF($3, ''), auth_code = NULLIF($4, ''), network_txn_id = NULLIF($5, ''), updated_at = now()
-		WHERE auth_id = $1`, authID, string(st), rc, code, ntid)
+		WHERE auth_id = $1 AND status IN ('received', 'sent')`, authID, string(st), rc, code, ntid)
+}
+
+func (s *PgStore) TimeOut(ctx context.Context, authID string, r Reversal) error {
+	return s.exec1(ctx, `WITH closed AS (UPDATE authorizations SET status = 'timed_out', updated_at = now() WHERE auth_id = $1 AND status IN ('received', 'sent') RETURNING auth_id)
+		INSERT INTO reversal_queue (auth_id, route, amount, reason, network_stan, de7, attempts, next_at)
+		SELECT auth_id, $2, $3, $4, $5, $6, $7, $8 FROM closed`, authID, r.Route, r.Amount, r.Reason, r.NetworkSTAN, r.DE7, r.Attempts, r.NextAt)
+}
+
+func (s *PgStore) Unfinished(ctx context.Context, olderThan time.Duration, limit int) ([]Record, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+recCols+` FROM authorizations WHERE status IN ('received', 'sent') AND updated_at <= now() - make_interval(secs => $1)
+		ORDER BY updated_at LIMIT $2`, olderThan.Seconds(), limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Record, error) {
+		r, err := scanRecord(row)
+		if err != nil {
+			return Record{}, err
+		}
+		return *r, nil
+	})
 }
 
 func (s *PgStore) Get(ctx context.Context, authID string) (*Record, error) {
@@ -70,9 +91,9 @@ func (s *PgStore) AddReversed(ctx context.Context, authID string, amount int64, 
 }
 
 func (s *PgStore) EnqueueReversal(ctx context.Context, r Reversal) error {
-	_, err := s.pool.Exec(ctx, `INSERT INTO reversal_queue (auth_id, route, amount, reason, network_stan, de7, attempts, next_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, r.AuthID, r.Route, r.Amount, r.Reason, r.NetworkSTAN, r.DE7, r.Attempts, r.NextAt)
-	return err
+	return s.exec1(ctx, `WITH pending AS (UPDATE authorizations SET status = 'reversal_pending', updated_at = now() WHERE auth_id = $1 RETURNING auth_id)
+		INSERT INTO reversal_queue (auth_id, route, amount, reason, network_stan, de7, attempts, next_at)
+		SELECT auth_id, $2, $3, $4, $5, $6, $7, $8 FROM pending`, r.AuthID, r.Route, r.Amount, r.Reason, r.NetworkSTAN, r.DE7, r.Attempts, r.NextAt)
 }
 
 // DueReversals leases due items for 30 s (SKIP LOCKED), so several switch instances share the queue.

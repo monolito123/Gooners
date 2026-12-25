@@ -3,11 +3,13 @@
 //
 //	schemesim -listen :8583 -dialect generic-1987-ascii
 //	schemesim -listen :8583 -dialect-file ./licensed/visa-base1.json -tls-cert host.pem -tls-key host.key -client-ca acquirers.pem
+//	schemesim -listen :8583 -pin-key-hex $NETWORK_PIN_KEY   # the issuer checks online PINs (test PIN 1234)
 package main
 
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"flag"
 	"log/slog"
 	"os"
@@ -29,6 +31,8 @@ func main() {
 	clientCA := flag.String("client-ca", "", "CA bundle for client certificates; enables mutual TLS")
 	late := flag.Duration("late-delay", 12*time.Second, "delay for amounts ending in 99 (late response)")
 	requireSignOn := flag.Bool("require-sign-on", true, "refuse financial messages before 0800/001")
+	pinKey := flag.String("pin-key-hex", os.Getenv("SCHEMESIM_PIN_KEY_HEX"), "the network's PIN key (double-length TDES, hex): checks online PINs in DE 52")
+	testPIN := flag.String("test-pin", "1234", "every test card's PIN")
 	flag.Parse()
 
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
@@ -68,6 +72,13 @@ func main() {
 	sim := schemesim.New(iso8583.NewCodec(spec))
 	sim.LateDelay = *late
 	sim.RequireSignOn = *requireSignOn
+	sim.TestPIN = *testPIN
+	if *pinKey != "" {
+		if sim.PINKey, err = hex.DecodeString(*pinKey); err != nil || len(sim.PINKey) != 16 {
+			log.Error("the PIN key is a double-length TDES key: 32 hex digits")
+			os.Exit(1)
+		}
+	}
 	sim.Logger = log
 	addr, err := sim.Listen(*listen, tlsCfg)
 	if err != nil {

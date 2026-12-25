@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/monolito123/Gooners/payments/platform/internal/trace"
 	"github.com/monolito123/Gooners/payments/platform/pkg/apipix"
 )
 
@@ -47,10 +48,12 @@ type Result struct {
 	Reason     string
 }
 
-// Sender sends Pix transfers.
+// Sender sends Pix transfers. The platform asks Get about one it had no answer for, and sends one
+// the bank does not know (ErrNotFound) again with the same key. So an adapter returns a *Rejection
+// only when nothing was sent, and ErrNotFound only when the bank has never received it.
 type Sender interface {
 	Send(ctx context.Context, t Transfer) (Result, error)
-	Get(ctx context.Context, id string) (Result, error)
+	Get(ctx context.Context, id string) (Result, error) // id is the IdempotencyKey
 }
 
 // HTTPConfig of the generic partner-bank adapter.
@@ -78,7 +81,7 @@ func NewHTTPSender(cfg HTTPConfig) *HTTPSender {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.TLSClientConfig = cfg.TLS
 	cfg.BaseURL = strings.TrimRight(cfg.BaseURL, "/")
-	return &HTTPSender{cfg: cfg, http: &http.Client{Transport: tr, Timeout: cfg.Timeout}}
+	return &HTTPSender{cfg: cfg, http: &http.Client{Transport: trace.Transport(tr), Timeout: cfg.Timeout}}
 }
 
 type wire struct {
@@ -93,8 +96,40 @@ type wire struct {
 	Motivo      string `json:"motivo,omitempty"`
 }
 
-// ErrRejected is returned when the bank refuses a transfer synchronously.
-var ErrRejected = errors.New("pixout: transfer rejected")
+// ErrNotFound is returned by Get when the bank has never received a transfer.
+var ErrNotFound = errors.New("pixout: the bank knows no such transfer")
+
+// Rejection is returned by Send when the bank refuses a transfer: nothing was sent, and nothing
+// will be. Any other error leaves the outcome unknown.
+type Rejection struct {
+	HTTP   int
+	Reason string // in the bank's words, when it gives any
+}
+
+func (r *Rejection) Error() string {
+	return strings.TrimSuffix(fmt.Sprintf("pixout: transfer rejected: HTTP %d: %s", r.HTTP, r.Reason), ": ")
+}
+
+// refusal is what an answer with an error status says about the transfer. The statuses that speak
+// of the credential, of too many requests or of the same key in use say nothing about it.
+func refusal(status int, body []byte) error {
+	switch status {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusRequestTimeout, http.StatusConflict, http.StatusTooEarly, http.StatusTooManyRequests:
+	default:
+		if status >= 400 && status < 500 {
+			var w struct {
+				Motivo string `json:"motivo"`
+				Detail string `json:"detail"` // RFC 9457
+			}
+			_ = json.Unmarshal(body, &w)
+			if w.Motivo == "" {
+				w.Motivo = w.Detail
+			}
+			return &Rejection{HTTP: status, Reason: w.Motivo}
+		}
+	}
+	return fmt.Errorf("pixout: HTTP %d: %.200s", status, strings.TrimSpace(string(body)))
+}
 
 func (s *HTTPSender) call(ctx context.Context, method, path string, in *wire) (Result, error) {
 	var body io.Reader
@@ -124,10 +159,10 @@ func (s *HTTPSender) call(ctx context.Context, method, path string, in *wire) (R
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		if resp.StatusCode >= 400 && resp.StatusCode < 500 {
-			return Result{}, fmt.Errorf("%w: HTTP %d: %s", ErrRejected, resp.StatusCode, strings.TrimSpace(string(b)))
+		if method == http.MethodGet && resp.StatusCode == http.StatusNotFound {
+			return Result{}, ErrNotFound
 		}
-		return Result{}, fmt.Errorf("pixout: HTTP %d", resp.StatusCode)
+		return Result{}, refusal(resp.StatusCode, b)
 	}
 	var w wire
 	if err := json.Unmarshal(b, &w); err != nil {
@@ -136,8 +171,8 @@ func (s *HTTPSender) call(ctx context.Context, method, path string, in *wire) (R
 	return Result{ID: w.ID, EndToEndID: w.EndToEndID, Status: w.Status, Reason: w.Motivo}, nil
 }
 
-// Send posts a transfer. Network errors leave the outcome unknown: call Get with the
-// same idempotency key (or resend; the contract is idempotent) before giving up.
+// Send posts a transfer. An error other than a *Rejection leaves the outcome unknown: call Get
+// with the same idempotency key (or resend; the contract is idempotent) before giving up.
 func (s *HTTPSender) Send(ctx context.Context, t Transfer) (Result, error) {
 	if t.Amount <= 0 || t.Key == "" || t.IdempotencyKey == "" {
 		return Result{}, fmt.Errorf("pixout: amount, key and idempotency key are required")

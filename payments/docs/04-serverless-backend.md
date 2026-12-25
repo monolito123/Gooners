@@ -28,7 +28,7 @@ flowchart TB
     end
     subgraph CDEA["CDE account (PCI DSS scope)"]
       SWT["Authorization switch (ECS, Go)"]
-      VLT["Vault (ECS) + CloudHSM (KEKs)"]
+      VLT["Vault (ECS) + KMS (KEKs)"]
       TDS["3DS server"]
     end
     MSK[["Amazon MSK (Kafka)"]]
@@ -68,7 +68,7 @@ flowchart TB
 | Long workflows (KYB, disputes, payouts, daily clearing) | Step Functions | Durable state machines with timers, retries and human tasks, and nothing to keep running |
 | **Ledger service** | ECS Fargate (Go), always on, ≥ 3 tasks per AZ | Holds a connection pool to the database. Predictable p99. Owns the posting invariants in one place |
 | **Authorization switch, scheme adapters** | ECS in the CDE account; containers in the colocation sites | Persistent ISO 8583 sessions, HSM sessions and strict latency. Lambda cannot keep a socket to MIP |
-| Card vault | ECS in the CDE + CloudHSM | Same reasons, plus a small, auditable PCI footprint |
+| Card vault | ECS in the CDE + KMS | Same reasons, plus a small, auditable PCI footprint |
 | Receipt and statement signer | Nitro Enclave on EC2 | Keys are usable only by attested code ([§4.2](#42-key-management)) |
 | Nostr relays | strfry on containers in three providers | Long-lived WebSockets ([03 §8](03-nostr-layer.md#8-relay-architecture)) |
 | Ledger database | CockroachDB across three providers | Strict serializable, multi-provider survival ([§5](#5-multi-region-multi-provider-resilience)) |
@@ -100,7 +100,7 @@ The ledger hold is written *in parallel* with the scheme round trip. If the hold
 |-------------|----------|---------|
 | `edge-integration` | Cloudflare tunnels, regional ingress | Connected-to (no CHD) |
 | `core-prod` | Lambdas, Step Functions, ledger service, liquidity, risk, signer | Out of scope (tokens only) |
-| `cde-prod` | Switch, vault, 3DS server, CloudHSM | **In scope** |
+| `cde-prod` | Switch, vault, 3DS server, the vault's KMS keys | **In scope** |
 | `data-prod` | MSK, S3 archive, CockroachDB nodes (AWS side) | Out of scope (no CHD in topics, enforced by schema registry rules) |
 | `security` | GuardDuty, Security Hub, SIEM forwarders, KMS root keys | Connected-to |
 | `log-archive` | Organization CloudTrail, VPC flow logs (Object Lock) | Connected-to |
@@ -194,9 +194,9 @@ There is no dual write anywhere: a service never writes to the database *and* pu
 
 Step Functions state machines, each with explicit compensation steps:
 
-- **KYB**: CNPJ registry → representatives → liveness → sanctions and PEP screening → MCC risk → pricing → device binding → active. Human review states for medium-risk results, with SLA timers.
-- **Payout**: quote → risk check → ledger hold → Pix send → confirm or return → release or post.
-- **Dispute**: intake → evidence assembly → merchant window → submission → outcome → ledger.
+- **KYB**: CNPJ registry → representatives → liveness → sanctions and PEP screening → MCC risk → pricing → device binding → active. Human review states for medium-risk results, with SLA timers. Built in the platform: the CNPJ registry (BrasilAPI or a self-hosted minhareceita), representatives against the registered partners, sanctions screening of every name (OFAC and the UN list), MCC risk and company age, with `review` for people and automatic activation of clean results ([runbook §4.1](../integration/operations-runbook.md#41-kyb-approval)). Liveness, individuals' identity (CPF) and PEP lists wait for providers.
+- **Payout**: quote → risk check → ledger hold → Pix send → confirm or return → release or post. A standing payout starts the same at each of its dates, once ([02 §7.3](02-api-reference.md#73-post-v1payout-schedules)).
+- **Dispute**: intake → evidence assembly → merchant window → filing → outcome → ledger. Built in the platform ([01 §7.1](01-acquiring-engine.md#71-lifecycle)).
 - **Daily clearing**: cut-off → build files → submit → acknowledgements → register receivables → reconcile.
 
 ---
@@ -224,7 +224,8 @@ Chart of accounts (core subset):
 | `liability.merchant_payable.{merchant}` | credit | no | Earned by the merchant, not yet available |
 | `liability.merchant_wallet.{merchant}` | credit | no | Available e-money balance (safeguarded) |
 | `liability.merchant_reserve.{merchant}` | credit | no | Rolling reserve held against risk |
-| `liability.pix_in_transit` | credit | no | Payouts sent, not yet confirmed by SPI |
+| `liability.pix_in_transit` | credit | no | Payouts and Pix refunds sent, not yet confirmed by SPI |
+| `liability.orders_in_transit` | credit | no | Paid from wallets for crypto, foreign currency or shares, while the venue has not said what became of the order ([09 §2.1](09-digital-assets-international-b3.md#21-when-a-venue-does-not-answer)) |
 | `liability.scheme_payable.{visa,mastercard}` | credit | no | Refunds and chargebacks owed to the schemes |
 | `liability.funding.{credit_line,fidc}` | credit | no | Funding used for instant settlement |
 | `revenue.{mdr,advance_fees,payout_fees}` | credit | no | Platform revenue |
@@ -317,16 +318,24 @@ The ledger service posts a journal in **one serializable transaction**:
 5. If any account with `allow_negative = false` would end below zero, abort the transaction. For an available-balance check on a sharded account, the service reads all shards `FOR UPDATE` first.
 6. Insert the outbox row(s), then commit. On a serialization conflict (SQLSTATE `40001`), retry with jittered backoff, up to 5 times.
 
-Invariants checked continuously by an independent verifier job (a separate codebase, read-only credentials), with paging on any violation:
+Nine invariants say that the ledger is right. L1 to L6 are about the ledger alone; L7 to L9 hold it against the approvals, the sales and the payment schedules:
 
-| # | Invariant | Query idea |
-|---|-----------|------------|
+| # | Invariant | How it is checked |
+|---|-----------|-------------------|
 | L1 | Every journal balances | `SUM(CASE direction WHEN 'debit' THEN amount ELSE -amount END) = 0` per journal |
 | L2 | Balances equal the sum of postings | Recompute per account and shard; compare with `balances` |
 | L3 | No forbidden negative balance | `balance >= 0` for every account with `allow_negative = false` |
 | L4 | The trial balance is zero | Debit-normal totals = credit-normal totals per currency |
-| L5 | Safeguarding (§3.6) | Σ(`merchant_wallet.*` + `merchant_reserve.*` + `pix_in_transit`) ≤ `asset.safeguarding_reserve`, after every journal |
-| L6 | Clearing ties out | Captured authorizations = journals of type `card_capture` per day ([01 §8.3](01-acquiring-engine.md#83-reconciliation-invariants)) |
+| L5 | Safeguarding (§3.6) | Σ(`merchant_wallet.*` + `merchant_reserve.*` + `pix_in_transit` + `orders_in_transit`) ≤ `asset.safeguarding_reserve`, after every journal |
+| L6 | Custody covers holdings ([09 §2](09-digital-assets-international-b3.md#2-one-ledger-many-assets)) | In each asset other than reais, Σ(`merchant_holding.*` + `asset_clearing.*` + `compliance_hold.*`) ≤ Σ `asset.custody.*` |
+| L7 | Every sale is booked | What a sale's journal (`card_capture`, `pix_received`, `crypto_settle`) brings the merchants and the platform's fee = what the customer paid; no such journal is without its sale |
+| L8 | Every approval is a sale | Each approved purchase is one card sale of its amount, or was reversed. What changed in the last hour may still be on its way |
+| L9 | What is owed is scheduled | `merchant_payable.m` = Σ of m's pending receivables, which its payment schedule and the registrar go by. Those being released right now may be in or out |
+
+- **Every minute** `platform serve` checks what the balances alone show: L3 to L6. **Every night** at 05:00 it checks all nine, from every posting. One replica does it at a time, apart from the other jobs. Any violation pages ([runbook §4.25](../integration/operations-runbook.md#425-the-ledger-is-wrong)).
+- The questions are SQL of their own: they share nothing with the code that posts, so an error there cannot hide itself.
+- `platform verify-ledger` asks all nine by hand. It only reads, so an auditor can run it with a database user of their own. A user who may not see every partner's rows gets an error, because a check of part of the ledger would say that all is well.
+- Every end-to-end test ends with the nine, and `tools/check-ledger.mjs` posts the catalogue below with a program of its own and checks L1 to L5.
 
 ### 3.4 Posting catalogue
 
@@ -335,7 +344,8 @@ The worked example is a R$ 129,90 Visa credit tap. The merchant's MDR is 3.19% (
 | Journal type | Debit | Credit | Example (centavos) |
 |--------------|-------|--------|--------------------|
 | `card_capture` | `scheme_receivable.visa` 12766 · `expense.interchange` 208 · `expense.scheme_fees` 16 | `merchant_payable.m` 12576 · `revenue.mdr` 414 | Σ 12990 = Σ 12990 |
-| `instant_release` (advance) | `merchant_payable.m` 12576 | `merchant_wallet.m` 12415 · `revenue.advance_fees` 161 | Σ 12576 |
+| `instant_release` (advance) | `merchant_payable.m` 12576 | `merchant_wallet.m` 12415 · `revenue.advance_fees` 161 | Σ 12576. For a tier with a rolling reserve, the held part goes to `merchant_reserve.m` in the same journal |
+| `scheduled_release` (on its date) | `merchant_payable.m` | `merchant_wallet.m` | A sale that was not advanced |
 | `safeguard_topup` (treasury) | `safeguarding_reserve` 12415 | `settlement_bank` 12415 | Backs the new e-money at once |
 | `pix_prefund` (treasury, intraday) | `pix_settlement` 50000 | `settlement_bank` 50000 | Own funds pre-position the Pix account; client money is never used to pre-fund |
 | `payout_send` (Pix) | `merchant_wallet.m` 12415 | `pix_in_transit` 12415 | Still a client liability until SPI confirms |
@@ -345,11 +355,12 @@ The worked example is a R$ 129,90 Visa credit tap. The merchant's MDR is 3.19% (
 | `refund` | `merchant_wallet.m` | `scheme_payable.visa` | Funded from the merchant's balance ([02 §4.6](02-api-reference.md#46-capture-cancel-refund)) |
 | `chargeback` | `merchant_wallet.m` (or `merchant_recoverable.m` for the shortfall) | `scheme_payable.visa` | The wallet part also releases its safeguarding (`safeguard_release`) |
 | `chargeback_won` | `scheme_receivable.visa` | `merchant_wallet.m` | The scheme owes the money back until a settlement's reversal line; safeguarded at once |
-| `shortfall_recovery` | `merchant_wallet.m` | `merchant_recoverable.m` | Collects what a merchant owes from its next credits, automatically |
+| `shortfall_recovery` | `merchant_wallet.m` | `merchant_recoverable.m` | Collects what a merchant owes from its next credits: every minute, and before the merchant sends, transfers, converts or invests anything |
 | `shortfall_write_off` | `expense.fraud_loss` | `merchant_recoverable.m` | Operator decision, audited |
 | `pix_med_return` | `merchant_wallet.m` (or `merchant_recoverable.m`) | `safeguarding_reserve` (or `settlement_bank` for the shortfall) | A Pix the payer's PSP returned under the MED |
 | `scheme_settlement` (report) | `settlement_bank` · `scheme_payable` (refunds, chargebacks) · true-ups | `scheme_receivable` (sales, reversals) · true-ups | One journal per settlement report; unmatched cash goes to `recon_suspense` ([runbook §2.1](../integration/operations-runbook.md#21-settlement-report)) |
-| `reserve_hold` / `reserve_release` | `merchant_wallet.m` / `merchant_reserve.m` | `merchant_reserve.m` / `merchant_wallet.m` | Risk-driven |
+| `reserve_release` | `merchant_reserve.m` | `merchant_wallet.m` | 90 days after the advance ([07 §1.4](07-enhancements.md#14-eligibility-limits-and-reserves)) |
+| `reserve_use` | `merchant_reserve.m` | `merchant_recoverable.m` | Pays what the merchant owes when its wallet cannot; also releases its safeguarding |
 | `interchange_true_up` | `expense.interchange` or `scheme_receivable` | the other | Estimated interchange at capture vs actual at settlement |
 
 Each journal balances on its own. `npm run check` posts this whole sequence into PostgreSQL, checks L5 after every journal, and verifies L1–L4 at the end. (Writing that check caught an early draft of this table that paid Pix out of an unfunded settlement account. The `pix_prefund` row fixes it.)
@@ -362,7 +373,7 @@ Platform-wide accounts (`revenue.mdr`, `scheme_receivable.visa`, `safeguarding_r
 
 The BCB rules for e-money issuers require client balances to be held in the CCME account or in federal securities. The ledger enforces this continuously, not only at month end:
 
-- **L5** is evaluated after every treasury journal and every 5 minutes. Σ(`merchant_wallet.*` + `merchant_reserve.*` + `pix_in_transit`) must be ≤ `safeguarding_reserve`. Payouts in flight still count as client money until the SPI confirms them.
+- **L5** is evaluated after every treasury journal and every 5 minutes. Σ(`merchant_wallet.*` + `merchant_reserve.*` + `pix_in_transit` + `orders_in_transit`) must be ≤ `safeguarding_reserve`. Payouts, refunds and purchases in flight still count as client money until their outcome is known.
 - Every `instant_release` emits a `safeguard_topup` request. Treasury batches the top-ups every 15 minutes during business hours, and the liquidity engine keeps a buffer (target 3% above liabilities) so instant releases never wait on a transfer.
 - Daily, the reserve account in the ledger is reconciled with the BCB statement of the CCME account and the Selic custody position. Any difference opens a P1 incident.
 
@@ -414,15 +425,16 @@ The CDE is deliberately small: four services and the HSMs. Everything else handl
 
 | Key | Algorithm | Lives in | Rotation | Used for |
 |-----|-----------|----------|----------|----------|
-| Root of trust | Vendor master keys | Payment HSM (Thales payShield 10K or equivalent) and CloudHSM | Key ceremony, dual control, split knowledge | Protects everything below |
-| Tenant KEK | AES-256 | CloudHSM | Yearly, plus on demand | Wraps vault DEKs per tenant. Destroying it crypto-shreds the tenant |
-| Vault DEK | AES-256-GCM | Wrapped by the KEK, unwrapped only in vault memory | Every 30 days or 2³² encryptions | Encrypts PANs |
-| PAN fingerprint key | HMAC-SHA-256 | CloudHSM | Never (re-keying means re-fingerprinting) | Duplicate detection without the PAN |
+| Root of trust | Vendor master keys | Payment HSM (Thales payShield 10K or equivalent), and the cloud KMS's HSMs | Key ceremony, dual control, split knowledge | Protects everything below |
+| Tenant KEK, one per partner | AES-256 | The cloud KMS's HSMs. Made with the first thing sealed for the partner | Yearly, by the KMS | Wraps the data keys of what is sealed for that partner. Destroying it crypto-shreds the partner ([runbook §4.23](../integration/operations-runbook.md#423-when-a-partner-leaves)) |
+| Platform KEK | AES-256 | The cloud KMS's HSMs | Yearly, by the KMS | What belongs to no partner yet: a travel-rule message until its deposit is known, which is then sealed again under the partner's key |
+| Vault DEK | AES-256-GCM | Beside what it encrypts, wrapped by the KEK. In the clear only in memory, while it is used | A new one for every record | Encrypts one PAN, webhook secret, document or message |
+| PAN fingerprint key | HMAC-SHA-256 | Secrets manager, and vault memory | Never (re-keying means re-fingerprinting) | Duplicate detection without the PAN |
 | DUKPT BDKs | AES-128 / AES-256 DUKPT (ANSI X9.24-3) | Payment HSM | Per device batch | Terminal card data and PIN |
 | Zone and working keys (ZMK, ZPK/AWK) | Per scheme | Payment HSM, exchanged as TR-31 / X9.143 key blocks | Scheme schedule | PIN translation, MAC |
 | TLS keys | ECDSA P-256 | KMS / ACM, short-lived workload certs (SPIFFE) | 24 h – 90 days | Transport ([02 §2](02-api-reference.md#2-transport-security-tls-13-with-mutual-authentication)) |
 | **Nostr receipts and transparency keys** | secp256k1 (BIP-340) | Sealed by KMS. Decryptable only inside a Nitro Enclave whose measurements (PCR0–PCR2, PCR8) match the KMS key policy | Yearly; old public keys stay valid for verification | Signing receipts, statements and roots ([03](03-nostr-layer.md)) |
-| Webhook secrets | 256-bit HMAC keys | Secrets Manager, encrypted by KMS | On demand; two active during rotation | [02 §10](02-api-reference.md#10-webhooks) |
+| Webhook secrets | 256-bit HMAC keys | The database, sealed under the tenant KEK | On demand; two active during rotation | [02 §10](02-api-reference.md#10-webhooks) |
 
 Why an enclave for the Nostr keys: HSMs commonly support secp256k1 ECDSA, but BIP-340 Schnorr support is uneven. A Nitro Enclave gives an equivalent property: the key exists in plaintext only inside attested code that has no network, no persistent storage and no operator shell. KMS releases it only to that measured image.
 
@@ -444,7 +456,7 @@ Why an enclave for the Nostr keys: HSMs commonly support secp256k1 ECDSA, but BI
 |-------------|---------|
 | 1 Network security controls | Account-level segmentation, security groups as code, egress proxy with allow-lists, semi-annual segmentation tests |
 | 2 Secure configurations | Hardened, minimal container images (distroless), CIS benchmarks, drift detection |
-| 3 Protect stored account data | PAN encrypted (vault DEK), SAD never stored after authorization, PAN masked to BIN + last 4, key management as in §4.2 |
+| 3 Protect stored account data | PAN encrypted (vault DEK) and deleted 540 days after the card's last sale, when it can no longer be disputed; SAD never stored after authorization; PAN masked to BIN + last 4; key management as in §4.2 |
 | 4 Protect CHD in transit | TLS 1.3 / mTLS, SRED from the terminal |
 | 5 Anti-malware | Runtime threat detection on CDE hosts, immutable images |
 | 6 Secure software | Threat modelling per change, SAST/DAST/SCA in CI, signed images (Sigstore), payment page script integrity (6.4.3) on hosted fields |
@@ -467,7 +479,7 @@ Why an enclave for the Nostr keys: HSMs commonly support secp256k1 ECDSA, but BI
 | STRIDE | Threat | Mitigation |
 |--------|--------|------------|
 | Spoofing | Stolen partner credentials | mTLS-bound tokens. The private key is required, not just the token |
-| Tampering | Insider edits a balance | Append-only ledger, no UPDATE/DELETE grants, independent invariant verifier, transparency log ([03 §6](03-nostr-layer.md#6-verifiable-settlement-transparency-log)) |
+| Tampering | Insider edits a balance | Append-only ledger, no UPDATE/DELETE grants, its invariants checked every minute and every night (§3.3), transparency log ([03 §6](03-nostr-layer.md#6-verifiable-settlement-transparency-log)) |
 | Repudiation | Merchant denies a sale; platform denies a receipt | Device-signed journals; platform-signed receipts |
 | Information disclosure | PAN leaks via logs or topics | Schema-registry PAN detector, log scrubbing, data-discovery scans of every store |
 | Denial of service | Card-testing (enumeration) attacks | Edge bot management, velocity limits per BIN range, IP and device, 3DS step-up, VAMP enumeration monitoring |
@@ -476,6 +488,8 @@ Why an enclave for the Nostr keys: HSMs commonly support secp256k1 ECDSA, but BI
 ### 4.7 LGPD
 
 The data inventory maps every personal-data field to its purpose, legal basis, retention and location. Data subject requests are served by a workflow that respects legal retention (financial records keep their regulatory retention even after a deletion request). A RIPD (data protection impact assessment) covers the risk models, the on-device fraud features and the transparency log. The DPO (*encarregado*) is published on the site.
+
+On the phones: the last 31 days of the shop's payments, with a card's brand and last four digits and the link of the receipt, never a card number, in files of the app that no backup holds. They go after 31 days, when the phone is unpaired, and when it learns that it was stopped ([05 §2.5](05-mobile.md#25-offline-first-queue-and-nostr-sync)).
 
 ---
 
@@ -506,26 +520,31 @@ A write commits when three of five replicas acknowledge. Two are always availabl
 | One scheme circuit or carrier | — | Second carrier, then second site | Yes |
 | Cloudflare edge | Merchant API ingress | Apps and SDKs fall back to direct regional hostnames behind AWS Global Accelerator, published in the signed app config | Yes |
 | Kafka | Async effects pause | The outbox buffers in the database. Webhooks and receipts are delayed, money is not | Yes |
-| Relays | Receipts delayed | Republish from the archive when relays return ([03 §8.3](03-nostr-layer.md#83-durability-model)) | Yes |
+| Relays | Receipts delayed | Copies wait in a queue and go out when relays return; what was given up is republished from the archive ([03 §8.3](03-nostr-layer.md#83-durability-model)) | Yes |
 | Sponsor acquirer (Phase 1) | Card acceptance | Phase 1: none (single route; Pix stays up). Phase 2: route to direct adapters | Phase 2: yes |
 
 ### 5.3 Proving it
 
 - Quarterly game days that fail a whole provider in staging and production during low-traffic windows, with the outcome reported to management (Res. BCB 85/2021 expects tested continuity plans).
 - Chaos experiments in staging on every release: kill leaseholders, partition providers, slow the HSM.
-- Synthetic transactions with scheme test cards every minute, per route and per site, alerting on failure.
+- **A test sale every minute** through every site of every route, with a test card of the scheme or the sponsor, undone at once through the same site. It is an authorization of the platform's own: no merchant, payment or ledger account has part in it. An alert goes out when a site has had none that worked for three minutes ([runbook §4.24](../integration/operations-runbook.md#424-a-test-sale-that-fails)). Each replica makes its own, for each has sessions of its own with the card host. What becomes of a test sale does not count in the route's health ([01 §6.2](01-acquiring-engine.md#62-objective)): a test card that expired must not close the route to customers.
 
 ---
 
 ## 6. Observability and SLOs
 
-| SLO | Objective | Error budget (30 days) | Alert |
-|-----|-----------|------------------------|-------|
-| Authorization availability (excluding issuer declines) | 99.99% | 4.3 min | Burn rate 14× over 1 h or 6× over 6 h |
-| Internal authorization latency p99 | ≤ 120 ms | 1% of minutes over | p99 > 120 ms for 5 min |
-| Ledger posting success | 99.999% | 26 s | Any invariant violation pages immediately |
-| Webhook delivery p99 | ≤ 5 s | 1% | Backlog > 30 s |
-| Receipt publish p95 | ≤ 3 s | 5% | Sweeper finds an event missing after 60 s |
-| Instant payout p95 | ≤ 10 s | 5% | SPI latency or rejection spikes |
+| SLO | Objective | Error budget (30 days) | Alert | Measured by |
+|-----|-----------|------------------------|-------|-------------|
+| Authorization availability (excluding issuer declines) | 99.99% | 4.3 min | Burn rate 14× over 1 h or 6× over 6 h | `goonerspay_card_authorizations_total`: its outcomes `timeout`, `not_sent` and `given_up` against all of them. With no customers about, the test sales (§5.3) |
+| Internal authorization latency p99 | ≤ 120 ms | 1% of minutes over | p99 > 120 ms for 5 min | `goonerspay_card_sale_own_seconds`: the whole request less the wait for the card host, which `goonerspay_card_host_seconds` has by site |
+| Ledger posting success | 99.999% | 26 s | Any invariant violation pages immediately | `goonerspay_ledger_violations_total`, every minute and every night (§3.3) |
+| Webhook delivery p99 | ≤ 5 s | 1% | Backlog > 30 s | `goonerspay_webhook_delivery_seconds` with `attempt="first"`. The later ones waited for the partner's server, and so did those of a server that had not been answering: they count as `later` too. What an event waited behind the same endpoint's others is left out |
+| Receipt publish p95 | ≤ 3 s | 5% | Sweeper finds an event missing after 60 s | `goonerspay_receipt_publish_seconds`, from the signature to enough relays having it |
+| Instant payout p95 | ≤ 10 s | 5% | SPI latency or rejection spikes | `goonerspay_payout_seconds`, from the request to the bank having paid |
 
-OpenTelemetry traces span edge → Lambda → switch → adapter, carrying `traceparent` into Kafka envelopes. Error traces are sampled at 100% and successes at 5%. Card data never enters spans: attribute processors drop any value matching a PAN pattern before export.
+**Traces.** A trace is one request with everything it went through: how long each step took, and where it failed. The platform makes one of each API request, each round of the periodic jobs, each queued reversal and each test sale. Its steps are the calls to the card host, the PSP and every other provider, the time in the database (a slow statement has a step of its own), and the signer's part. It goes on in what the request queued: a webhook and a receipt's copy for the relays keep the `traceparent` ([W3C Trace Context](https://www.w3.org/TR/trace-context/)) of what caused them, as the edge and Kafka will once they exist. The platform and the signer send their parts to an [OpenTelemetry](https://opentelemetry.io/docs/specs/otlp/) collector.
+
+- **What is kept:** every trace with a failure in it, every test sale, and 5% of the others (`TRACES_SHARE`). A log line about a failure carries the `trace_id`, so one leads to the other. Each program decides about its own part: if a sale's webhook fails an hour later, the webhook's part is kept, and the sale's only if it was among the 5%.
+- **What is in them:** outcomes, numbers, the platform's own IDs and the names of the hosts called. Never a path or a query, which may hold a Pix key, nor what a person typed, nor the text of an error, which may quote either. Whatever passes for a card number (13 to 19 digits that begin like one and end in the right check digit) becomes `[card number]` before anything leaves, in the traces and in both programs' logs.
+- **Who decides:** only the platform's own programs go on with each other's traces. A `traceparent` in a partner's request is not listened to, or partners would choose what is kept here.
+- **What it can break:** nothing. Traces wait in memory, a bounded number of them, and are dropped when the collector stays away (`goonerspay_trace_spans_total{result="dropped"}`). Without a collector there are none.

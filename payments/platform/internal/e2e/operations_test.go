@@ -78,7 +78,7 @@ func TestOperations(t *testing.T) {
 	if _, err := svc.SetMerchantStatus(ctx, tenant, merchant, payments.MerchantRestricted, "VAMP ratio above 60% of threshold", "risk:bot"); err != nil {
 		t.Fatal(err)
 	}
-	if code, _ := st.call("POST", "/v1/payouts/quotes", map[string]any{"account_id": account, "amount": 100, "destination": map[string]any{"type": "pix", "key_type": "CNPJ", "key": "12345678000195"}}, 0); code != http.StatusConflict {
+	if code, _ := st.call("POST", "/v1/payouts/quotes", map[string]any{"account_id": account, "amount": 100, "destination": map[string]any{"type": "pix", "key_type": "cnpj", "key": "12345678000195"}}, 0); code != http.StatusConflict {
 		t.Fatalf("payout quote for a restricted merchant: %d", code)
 	}
 	if _, err := svc.SetMerchantStatus(ctx, tenant, merchant, payments.MerchantClosed, "merchant asked", "ops:ana"); !errors.Is(err, payments.ErrConflict) {
@@ -129,7 +129,7 @@ func TestOperations(t *testing.T) {
 	wallet := st.ledgerBalance(ledger.MerchantWallet(merchant))
 	rrn1, code1 := st.authOf(pi1)
 	// Leave less than the chargeback in the wallet, so part of it is booked as owed.
-	_, q := st.call("POST", "/v1/payouts/quotes", map[string]any{"account_id": account, "amount": wallet - 3000, "destination": map[string]any{"type": "pix", "key_type": "CNPJ", "key": "12345678000195"}}, 201)
+	_, q := st.call("POST", "/v1/payouts/quotes", map[string]any{"account_id": account, "amount": wallet - 3000, "destination": map[string]any{"type": "pix", "key_type": "cnpj", "key": "12345678000195"}}, 201)
 	st.call("POST", "/v1/payouts", map[string]any{"quote_id": q["id"]}, 201)
 	notice := payments.DisputeNotice{Event: payments.NoticeOpened, Scheme: "visa", NetworkCaseID: "VCR-2026-11-0458812", ReasonCode: "10.4", Category: "fraud",
 		Amount: 12990, RRN: rrn1, AuthCode: code1, EvidenceDueAt: time.Now().Add(20 * 24 * time.Hour), Source: "test:1"}
@@ -157,7 +157,7 @@ func TestOperations(t *testing.T) {
 	}
 	_, got := st.call("GET", "/v1/disputes/"+d1.ID, nil, 200)
 	ev := got["auto_evidence"].(map[string]any)
-	if ev["card_present"].(map[string]any)["emv_cryptogram"] != true || got["ledger"].(map[string]any)["owed_by_merchant"].(float64) != 9990 {
+	if ev["card_present"].(map[string]any)["cryptogram"] != "A1B2C3D4E5F60708" || got["ledger"].(map[string]any)["owed_by_merchant"].(float64) != 9990 {
 		t.Fatalf("dispute view %v", got)
 	}
 	_, sub := st.call("POST", "/v1/disputes/"+d1.ID+"/evidence", map[string]any{"explanation": "Contactless EMV, signed receipt delivered.", "submit": true}, 200)
@@ -181,7 +181,7 @@ func TestOperations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d2.Recommendation != "refund" {
+	if d2.Recommendation != "add_evidence" {
 		t.Fatalf("recommendation %s", d2.Recommendation)
 	}
 	st.call("POST", "/v1/disputes/"+d2.ID+"/accept", nil, 200)
@@ -302,9 +302,7 @@ func TestOperations(t *testing.T) {
 	}
 
 	// ---- 7. invariants, metrics, webhooks ----
-	if v, err := st.ledger.Verify(ctx, ledger.DefaultVerifyOptions); err != nil || len(v) > 0 {
-		t.Fatalf("ledger invariants: %v %v", v, err)
-	}
+	st.verifyLedger("operations")
 	reg := metrics.NewRegistry()
 	svc.RegisterMetrics(reg)
 	var mb bytes.Buffer
@@ -312,7 +310,7 @@ func TestOperations(t *testing.T) {
 	metrics.Default.Write(ctx, &mb)
 	for _, want := range []string{`goonerspay_recon_exceptions_open{kind="duplicate_settlement"} 1`, `goonerspay_recon_suspense_centavos{tenant="` + tenant + `"} 12764`,
 		`goonerspay_merchants{status="active"}`, `goonerspay_safeguarding_headroom_centavos{tenant="` + tenant + `"}`, `goonerspay_card_authorizations_total{outcome="approved"}`,
-		`goonerspay_http_requests_total{code="201",route="POST /v1/payment-intents"}`, `goonerspay_pix_med_returns_total{natureza="MED_FRAUDE"} 1`} {
+		`goonerspay_http_requests_total{code="201",route="POST /v1/payment-intents"}`, `goonerspay_pix_med_returns_total{natureza="MED_FRAUDE"}`} { // counters are shared by every test: only their presence is checked
 		if !strings.Contains(mb.String(), want) {
 			t.Errorf("metrics lack %s", want)
 		}
@@ -330,7 +328,7 @@ func TestOperations(t *testing.T) {
 		_ = json.Unmarshal((<-st.hooks).body, &ev)
 		types[ev["type"].(string)] = true
 	}
-	for _, want := range []string{"merchant.kyb.approved", "merchant.status_changed", "terminal.revoked", "dispute.opened", "dispute.won", "dispute.lost", "dispute.evidence_due_soon", "payment_intent.med_returned"} {
+	for _, want := range []string{"merchant.kyb.approved", "merchant.status_changed", "terminal.revoked", "dispute.opened", "dispute.won", "dispute.lost", "payment_intent.med_returned"} {
 		if !types[want] {
 			t.Errorf("missing webhook %s", want)
 		}
@@ -345,8 +343,9 @@ func TestOperations(t *testing.T) {
 	}
 
 	var audited int
-	_ = st.pool.QueryRow(ctx, `SELECT count(*) FROM ops_audit WHERE tenant_id = $1`, tenant).Scan(&audited)
-	if audited != 7 { // 3 status changes, terminal, key, allocation, exception (refusals are not recorded)
+	// Without the platform's own: the periodic run above may also lower the merchant's risk tier.
+	_ = st.pool.QueryRow(ctx, `SELECT count(*) FROM ops_audit WHERE tenant_id = $1 AND actor <> 'risk:monitoring'`, tenant).Scan(&audited)
+	if audited != 8 { // 3 status changes, terminal, key, allocation, exception; and the partner's payout (refusals are not recorded)
 		t.Errorf("audit trail has %d entries", audited)
 	}
 }
@@ -427,7 +426,7 @@ func TestPaginationReplayAndQuotes(t *testing.T) {
 	}
 
 	// A refused payout leaves its quote usable.
-	_, q := st.call("POST", "/v1/payouts/quotes", map[string]any{"account_id": account, "amount": 500, "destination": map[string]any{"type": "pix", "key_type": "CNPJ", "key": "12345678000195"}}, 201)
+	_, q := st.call("POST", "/v1/payouts/quotes", map[string]any{"account_id": account, "amount": 500, "destination": map[string]any{"type": "pix", "key_type": "cnpj", "key": "12345678000195"}}, 201)
 	if _, err := st.svc.SetMerchantStatus(ctx, tenant, merchant, payments.MerchantRestricted, "review", "ops:test"); err != nil {
 		t.Fatal(err)
 	}

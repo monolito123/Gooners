@@ -26,7 +26,7 @@ type Event struct {
 	Kind      int        `json:"kind"`
 	Tags      [][]string `json:"tags"`
 	Content   string     `json:"content"`
-	Sig       string     `json:"sig"`
+	Sig       string     `json:"sig,omitempty"` // a message (NIP-17) has none: see WrapMessage
 }
 
 // marshalNoEscape is json.Marshal without HTML escaping, as NIP-01 serialization requires.

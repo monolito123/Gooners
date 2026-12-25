@@ -2,7 +2,11 @@ package br.com.gooners.pay.data
 
 import android.content.Context
 import androidx.core.content.edit
+import br.com.gooners.pay.core.api.PixCode
 import br.com.gooners.pay.core.auth.DeviceList
+import br.com.gooners.pay.core.checkout.MethodMemory
+import br.com.gooners.pay.core.checkout.PayMethod
+import br.com.gooners.pay.core.checkout.SaleMemory
 import br.com.gooners.pay.core.checkout.StanSource
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -33,6 +37,11 @@ class Settings(context: Context) {
         get() = prefs.getString("device_id", "").orEmpty()
         set(v) = prefs.edit { putString("device_id", v) }
 
+    /** The merchant's root key (hex), which every journal entry names. */
+    var merchantRootPub: String
+        get() = prefs.getString("merchant_root_pub", "").orEmpty()
+        set(v) = prefs.edit { putString("merchant_root_pub", v) }
+
     var tradeName: String
         get() = prefs.getString("trade_name", "").orEmpty()
         set(v) = prefs.edit { putString("trade_name", v) }
@@ -59,6 +68,38 @@ class Settings(context: Context) {
         get() = prefs.getLong("device_list_at", 0)
         set(v) = prefs.edit { putLong("device_list_at", v) }
 
+    /** The last payment method, first on the sheet next time (docs/06 §5). */
+    val methods = object : MethodMemory {
+        override var last: PayMethod?
+            get() = prefs.getString("last_method", null)?.let { n -> PayMethod.entries.firstOrNull { it.name == n } }
+            set(v) = prefs.edit { if (v == null) remove("last_method") else putString("last_method", v.name) }
+        override var phone: String?
+            get() = prefs.getString("card_phone", null)
+            set(v) = prefs.edit { if (v == null) remove("card_phone") else putString("card_phone", v) }
+    }
+
+    /** The approval tone plays even in silent mode: a busy counter often needs it (docs/06 §7). */
+    var approvalTone: Boolean
+        get() = prefs.getBoolean("approval_tone", false)
+        set(v) = prefs.edit { putBoolean("approval_tone", v) }
+
+    /** The merchant takes stablecoins at the counter, settled in reais (docs/09). */
+    var acceptsCrypto: Boolean
+        get() = prefs.getBoolean("accepts_crypto", false)
+        set(v) = prefs.edit { putBoolean("accepts_crypto", v) }
+
+    /** What the shop's static Pix codes are made of, for sales while the platform does not answer (docs/05 §2.5). */
+    var pixCode: PixCode?
+        get() = prefs.getString("pix_code", null)?.let { runCatching { Json.decodeFromString(PixCode.serializer(), it) }.getOrNull() }
+        set(v) = prefs.edit { if (v == null) remove("pix_code") else putString("pix_code", Json.encodeToString(PixCode.serializer(), v)) }
+
+    /** The sales without an end yet, on disk before a card is sent (docs/05 §2.3). */
+    val sales = object : SaleMemory {
+        override var text: String
+            get() = prefs.getString("open_sales", "").orEmpty()
+            set(v) = prefs.edit(commit = true) { putString("open_sales", v) }
+    }
+
     /** The terminal's trace numbers, 000001..999999, kept across restarts. */
     val stan = StanSource {
         synchronized(this) {
@@ -68,5 +109,20 @@ class Settings(context: Context) {
         }
     }
 
-    fun clear() = prefs.edit { clear() }
+    /**
+     * The sunlight theme follows the light sensor: the merchant accepted it once, or turned it
+     * on in Ajustes (docs/06 §3). A choice about this phone's screen, so unpairing keeps it.
+     */
+    var sunlightAuto: Boolean
+        get() = prefs.getBoolean(SUNLIGHT_AUTO, false)
+        set(v) = prefs.edit { putBoolean(SUNLIGHT_AUTO, v) }
+
+    fun clear() {
+        val sunlight = sunlightAuto
+        prefs.edit { clear(); putBoolean(SUNLIGHT_AUTO, sunlight) }
+    }
+
+    private companion object {
+        const val SUNLIGHT_AUTO = "sunlight_auto"
+    }
 }

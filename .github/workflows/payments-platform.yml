@@ -1,10 +1,12 @@
 name: goonersPAY platform (Go)
 
 on:
+  # Só no ramo principal: num PR já roda o pull_request, e com os dois cada envio rodava tudo em dobro.
   push:
-    paths: ['payments/platform/**', 'payments/nostr/examples/**', 'payments/mobile/conformance/**', 'payments/docs/02-api-reference.md', '.github/workflows/payments-platform.yml']
+    branches: [main, claude/gooners-interactive-website-xszyfd]
+    paths: ['payments/platform/**', 'payments/nostr/examples/**', 'payments/mobile/conformance/**', 'payments/docs/02-api-reference.md', 'payments/api/openapi.yaml', 'payments/tools/check-responses.mjs', 'payments/tools/sbom.mjs', '.github/workflows/payments-platform.yml']
   pull_request:
-    paths: ['payments/platform/**', 'payments/nostr/examples/**', 'payments/mobile/conformance/**', 'payments/docs/02-api-reference.md', '.github/workflows/payments-platform.yml']
+    paths: ['payments/platform/**', 'payments/nostr/examples/**', 'payments/mobile/conformance/**', 'payments/docs/02-api-reference.md', 'payments/api/openapi.yaml', 'payments/tools/check-responses.mjs', 'payments/tools/sbom.mjs', '.github/workflows/payments-platform.yml']
   workflow_dispatch:
 
 permissions:
@@ -35,9 +37,9 @@ jobs:
     env:
       TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: payments/platform/go.mod
           cache-dependency-path: payments/platform/go.sum
@@ -48,6 +50,19 @@ jobs:
       # Testes unitários e de integração (inclusive o fluxo ponta a ponta pela API, simuladores e PostgreSQL).
       - name: Testes (race detector)
         run: go test -race -count=1 ./...
+
+      # O que um integrador recebe é o que o contrato diz: cada resposta (e cada pedido aceito) da
+      # suíte ponta a ponta validado contra api/openapi.yaml, e cada operação oferecida exercitada.
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: payments/tools/package-lock.json
+      - name: Contrato da API (respostas reais contra o OpenAPI)
+        run: |
+          (cd ../tools && npm ci --omit=dev --ignore-scripts)
+          GOONERSPAY_RECORD="$RUNNER_TEMP/responses.jsonl" go test -count=1 ./internal/e2e/
+          node ../tools/check-responses.mjs "$RUNNER_TEMP/responses.jsonl" --strict
 
       # Contagem de execuções, não duração: com -fuzztime em segundos o coordenador do Go às vezes
       # lê o fim do prazo antes de o contexto filho ser cancelado e o reporta como falha
@@ -82,12 +97,28 @@ jobs:
       - name: Análise de segurança (gosec)
         run: make sec
 
+  # A imagem da plataforma, só com o que uma versão leva, e a lista do que há nela (docs/05 §4.1).
   image:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: payments/platform/go.mod
+          cache-dependency-path: payments/platform/go.sum
       - name: Imagem Docker
         run: docker build -t goonerspay-platform:ci .
-      - name: Compose válido
-        run: docker compose config -q
+      - name: Imagem do sandbox e Compose válido
+        run: |
+          docker build --target sandbox -t goonerspay-platform:sandbox .
+          docker compose config -q
+      - name: Componentes da imagem (CycloneDX)
+        run: |
+          docker cp "$(docker create goonerspay-platform:ci)":/usr/local/bin "$RUNNER_TEMP/bin"
+          ls "$RUNNER_TEMP/bin"
+          node ../tools/sbom.mjs platform Dockerfile "$RUNNER_TEMP"/bin/* > "$RUNNER_TEMP/goonerspay-platform.cdx.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: components-platform
+          path: ${{ runner.temp }}/goonerspay-platform.cdx.json

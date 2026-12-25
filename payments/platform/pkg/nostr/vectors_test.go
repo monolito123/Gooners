@@ -139,6 +139,45 @@ func TestReproducesGiftWrapExactly(t *testing.T) {
 	}
 }
 
+// A private message (NIP-17) wraps like a receipt, except that nobody signs it.
+func TestReproducesPrivateMessageExactly(t *testing.T) {
+	var file struct{ Inner, Seal, Wrap Event }
+	load(t, "14-merchant-notice.json", &file)
+	label := "notice"
+	eph, _ := KeysFromSecret(det("wrap-ephemeral/" + label))
+	owner := testKey(t, "merchant-owner")
+	msg := Event{CreatedAt: file.Inner.CreatedAt, Kind: 14, Tags: file.Inner.Tags, Content: file.Inner.Content}
+	seal, wrap, err := WrapMessage(&msg, testKey(t, "platform-inbox"), owner.PubHex, WrapOptions{
+		SealAt: file.Seal.CreatedAt, WrapAt: file.Wrap.CreatedAt,
+		SealNonce: det("seal-nonce/" + label), WrapNonce: det("wrap-nonce/" + label),
+		SealAux: det32("aux/seal/" + label), WrapAux: det32("aux/wrap/" + label), OneTimeKey: &eph,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg.ID != file.Inner.ID || seal.Content != file.Seal.Content || seal.Sig != file.Seal.Sig || wrap.ID != file.Wrap.ID || wrap.Content != file.Wrap.Content {
+		t.Fatal("the message differs from the JavaScript vector")
+	}
+	got, _, err := UnwrapMessage(&file.Wrap, owner)
+	if err != nil || got.ID != msg.ID || got.Content != msg.Content {
+		t.Fatalf("unwrapped %+v: %v", got, err)
+	}
+	if _, _, err := Unwrap(&file.Wrap, owner); err == nil {
+		t.Fatal("an unsigned message passed for a signed event")
+	}
+	signed := file.Inner
+	_ = signed.Sign(testKey(t, "platform-inbox"), nil)
+	if _, _, err := WrapMessage(&signed, testKey(t, "platform-inbox"), owner.PubHex, WrapOptions{}); err == nil {
+		t.Fatal("a signed event was wrapped as a message")
+	}
+	if _, wrap, err = Wrap(&signed, testKey(t, "platform-inbox"), owner.PubHex, WrapOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := UnwrapMessage(wrap, owner); err == nil {
+		t.Fatal("a signed event passed for a message")
+	}
+}
+
 func TestNpubsMatchPublishedKeys(t *testing.T) {
 	var keys struct {
 		Keys []struct{ Role, Pubkey, Npub string } `json:"keys"`

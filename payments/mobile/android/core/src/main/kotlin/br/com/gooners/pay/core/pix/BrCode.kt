@@ -1,9 +1,14 @@
 package br.com.gooners.pay.core.pix
 
+import br.com.gooners.pay.core.Money
+import br.com.gooners.pay.core.api.PixCode
+import java.security.SecureRandom
+
 /**
  * Reads a Pix BR Code (EMV MPM, BCB Manual de Padrões para Iniciação do Pix). The app shows
  * the code the platform returns as a QR; decoding it checks the CRC and that the amount and
- * merchant are what the cashier typed before the customer sees it.
+ * merchant are what the cashier typed before the customer sees it. While the platform cannot be
+ * reached the phone makes static codes itself (docs/02 §4.4).
  */
 data class BrCode(val dynamic: Boolean, val url: String?, val key: String?, val amount: String?, val merchantName: String, val merchantCity: String) {
     companion object {
@@ -43,5 +48,26 @@ data class BrCode(val dynamic: Boolean, val url: String?, val key: String?, val 
             val dynamic = f["01"] == "12"
             return BrCode(dynamic, mai["25"], mai["01"], f["54"], f["59"].orEmpty(), f["60"].orEmpty())
         }
+
+        private fun field(id: String, value: String): String {
+            require(value.length in 1..99) { "BR Code: field $id has ${value.length} characters" }
+            return id + value.length.toString().padStart(2, '0') + value
+        }
+
+        /** A shop's static code. With [centavos] 0 the customer types the amount. */
+        fun static(shop: PixCode, txid: String, centavos: Long): String {
+            val account = field("00", GUI) + field("01", shop.key) + if (shop.description.isEmpty()) "" else field("02", shop.description)
+            val code = field("00", "01") + field("26", account) + field("52", "0000") + field("53", "986") +
+                (if (centavos > 0) field("54", Money(centavos).decimal()) else "") + field("58", "BR") +
+                field("59", shop.merchantName) + field("60", shop.merchantCity) + field("62", field("05", txid)) + "6304"
+            return code + crc16(code)
+        }
+
+        /** The txid of a code for one sale: the shop's own, then characters no other sale has. */
+        fun saleTxid(shop: PixCode, random: SecureRandom = SecureRandom()): String =
+            shop.txidPrefix + (1..SALE_CHARACTERS).joinToString("") { TXID_ALPHABET[random.nextInt(TXID_ALPHABET.length)].toString() }
+
+        private const val SALE_CHARACTERS = 10
+        private const val TXID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
     }
 }

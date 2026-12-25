@@ -38,6 +38,18 @@ export function signEvent(template, key, label) {
   return { id: ev.id, pubkey: ev.pubkey, created_at: ev.created_at, kind: ev.kind, tags: ev.tags, content: ev.content, sig: ev.sig };
 }
 
+/** An unsigned private message (NIP-17): only the seal around it says who wrote it. */
+export function message({ created_at, tags, content }, author) {
+  const m = { pubkey: author.pk, created_at, kind: 14, tags, content };
+  return { id: getEventHash(m), ...m };
+}
+
+/** What is wrong with a private message as such. */
+export function messageProblems(m) {
+  const id = getEventHash(m);
+  return [...(id === m.id ? [] : [`id mismatch: computed ${id}`]), ...('sig' in m ? ['a private message must not be signed'] : [])];
+}
+
 /** Verify id and BIP-340 signature of an event. Returns a list of problems (empty = valid). */
 export function verifyEventStrict(ev) {
   const problems = [];
@@ -68,10 +80,21 @@ export function canonicalJson(value) {
 // ---------- NIP-59 gift wrap (deterministic for examples) ----------
 
 /**
- * Wrap a *signed* inner event for one recipient: inner → seal (kind 13, signed by the author)
+ * Wrap an inner event for one recipient: inner → seal (kind 13, signed by the author)
  * → gift wrap (kind 1059, or 21059 for ephemeral, signed by a one-time key).
- * Receipts deliberately keep the inner signature: they must be non-repudiable (03 §2.3).
+ * Receipts deliberately keep the inner signature: they must be non-repudiable (03 §2.3). Private
+ * messages (kind 14) have none.
  */
+const vouchText = (device, key) => sha256(utf8ToBytes(`goonerspay/v1/message-key:${device}:${key.pubkey}:${key.expires_at}`));
+
+/** A phone's device key says until when a message key is its app's (03 §4.6), as the apps do at login. */
+export function vouch(device, pubkey, expires_at, label) {
+  return { pubkey, expires_at, sig: bytesToHex(schnorr.sign(vouchText(device.pk, { pubkey, expires_at }), device.sk, det('aux/vouch/' + label))) };
+}
+
+/** Whether a device key vouches for a message key. */
+export const vouches = (devicePk, key) => schnorr.verify(hexToBytes(key.sig), vouchText(devicePk, key), hexToBytes(devicePk));
+
 export function giftWrap(inner, authorKey, recipientPk, label, { wrapKind = 1059, sealAt, wrapAt, wrapTags = [] } = {}) {
   const sealKey = nip44.v2.utils.getConversationKey(authorKey.sk, recipientPk);
   const seal = signEvent(
@@ -108,7 +131,7 @@ export function unwrap(wrap, recipientSk) {
   if (seal.kind !== 13) problems.push('seal kind is not 13');
   if (seal.tags.length) problems.push('seal must have no tags');
   const inner = JSON.parse(nip44.v2.decrypt(seal.content, nip44.v2.utils.getConversationKey(recipientSk, seal.pubkey)));
-  problems.push(...verifyEventStrict(inner).map((p) => 'inner: ' + p));
+  problems.push(...(inner.kind === 14 ? messageProblems(inner) : verifyEventStrict(inner)).map((p) => 'inner: ' + p));
   if (inner.pubkey !== seal.pubkey) problems.push('inner author differs from seal author (impersonation)');
   return { seal, inner, problems };
 }

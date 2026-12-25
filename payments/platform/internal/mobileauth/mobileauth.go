@@ -34,11 +34,23 @@ func fail(format string, a ...any) error {
 	return fmt.Errorf("%w: %s", ErrUnauthorized, fmt.Sprintf(format, a...))
 }
 
-// VerifyNIP98 checks an "Authorization: Nostr <base64 event>" header for a request, in the
-// order of docs/02 §3.2: signature, kind, created_at within ±60 s, the u and method tags,
-// and the payload tag against the SHA-256 of the exact body. Replay (the event ID) and the
+// VerifyNIP98 checks an "Authorization: Nostr <base64 event>" header for a request (docs/02
+// §3.2): the signature, the kind, the u and method tags, the payload tag against the SHA-256 of
+// the exact body, and created_at within ±60 s. Replay (the event ID) and the
 // device binding are the caller's checks.
 func VerifyNIP98(header, method, url string, body []byte, now time.Time) (*nostr.Event, error) {
+	ev, err := ParseNIP98(header, method, url, body)
+	if err != nil {
+		return nil, err
+	}
+	if d := now.Sub(time.Unix(ev.CreatedAt, 0)); d > MaxSkew || d < -MaxSkew {
+		return nil, fail("created_at is %s from now", d.Round(time.Second))
+	}
+	return ev, nil
+}
+
+// ParseNIP98 is VerifyNIP98 for a request whose time does not matter.
+func ParseNIP98(header, method, url string, body []byte) (*nostr.Event, error) {
 	raw, ok := strings.CutPrefix(header, "Nostr ")
 	if !ok {
 		return nil, fail("expected Authorization: Nostr <event>")
@@ -57,9 +69,6 @@ func VerifyNIP98(header, method, url string, body []byte, now time.Time) (*nostr
 	if ev.Kind != KindHTTPAuth {
 		return nil, fail("kind %d, want %d", ev.Kind, KindHTTPAuth)
 	}
-	if d := now.Sub(time.Unix(ev.CreatedAt, 0)); d > MaxSkew || d < -MaxSkew {
-		return nil, fail("created_at is %s from now", d.Round(time.Second))
-	}
 	if t := ev.Tag("u"); len(t) < 2 || t[1] != url {
 		return nil, fail("u tag does not match %s", url)
 	}
@@ -71,6 +80,30 @@ func VerifyNIP98(header, method, url string, body []byte, now time.Time) (*nostr
 		return nil, fail("payload tag is not the SHA-256 of the body")
 	}
 	return &ev, nil
+}
+
+// StepUpHeader carries a phone's proof that somebody is there (docs/03 §4.3).
+const StepUpHeader = "Step-Up"
+
+// VerifyStepUp checks that proof for a request of devicePub's session: a NIP-98 event over this
+// very request, signed with the device key, which the phone unwraps only behind a finger, a face
+// or the screen lock. Its idempotency-key tag ties it to one operation, so the same proof sent
+// again does nothing new.
+func VerifyStepUp(header, method, url string, body []byte, idempotencyKey, devicePub string, now time.Time) (*nostr.Event, error) {
+	if header == "" {
+		return nil, fail("this needs somebody at the phone: sign the request with the device key (%s)", StepUpHeader)
+	}
+	ev, err := VerifyNIP98(header, method, url, body, now)
+	if err != nil {
+		return nil, err
+	}
+	if ev.PubKey != devicePub {
+		return nil, fail("the proof is not signed by the session's device")
+	}
+	if t := ev.Tag("idempotency-key"); len(t) < 2 || idempotencyKey == "" || t[1] != idempotencyKey {
+		return nil, fail("the idempotency-key tag does not match the request's Idempotency-Key")
+	}
+	return ev, nil
 }
 
 // JWK is a P-256 public key in JSON Web Key form.

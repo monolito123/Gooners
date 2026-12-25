@@ -27,3 +27,18 @@ func TestULID(t *testing.T) {
 		t.Fatal("U is not a Crockford character")
 	}
 }
+
+func TestFromSeedAt(t *testing.T) {
+	at := time.UnixMilli(1793295730000)
+	a, b, later := FromSeedAt("pi", at, []byte("x")), FromSeedAt("pi", at, []byte("y")), FromSeedAt("pi", at.Add(time.Millisecond), []byte("x"))
+	if a != FromSeedAt("pi", at, []byte("x")) || a == b || !Valid(a[3:]) || a[:13] != b[:13] || later <= a || later <= b || a[3:13] != ULIDAt(at)[:10] {
+		t.Fatalf("%s %s %s", a, b, later)
+	}
+}
+
+func TestFromSeed(t *testing.T) {
+	a, b := FromSeed("tr", []byte("tenant\nkey-1")), FromSeed("tr", []byte("tenant\nkey-1"))
+	if a != b || !strings.HasPrefix(a, "tr_") || !Valid(a[3:]) || a == FromSeed("tr", []byte("tenant\nkey-2")) {
+		t.Fatalf("%s %s", a, b)
+	}
+}

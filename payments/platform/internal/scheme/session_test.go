@@ -180,6 +180,73 @@ func TestConcurrentExchanges(t *testing.T) {
 	}
 }
 
+// A test goes through the site it names and no other, and what comes of it says nothing about the
+// route's health: a test card that stopped working would close the route to customers.
+func TestExchangeAtOneSite(t *testing.T) {
+	codec := iso8583.NewCodec(dialects.MustLoad(dialects.Generic))
+	var sims []*schemesim.Sim
+	var sessions []*scheme.Session
+	for _, name := range []string{"sp", "rj", "down"} {
+		sim := schemesim.New(codec)
+		addr, err := sim.Listen("127.0.0.1:0", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if name == "down" {
+			sim.Close()
+		}
+		defer sim.Close()
+		sims = append(sims, sim)
+		sessions = append(sessions, scheme.NewSession(scheme.Config{Name: "route-" + name, Addr: addr, Codec: codec, SignOn: true}))
+	}
+	pool := scheme.NewPool("route", sessions...)
+	go pool.Run(t.Context())
+	for deadline := time.Now().Add(3 * time.Second); sessions[0].State() != scheme.SignedOn || sessions[1].State() != scheme.SignedOn; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("not signed on")
+		}
+	}
+	if got := fmt.Sprint(pool.Sites()); got != "[route-sp route-rj route-down]" {
+		t.Fatalf("sites %s", got)
+	}
+	for range 3 {
+		if resp, err := pool.ExchangeAt(t.Context(), "route-rj", auth("90"), 2*time.Second); err != nil || resp.Get(39) != "00" {
+			t.Fatalf("%v %v", resp, err)
+		}
+	}
+	if sp, rj := len(sims[0].ReceivedMTI("0100")), len(sims[1].ReceivedMTI("0100")); sp != 0 || rj != 3 {
+		t.Fatalf("the sites saw %d and %d", sp, rj)
+	}
+	for _, site := range []string{"route-down", "route", "elsewhere"} {
+		if _, err := pool.ExchangeAt(t.Context(), site, auth("90"), time.Second); !errors.Is(err, scheme.ErrNotSent) {
+			t.Errorf("%s: %v", site, err)
+		}
+	}
+	// More failures than would open the breaker, were they customers' (at least 50 in a minute, over 2%).
+	fails := func(send func() error) {
+		var wg sync.WaitGroup
+		for range 60 {
+			wg.Go(func() {
+				if err := send(); !errors.Is(err, scheme.ErrTimeout) {
+					t.Errorf("%v", err)
+				}
+			})
+		}
+		wg.Wait()
+	}
+	fails(func() error {
+		_, err := pool.ExchangeAt(t.Context(), "route-sp", auth("98"), 100*time.Millisecond)
+		return err
+	})
+	if !pool.Healthy() {
+		t.Fatal("tests closed the route to customers")
+	}
+	fails(func() error { _, err := pool.Exchange(t.Context(), auth("98"), 100*time.Millisecond); return err })
+	if pool.Healthy() {
+		t.Error("and customers' failures did not")
+	}
+}
+
 func TestSTANWraps(t *testing.T) {
 	s := scheme.NewSTANSource()
 	seen := map[string]bool{}

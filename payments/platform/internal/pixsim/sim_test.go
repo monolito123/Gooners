@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,6 +28,7 @@ type world struct {
 	hookURL  string
 	ca       *testpki.CA
 	platCert *testpki.Leaf
+	ahead    atomic.Int64 // of the simulator's clock, as a time.Duration
 }
 
 // Two mTLS servers: the PSP (verifies the platform's client cert) and the platform's
@@ -60,6 +62,7 @@ func newWorld(t *testing.T) *world {
 	w.hookURL = hook.URL + "/hooks"
 
 	w.sim = pixsim.New(pixsim.Config{ClientID: "plat", ClientSecret: "s3cret", Keys: []string{key}, FailKey: "fail@example.com",
+		Now:        func() time.Time { return time.Now().Add(time.Duration(w.ahead.Load())) },
 		WebhookTLS: &tls.Config{Certificates: []tls.Certificate{pspClient.TLS}, RootCAs: ca.Pool()}})
 	psp := httptest.NewUnstartedServer(w.sim.Handler())
 	psp.TLS = &tls.Config{Certificates: []tls.Certificate{pspServer.TLS}, ClientCAs: ca.Pool(), ClientAuth: tls.RequireAndVerifyClientCert}
@@ -84,15 +87,20 @@ func devStatus(p apipix.Pix) string {
 
 func (w *world) control(t *testing.T, path string) {
 	t.Helper()
+	if code := w.post(t, path); code != http.StatusOK {
+		t.Fatalf("%s: HTTP %d", path, code)
+	}
+}
+
+func (w *world) post(t *testing.T, path string) int {
+	t.Helper()
 	hc := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{Certificates: []tls.Certificate{w.platCert.TLS}, RootCAs: w.ca.Pool()}}}
 	resp, err := hc.Post(w.pspURL+path, "application/json", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("%s: HTTP %d", path, resp.StatusCode)
-	}
+	return resp.StatusCode
 }
 
 func TestChargePayWebhookRefund(t *testing.T) {
@@ -154,6 +162,68 @@ func TestChargePayWebhookRefund(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("devolução webhook not received")
+	}
+}
+
+// A charge ends when it is paid, removed or expired; a payment under way may still arrive.
+func TestChargesEnd(t *testing.T) {
+	w := newWorld(t)
+	ctx := context.Background()
+	charge := func() string {
+		t.Helper()
+		txid := apipix.NewTxID()
+		if _, err := w.client.CreateCob(ctx, txid, apipix.CobRequest{Calendario: apipix.Calendario{Expiracao: 1800}, Valor: apipix.Valor{Original: "10.00"}, Chave: key}); err != nil {
+			t.Fatal(err)
+		}
+		return txid
+	}
+	pay := func(path string) int { t.Helper(); return w.post(t, "/sim/pagar/"+path) }
+
+	removed := charge()
+	if cob, err := w.client.RemoveCob(ctx, removed); err != nil || cob.Status != apipix.CobRemovidaUsuario || cob.Revisao != 1 {
+		t.Fatalf("removed: %+v %v", cob, err)
+	}
+	if _, err := w.client.RemoveCob(ctx, removed); !apipix.IsRefused(err) || apipix.IsNotFound(err) {
+		t.Fatalf("removed twice: %v", err)
+	}
+	if code := pay(removed); code != 404 {
+		t.Fatalf("a removed charge was paid: %d", code)
+	}
+	if code := pay(removed + "?tarde=true"); code != 200 {
+		t.Fatalf("a payment under way: %d", code)
+	}
+	if cob, err := w.client.GetCob(ctx, removed); err != nil || cob.Status != apipix.CobRemovidaUsuario || len(cob.Pix) != 1 {
+		t.Fatalf("removed and paid: %+v %v", cob, err)
+	}
+
+	paid := charge()
+	if code := pay(paid); code != 200 {
+		t.Fatalf("paid: %d", code)
+	}
+	if _, err := w.client.RemoveCob(ctx, paid); !apipix.IsRefused(err) {
+		t.Fatalf("a paid charge was removed: %v", err)
+	}
+	if _, err := w.client.RemoveCob(ctx, apipix.NewTxID()); !apipix.IsNotFound(err) {
+		t.Fatalf("an unknown charge: %v", err)
+	}
+
+	unpaid := charge()
+	w.ahead.Store(int64(31 * time.Minute))
+	if code := pay(unpaid); code != 404 {
+		t.Fatalf("an expired charge was paid: %d", code)
+	}
+
+	// Only the Pix something was returned of.
+	from, to := time.Now().Add(-time.Hour), time.Now().Add(time.Hour)
+	all, err := w.client.ListPix(ctx, from, to)
+	if err != nil || len(all) != 2 {
+		t.Fatalf("received: %+v %v", all, err)
+	}
+	if _, err := w.client.Devolver(ctx, all[0].EndToEndID, "re01", apipix.DevolucaoRequest{Valor: "1.00"}); err != nil {
+		t.Fatal(err)
+	}
+	if returned, err := w.client.ListReturned(ctx, from, to); err != nil || len(returned) != 1 || returned[0].EndToEndID != all[0].EndToEndID {
+		t.Fatalf("returned: %+v %v", returned, err)
 	}
 }
 

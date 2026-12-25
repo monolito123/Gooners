@@ -8,23 +8,30 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/monolito123/Gooners/payments/platform/dialects"
 	"github.com/monolito123/Gooners/payments/platform/internal/api"
 	"github.com/monolito123/Gooners/payments/platform/internal/authswitch"
+	"github.com/monolito123/Gooners/payments/platform/internal/brokerage"
 	"github.com/monolito123/Gooners/payments/platform/internal/carddata"
+	"github.com/monolito123/Gooners/payments/platform/internal/exchange"
+	"github.com/monolito123/Gooners/payments/platform/internal/fx"
 	"github.com/monolito123/Gooners/payments/platform/internal/ids"
 	"github.com/monolito123/Gooners/payments/platform/internal/ledger"
 	"github.com/monolito123/Gooners/payments/platform/internal/payments"
@@ -32,16 +39,20 @@ import (
 	"github.com/monolito123/Gooners/payments/platform/internal/pixsim"
 	"github.com/monolito123/Gooners/payments/platform/internal/pricing"
 	"github.com/monolito123/Gooners/payments/platform/internal/receipts"
+	"github.com/monolito123/Gooners/payments/platform/internal/relay"
 	"github.com/monolito123/Gooners/payments/platform/internal/scheme"
 	"github.com/monolito123/Gooners/payments/platform/internal/schemesim"
+	"github.com/monolito123/Gooners/payments/platform/internal/screening"
 	"github.com/monolito123/Gooners/payments/platform/internal/testpg"
 	"github.com/monolito123/Gooners/payments/platform/internal/testpki"
+	"github.com/monolito123/Gooners/payments/platform/internal/travelrule"
 	"github.com/monolito123/Gooners/payments/platform/internal/vault"
 	"github.com/monolito123/Gooners/payments/platform/internal/webhooks"
 	"github.com/monolito123/Gooners/payments/platform/pkg/apipix"
 	"github.com/monolito123/Gooners/payments/platform/pkg/brcode"
 	"github.com/monolito123/Gooners/payments/platform/pkg/iso8583"
 	"github.com/monolito123/Gooners/payments/platform/pkg/nostr"
+	"github.com/monolito123/Gooners/payments/platform/pkg/pinblock"
 )
 
 func TestMain(m *testing.M) { testpg.Main(m) }
@@ -55,17 +66,33 @@ type stack struct {
 	key      string
 	sim      *schemesim.Sim
 	sw       *authswitch.Switch
+	answers  *answerStore // where the switch writes down what the card host says
 	ledger   *ledger.Ledger
 	devKey   []byte
 	psp      string
 	pspHTTP  *http.Client
+	pix      *apipix.Client // the platform's connection to the PSP
 	hooks    chan delivered
 	hookSec  string
 	dispatch *webhooks.Dispatcher
 	svc      *payments.Service
 	pool     *pgxpool.Pool
 	vault    *vault.Vault
+	kms      vault.KMS   // what the vault's keys are in
 	logs     *syncBuffer // everything every component logged, at debug level
+	cooked   bool        // the test has falsified the books: they are not checked when it ends
+	// travelSecret signs what the travel-rule adapter posts to /v1/travel-rule/inbound;
+	// alertsSecret what the alerts adapter posts to /v1/dispute-alerts/inbound.
+	travelSecret, alertsSecret string
+	compKey                    string // see complianceKey
+
+	receiptsKey, transparencyKey, inboxKey nostr.Keys
+	relay                                  *relay.Relay // the sandbox relay receipts are published to
+	handler                                http.Handler // the API, to serve it again over TLS
+	relayURL                               string
+	// bdk is the readers' base derivation key (TDES DUKPT, decrypted in software); pinKey is the
+	// PIN key shared with the network, which the simulated issuer checks DE 52 with.
+	bdk, pinKey []byte
 }
 
 // syncBuffer collects logs from concurrent goroutines.
@@ -89,17 +116,54 @@ type delivered struct {
 
 func rnd(n int) []byte { b := make([]byte, n); _, _ = rand.Read(b); return b }
 
-func newStack(t *testing.T) *stack {
+// newStack starts the platform, the simulators and PostgreSQL; opts adjust the service's
+// dependencies (func(*payments.Deps): a strict attestor, for instance) or its configuration
+// (func(*payments.Config)).
+// checkEntryWords holds the console to Portuguese words for whatever a test posted to a
+// merchant's wallet. The apps have the same table; tools/check.mjs compares the three.
+func checkEntryWords(t *testing.T, pool *pgxpool.Pool) {
+	js, err := os.ReadFile("../console/static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	table := regexp.MustCompile(`(?s)const ENTRY = \{(.*?)\n\};`).FindSubmatch(js)
+	if table == nil {
+		t.Fatal("no ENTRY table in the console's app.js")
+	}
+	rows, err := pool.Query(context.Background(), `SELECT DISTINCT j.type FROM journals j JOIN postings p USING (tenant_id, journal_id)
+		WHERE p.account_id LIKE 'liability.merchant_wallet.%'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	types, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, typ := range types {
+		if !regexp.MustCompile(`\b` + typ + `: '`).Match(table[1]) {
+			t.Errorf("a merchant's statement shows %q: add its words to ENTRY in console/static/app.js, Wording.kt and Wording.swift", typ)
+		}
+	}
+}
+
+func newStack(t *testing.T, opts ...any) *stack {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	pool := testpg.Pool(t)
-	st := &stack{t: t, hooks: make(chan delivered, 64), devKey: rnd(32), logs: &syncBuffer{}}
+	st := &stack{t: t, hooks: make(chan delivered, 4096), devKey: rnd(32), bdk: rnd(16), pinKey: rnd(16), logs: &syncBuffer{}}
 	log := slog.New(slog.NewTextHandler(st.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	t.Cleanup(func() {
+		checkEntryWords(t, pool)
+		if !st.cooked {
+			st.verifyLedger("at the end")
+		}
+	})
 
 	// Scheme host simulator and the switch.
 	codec := iso8583.NewCodec(dialects.MustLoad(dialects.Generic))
 	st.sim = schemesim.New(codec)
+	st.sim.PINKey = st.pinKey
 	addr, err := st.sim.Listen("127.0.0.1:0", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -113,10 +177,11 @@ func newStack(t *testing.T) *stack {
 	if err := poolRoute.WaitReady(wc); err != nil {
 		t.Fatal(err)
 	}
-	kek, _ := vault.NewLocalKEK("kek-test", rnd(32))
-	v, _ := vault.New(pool, kek, rnd(32))
+	st.kms, _ = vault.NewLocalKEK("kek-test", rnd(32))
+	v, _ := vault.New(pool, st.kms, rnd(32), log)
+	st.answers = &answerStore{PgStore: authswitch.NewPgStore(pool)}
 	st.sw = authswitch.New([]*authswitch.Route{{Name: "sponsor", Pool: poolRoute, Codec: codec, AcquirerID: "12345678", ApprovalPrior: 0.9}},
-		authswitch.NewPgStore(pool), v, authswitch.Config{CardPresentTimeout: 600 * time.Millisecond, ReversalTimeout: 600 * time.Millisecond, Logger: log})
+		st.answers, v, authswitch.Config{CardPresentTimeout: 600 * time.Millisecond, ReversalTimeout: 600 * time.Millisecond, Logger: log})
 
 	// Pix: PSP simulator and the platform's webhook receiver, each verifying the other's certificate.
 	ca, _ := testpki.NewCA("e2e-ca")
@@ -124,7 +189,7 @@ func newStack(t *testing.T) *stack {
 	pspCaller, _ := ca.Client("psp-webhooks")
 	platServer, _ := ca.Server("platform", "127.0.0.1")
 	platClient, _ := ca.Client("platform")
-	sim := pixsim.New(pixsim.Config{ClientID: "platform", ClientSecret: "s3cret", Keys: []string{platformPixKey}, Logger: log,
+	sim := pixsim.New(pixsim.Config{ClientID: "platform", ClientSecret: "s3cret", Keys: []string{platformPixKey}, FailKey: "fail@example.com", Logger: log,
 		WebhookTLS: &tls.Config{Certificates: []tls.Certificate{pspCaller.TLS}, RootCAs: ca.Pool()}})
 	psp := httptest.NewUnstartedServer(sim.Handler())
 	psp.TLS = &tls.Config{Certificates: []tls.Certificate{pspServer.TLS}, ClientCAs: ca.Pool(), ClientAuth: tls.RequireAndVerifyClientCert}
@@ -133,22 +198,61 @@ func newStack(t *testing.T) *stack {
 	st.psp = psp.URL
 	clientTLS := &tls.Config{Certificates: []tls.Certificate{platClient.TLS}, RootCAs: ca.Pool(), MinVersion: tls.VersionTLS13}
 	st.pspHTTP = &http.Client{Transport: &http.Transport{TLSClientConfig: clientTLS}}
-	pix := apipix.New(apipix.Config{BaseURL: psp.URL + "/api/v2", TokenURL: psp.URL + "/oauth/token", ClientID: "platform", ClientSecret: "s3cret", TLS: clientTLS, Logger: log})
+	pix := apipix.New(apipix.Config{BaseURL: psp.URL + "/api/v2", TokenURL: psp.URL + "/oauth/token", ClientID: "platform", ClientSecret: "s3cret", TLS: clientTLS, Backoff: 10 * time.Millisecond, Logger: log})
+	st.pix = pix
 	sender := pixout.NewHTTPSender(pixout.HTTPConfig{BaseURL: psp.URL + "/api/v2", Token: pix.Token, TLS: clientTLS})
 
-	dec, _ := carddata.NewDev(st.devKey)
+	dev, _ := carddata.NewDev(st.devKey)
+	dev.NetworkPINKey = st.pinKey
+	readers := carddata.SoftwareDUKPT{BDK: st.bdk, NetworkPINKey: st.pinKey}
+	dec := carddata.Formats{carddata.DevFormat: dev, carddata.FormatDUKPTTDES: readers}
 	signer, _ := nostr.GenerateKeys()
-	svc := payments.New(payments.Config{Env: "sandbox", AcquirerID: "12345678", PixKey: platformPixKey, RelayURL: "wss://relay.goonerspay.example"}, payments.Deps{
-		Pool: pool, Ledger: ledger.New(pool, log), Switch: st.sw, Vault: v, Decryptor: dec, Pix: pix, Payout: sender,
-		Receipts: &receipts.Issuer{Author: signer, ClaimBase: "https://r.goonerspay.example/c"}, Logger: log,
-	})
+	st.transparencyKey, _ = nostr.GenerateKeys()
+	st.inboxKey, _ = nostr.GenerateKeys()
+	deps := payments.Deps{
+		Pool: pool, Ledger: ledger.New(pool, log), Switch: st.sw, Vault: v, Decryptor: dec, PINs: carddata.PINFormats{carddata.PINFormatDUKPTTDES: readers}, Pix: pix, Payout: sender,
+		Receipts: &receipts.Issuer{Author: signer, ClaimBase: "https://r.goonerspay.example/c"}, Transparency: st.transparencyKey, Inbox: st.inboxKey, Logger: log,
+		Exchanges: &exchange.Router{Venues: []exchange.Exchange{exchange.NewMemory("simex")}}, FX: fx.NewMemory(), Broker: brokerage.NewMemory(),
+		Screener: screening.Set{screening.SandboxAddresses, screening.SandboxNames}, TravelRule: travelrule.Sandbox{},
+	}
+	st.relay = &relay.Relay{}
+	relaySrv := httptest.NewServer(st.relay)
+	t.Cleanup(relaySrv.Close)
+	st.relayURL = "ws" + strings.TrimPrefix(relaySrv.URL, "http")
+	deps.Publisher = &receipts.Publisher{Relays: []string{st.relayURL}}
+	cfg := payments.Config{Env: "sandbox", AcquirerID: "12345678", PixKey: platformPixKey, RelayURL: "wss://relay.goonerspay.example", PublicRelays: []string{"wss://relay.goonerspay.example"},
+		LinkBase: "https://pay.goonerspay.example/l", TransparencyPadTo: 8}
+	for _, o := range opts {
+		switch o := o.(type) {
+		case func(*payments.Deps):
+			o(&deps)
+		case func(*payments.Config):
+			o(&cfg)
+		default:
+			t.Fatalf("newStack: option %T", o)
+		}
+	}
+	if deps.Senders == nil && deps.Exchanges != nil {
+		// The sandbox exchange knows who sent its simulated deposits.
+		for _, v := range deps.Exchanges.Venues {
+			if m, ok := v.(*exchange.Memory); ok {
+				deps.Senders = m
+				break
+			}
+		}
+	}
+	svc := payments.New(cfg, deps)
+	st.receiptsKey = signer
 	st.ledger = ledger.New(pool, log)
 	st.svc, st.pool, st.vault = svc, pool, v
 	if err := svc.BootstrapTenant(ctx, tenant, 100_000_000); err != nil {
 		t.Fatal(err)
 	}
-	srv := api.New(api.Config{Env: "sandbox"}, svc, pool, log)
-	apiServer := httptest.NewServer(srv.Handler())
+	st.travelSecret, st.alertsSecret = webhooks.NewSecret(), webhooks.NewSecret()
+	srv := api.New(api.Config{Env: "sandbox", TravelRuleSecret: st.travelSecret, DisputeAlertsSecret: st.alertsSecret,
+		Nostr: api.NostrIdentity{Names: map[string]string{"receipts": signer.PubHex, "transparency": st.transparencyKey.PubHex, "inbox": st.inboxKey.PubHex}, Relays: []string{st.relayURL}}}, svc, pool, log)
+	st.handler = srv.Handler()
+	apiServer := httptest.NewServer(st.handler)
 	t.Cleanup(apiServer.Close)
 	st.api = apiServer.URL
 	if st.key, err = api.NewAPIKey(ctx, pool, tenant, "e2e", []string{"*"}, false); err != nil {
@@ -176,6 +280,19 @@ func newStack(t *testing.T) *stack {
 	st.hookSec = we["secret"].(string)
 	st.dispatch = &webhooks.Dispatcher{Pool: pool, Logger: log, Policy: svc.WebhookPolicy(), Secrets: v}
 	return st
+}
+
+// complianceKey is a key holding compliance:write, which "*" does not include; made on first use.
+func (st *stack) complianceKey() string {
+	st.t.Helper()
+	if st.compKey == "" {
+		k, err := api.NewAPIKey(context.Background(), st.pool, tenant, "compliance", []string{"compliance:read", "compliance:write", "travel_rule:read"}, false)
+		if err != nil {
+			st.t.Fatal(err)
+		}
+		st.compKey = k
+	}
+	return st.compKey
 }
 
 func (st *stack) call(method, path string, body any, want int) (int, map[string]any) {
@@ -211,19 +328,26 @@ func (st *stack) callAs(key, method, path string, body any, want int) (int, map[
 	return resp.StatusCode, out
 }
 
-func (st *stack) pspControl(path string) {
+func (st *stack) pspControl(path string, in ...map[string]any) map[string]any {
 	st.t.Helper()
-	resp, err := st.pspHTTP.Post(st.psp+path, "application/json", nil)
+	var body bytes.Buffer
+	for _, v := range in {
+		_ = json.NewEncoder(&body).Encode(v)
+	}
+	resp, err := st.pspHTTP.Post(st.psp+path, "application/json", &body)
 	if err != nil {
 		st.t.Fatal(err)
 	}
-	resp.Body.Close()
+	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
 		st.t.Fatalf("psp control %s: HTTP %d", path, resp.StatusCode)
 	}
+	var out map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&out) // some controls answer nothing
+	return out
 }
 
-var stan int
+var stan, atc int
 
 func (st *stack) tap(pi, terminal string, pan, aid, app string) map[string]any {
 	st.t.Helper()
@@ -235,17 +359,54 @@ func (st *stack) tap(pi, terminal string, pan, aid, app string) map[string]any {
 // tapWithSTAN sends a terminal authorization with an explicit terminal STAN.
 func (st *stack) tapWithSTAN(pi, terminal, pan, aid, app, terminalSTAN string, want int) (int, map[string]any) {
 	st.t.Helper()
-	ksn := fmt.Sprintf("FFFF9876543210E%05d", len(terminalSTAN)+int(time.Now().UnixNano()%90000))
-	blob, err := carddata.DevEncrypt(st.devKey, ksn, carddata.Card{PAN: pan, Expiry: "2911", AID: aid,
-		EMVHex: "9F2608A1B2C3D4E5F607089F2701809F3704C0FFEE119F360200429A032610299C0100"})
+	atc++
+	return st.tapWith(tapOpts{pi: pi, terminal: terminal, pan: pan, aid: aid, app: app, stan: terminalSTAN, atc: atc, want: want})
+}
+
+// tapOpts is one tap in full: the card's transaction counter (ATC, EMV tag 9F36) and the
+// phone's own risk report included.
+type tapOpts struct {
+	pi, terminal, pan, aid, app, stan string
+	atc, want                         int // want 0: any HTTP status
+	deviceRisk                        map[string]any
+	pin                               string // the PIN the cardholder entered, inside the development blob
+}
+
+func (st *stack) tapWith(o tapOpts) (int, map[string]any) {
+	st.t.Helper()
+	return st.call("POST", "/v1/terminal/authorizations", st.tapBody(o), o.want)
+}
+
+// tapBody is a terminal authorization's request: the card as the phone's development format
+// encrypts it.
+func (st *stack) tapBody(o tapOpts) map[string]any {
+	st.t.Helper()
+	if o.stan == "" {
+		stan++
+		o.stan = fmt.Sprintf("%06d", stan)
+	}
+	ksn := fmt.Sprintf("FFFF9876543210E%05d", len(o.stan)+int(time.Now().UnixNano()%90000))
+	card := carddata.Card{PAN: o.pan, Expiry: "2911", AID: o.aid, EMVHex: fmt.Sprintf("9F2608A1B2C3D4E5F607089F2701809F3704C0FFEE119F3602%04X9A032610299C0100", o.atc&0xFFFF)}
+	if o.pin != "" { // the development format carries the clear format 0 block
+		blk, err := pinblock.Format0(o.pin, o.pan)
+		if err != nil {
+			st.t.Fatal(err)
+		}
+		card.PINBlockHex = hex.EncodeToString(blk)
+	}
+	blob, err := carddata.DevEncrypt(st.devKey, ksn, card)
 	if err != nil {
 		st.t.Fatal(err)
 	}
-	return st.call("POST", "/v1/terminal/authorizations", map[string]any{
-		"payment_intent_id": pi, "terminal_id": terminal, "stan": terminalSTAN, "emv_application": app,
+	body := map[string]any{
+		"payment_intent_id": o.pi, "terminal_id": o.terminal, "stan": o.stan, "emv_application": o.app,
 		"local_time": time.Now().Format(time.RFC3339),
 		"sred":       map[string]any{"format": carddata.DevFormat, "ksn": ksn, "ciphertext": base64.StdEncoding.EncodeToString(blob)},
-	}, want)
+	}
+	if o.deviceRisk != nil {
+		body["device_risk"] = o.deviceRisk
+	}
+	return body
 }
 
 func (st *stack) balance(acc string) map[string]any {
@@ -303,8 +464,13 @@ func TestEndToEnd(t *testing.T) {
 
 	// ---- 2. decline ----
 	_, pi2 := st.call("POST", "/v1/payment-intents", map[string]any{"merchant_id": merchant, "amount": 4551, "channel": "card_present"}, 201)
-	if r := st.tap(pi2["id"].(string), terminal, "5555555555554444", "A0000000041010", "debit"); r["status"] != "declined" || r["decline_code"] != "insufficient_funds" {
-		t.Fatalf("decline: %v", r)
+	no := st.tap(pi2["id"].(string), terminal, "5555555555554444", "A0000000041010", "debit")
+	if no["status"] != "declined" || no["decline_code"] != "insufficient_funds" {
+		t.Fatalf("decline: %v", no)
+	}
+	// A phone that missed the answer reads the same words on the payment.
+	if a := st.intent(pi2["id"].(string))["latest_attempt"].(map[string]any); a["decline_code"] != "insufficient_funds" || a["customer_message"] != no["customer_message"] || a["customer_message"] == "" {
+		t.Fatalf("the payment says %v, the answer said %v", a, no["customer_message"])
 	}
 
 	// ---- 3. timeout → reversal through store-and-forward ----
@@ -370,7 +536,7 @@ func TestEndToEnd(t *testing.T) {
 	// ---- 8. payout: quote and Pix out ----
 	avail := num(st.balance(account)["available"])
 	_, q := st.call("POST", "/v1/payouts/quotes", map[string]any{"account_id": account, "amount": avail, "speed": "instant",
-		"destination": map[string]any{"type": "pix", "key_type": "CNPJ", "key": "12345678000195"}}, 201)
+		"destination": map[string]any{"type": "pix", "key_type": "cnpj", "key": "12345678000195"}}, 201)
 	_, po := st.call("POST", "/v1/payouts", map[string]any{"quote_id": q["id"]}, 201)
 	if po["status"] != "paid" || len(po["end_to_end_id"].(string)) != 32 {
 		t.Fatalf("payout %v", po)
@@ -403,11 +569,8 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatalf("idempotency: %d %d %q %d", c1, c2, replayed, c3)
 	}
 
-	// ---- 10. the ledger is consistent: L1–L5 ----
-	v, err := st.ledger.Verify(ctx, ledger.DefaultVerifyOptions)
-	if err != nil || len(v) > 0 {
-		t.Fatalf("ledger invariants: %v %v", v, err)
-	}
+	// ---- 10. the ledger is consistent: L1–L9 ----
+	st.verifyLedger("the whole flow")
 
 	// ---- 11. webhooks are delivered and correctly signed ----
 	n, err := st.dispatch.Once(ctx)

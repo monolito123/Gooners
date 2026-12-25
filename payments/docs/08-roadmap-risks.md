@@ -36,11 +36,11 @@ gantt
   BaaS card issuing                      :p3c, 2028-09, 9M
 ```
 
-**Where Phase 0 stands.** The integration layer exists as a tested reference implementation in [`platform/`](../platform): the ISO 8583 switch with sessions, reversals and store-and-forward; the ledger; Pix through API Pix with webhooks, payouts, daily reconciliation and MED returns; receipts; the HTTP API; the operations layer (merchant lifecycle, revocations, chargebacks, settlement reconciliation, audit trail, metrics, [runbook](../integration/operations-runbook.md)); and simulators of the card host and the PSP. What remains for Phases 0 and 1 is counterparty work (dialect transcription, homologation, certification) and the production key-custody adapters ([`integration/`](../integration)).
+**Where Phase 0 stands.** The integration layer exists as a tested reference implementation in [`platform/`](../platform): the ISO 8583 switch with sessions, reversals and store-and-forward; the ledger; Pix through API Pix with webhooks, payouts, daily reconciliation and MED returns; receipts; the HTTP API; the operations layer (merchant lifecycle, revocations, chargebacks, settlement reconciliation, audit trail, metrics, [runbook](../integration/operations-runbook.md)); and simulators of the card host and the PSP. What remains for Phases 0 and 1 is counterparty work (dialect transcription, homologation, certification: [`integration/`](../integration)) and the features listed as "To build" in [11](11-status.md), which has a row for everything the specification describes.
 
 | Phase | Exit criteria |
 |-------|---------------|
-| 0 | Ledger invariants L1–L5 green in staging for 30 days; sandbox used by 3 design partners; receipts claimable end to end |
+| 0 | Ledger invariants L1–L9 green in staging for 30 days; sandbox used by 3 design partners; receipts claimable end to end |
 | 1 | 1,000 merchants live; authorization availability ≥ 99.95% for 60 days; PCI DSS ROC issued; registrar integration certified; DIMP filed |
 | 2 | BCB authorization granted; scheme certification complete for both schemes; ≥ 30% of volume on direct routes; provider-loss game day passed in production |
 | 3 | Cryptography audit of the ZK circuits passed; second-metro failover tested |
@@ -66,7 +66,7 @@ gantt
 |----|------|---|---|------------|-------|
 | R1 | BCB authorization or scheme membership slips by 6+ months | M | H | Phase 1 runs fully on the sponsor; nothing in the product depends on Phase 2 dates | CEO / Legal |
 | R2 | Sponsor acquirer changes terms or fails | M | H | A second sponsor contracted before launch; the scheme-adapter abstraction makes switching a configuration change | BD |
-| R3 | MPoC SDK vendor lock-in or security incident | M | H | The SDK sits behind `:core:acceptance`; a second vendor evaluated; kill switch per SDK version | Mobile |
+| R3 | MPoC SDK vendor lock-in or security incident | M | H | The SDK sits behind `:core:acceptance`; a second vendor evaluated; kill switch per SDK version, built ([05 §2.4](05-mobile.md#24-attestation-and-device-integrity)) | Mobile |
 | R4 | Instant settlement losses exceed pricing (fraud ring, merchant default) | M | H | Exposure limits, rolling reserves, "hold settlement" control, daily loss monitoring, automatic tier downgrade | Risk |
 | R5 | Funding cost rises (Selic up) and erodes instant-settlement margins | H | M | Pricing uses the optimizer's marginal cost every day; quotes expire in 15 minutes | Treasury |
 | R6 | Safeguarding breach (reserve below liabilities) | L | Critical | L5 after every journal, treasury buffer, P1 paging, daily CCME reconciliation | CFO |
@@ -74,7 +74,7 @@ gantt
 | R8 | A provider-wide cloud outage | L | H | Multi-provider ledger and warm-standby CDE ([04 §5](04-serverless-backend.md#5-multi-region-multi-provider-resilience)) | SRE |
 | R9 | Nostr relays censored, flooded or unavailable | M | L | Own relays on three providers; relays are not on the money path | Platform |
 | R10 | Custom Nostr kinds collide with a future NIP | M | L | Re-check the NIPs table each release; propose a NIP; versioned `v` field | Protocol |
-| R11 | Merchants lose root keys (24 words) | H | M | Re-KYB rebinding path ([03 §4.4](03-nostr-layer.md#44-recovery-compromise-and-rebinding)); onboarding teaches backup; NIP-49 encrypted export | Product |
+| R11 | Merchants lose root keys, or an impostor has one replaced | H | M | The owner writes the key down before the first sale, can keep a copy that only a password opens, and brings either to a new phone. Without them, replacement after re-KYB by two operators, with money held for 24 hours ([03 §4.4](03-nostr-layer.md#44-recovery-compromise-and-rebinding)) | Product |
 | R12 | Card-testing attacks through the e-commerce API | H | M | Edge bot management, velocity per BIN range, 3DS step-up, VAMP enumeration monitoring | Risk |
 | R13 | VAMP / Mastercard programme thresholds tighten | M | M | Thresholds are configuration; alerts at 60% of the limit | Risk |
 | R14 | LGPD complaint about on-device fraud features or the transparency log | L | M | RIPD, consent for location, data minimization, public explanation of what the log does not reveal | DPO |
@@ -97,7 +97,7 @@ L = likelihood, I = impact (L / M / H).
 ## 5. Definition of done for "production-grade"
 
 - [ ] Every API in [02](02-api-reference.md) is in `openapi.yaml`, lints clean, and has contract tests against the sandbox.
-- [ ] Ledger invariants L1–L5 run continuously in production, with paging.
+- [ ] Ledger invariants L1–L9 run continuously in production, with paging.
 - [ ] Every money movement has an idempotency key from the API to the ledger.
 - [ ] Provider-loss game day passed in production with no lost writes.
 - [ ] PCI DSS ROC, MPoC listing (vendor or own) and 3DS certification in hand.
