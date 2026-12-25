@@ -95,19 +95,14 @@ object Nip44 {
 internal object ChaCha20 {
     fun xor(key: ByteArray, nonce: ByteArray, data: ByteArray, counter: Int = 0): ByteArray {
         require(key.size == 32 && nonce.size == 12) { "ChaCha20 takes a key of 32 bytes and a nonce of 12" }
-        val start = IntArray(16)
-        intArrayOf(0x61707865, 0x3320646e, 0x79622d32, 0x6b206574).copyInto(start) // "expand 32-byte k"
-        for (i in 0 until 8) start[4 + i] = word(key, 4 * i)
+        val start = state(key)
         for (i in 0 until 3) start[13 + i] = word(nonce, 4 * i)
         val out = data.copyOf()
         val s = IntArray(16)
         for (block in 0..(data.size - 1) / 64) {
             start[12] = counter + block
             start.copyInto(s)
-            repeat(10) {
-                quarter(s, 0, 4, 8, 12); quarter(s, 1, 5, 9, 13); quarter(s, 2, 6, 10, 14); quarter(s, 3, 7, 11, 15)
-                quarter(s, 0, 5, 10, 15); quarter(s, 1, 6, 11, 12); quarter(s, 2, 7, 8, 13); quarter(s, 3, 4, 9, 14)
-            }
+            rounds(s)
             for (i in block * 64 until minOf(block * 64 + 64, data.size)) {
                 val w = (i and 63) ushr 2
                 out[i] = (out[i].toInt() xor ((s[w] + start[w]) ushr (8 * (i and 3)))).toByte()
@@ -116,7 +111,33 @@ internal object ChaCha20 {
         return out
     }
 
-    private fun word(b: ByteArray, at: Int): Int =
+    /** HChaCha20: a key of its own for each nonce of 16 bytes, which is how XChaCha20 gets by with random ones. */
+    fun derive(key: ByteArray, nonce: ByteArray): ByteArray {
+        require(key.size == 32 && nonce.size == 16) { "HChaCha20 takes a key of 32 bytes and a nonce of 16" }
+        val s = state(key)
+        for (i in 0 until 4) s[12 + i] = word(nonce, 4 * i)
+        rounds(s)
+        return ByteArray(32) { i -> (s[if (i < 16) i / 4 else 8 + i / 4] ushr (8 * (i and 3))).toByte() }
+    }
+
+    /** "expand 32-byte k", then the key; the rest is the nonce's. */
+    private fun state(key: ByteArray): IntArray = IntArray(16) {
+        when (it) {
+            0 -> 0x61707865
+            1 -> 0x3320646e
+            2 -> 0x79622d32
+            3 -> 0x6b206574
+            in 4..11 -> word(key, 4 * (it - 4))
+            else -> 0
+        }
+    }
+
+    private fun rounds(s: IntArray) = repeat(10) {
+        quarter(s, 0, 4, 8, 12); quarter(s, 1, 5, 9, 13); quarter(s, 2, 6, 10, 14); quarter(s, 3, 7, 11, 15)
+        quarter(s, 0, 5, 10, 15); quarter(s, 1, 6, 11, 12); quarter(s, 2, 7, 8, 13); quarter(s, 3, 4, 9, 14)
+    }
+
+    fun word(b: ByteArray, at: Int): Int =
         (b[at].toInt() and 0xff) or (b[at + 1].toInt() and 0xff shl 8) or (b[at + 2].toInt() and 0xff shl 16) or (b[at + 3].toInt() shl 24)
 
     private fun quarter(s: IntArray, a: Int, b: Int, c: Int, d: Int) {

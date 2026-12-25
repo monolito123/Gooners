@@ -65,7 +65,9 @@ struct BackupView: View {
                 .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12))
                 .accessibilityLabel("Chave raiz: " + nsec.map(String.init).joined(separator: " "))
                 .privacySensitive()
-                Toggle("Anotei a chave em lugar seguro", isOn: $confirmed)
+                Text(Wording.keyCopy).foregroundStyle(Theme.textSecondary)
+                NavigationLink("Fazer uma cópia com senha") { KeyCopyView() }
+                Toggle("Guardei a chave em lugar seguro", isOn: $confirmed)
                 Button("Continuar") { model.backedUp() }
                     .buttonStyle(.primary)
                     .disabled(!confirmed || model.busy)
@@ -97,7 +99,7 @@ struct AwaitingApprovalView: View {
                     .buttonStyle(.primary)
                     .disabled(model.busy)
                 if canTypeRoot {
-                    NavigationLink("Sou o dono e perdi o outro celular") { TypeRootKeyView(tradeName: tradeName) }
+                    NavigationLink("Sou o dono e perdi o outro celular") { TypeRootKeyView() }
                 }
                 if stopped == nil { Button("Cancelar pareamento", role: .destructive) { model.unpair() } } else { UnpairButton() }
             }
@@ -146,34 +148,6 @@ struct UnpairButton: View {
             } message: {
                 Text(model.unpairWarning)
             }
-    }
-}
-
-/// The root key the owner wrote down, on the phone that replaces the one they lost.
-struct TypeRootKeyView: View {
-    @Environment(AppModel.self) private var model
-    let tradeName: String
-    @State private var key = ""
-
-    var body: some View {
-        Form {
-            Section {
-                Text("É a chave que você anotou no papel quando pareou o primeiro celular da \(tradeName). Ela começa com nsec1. Este aparelho passa a ser o do dono.")
-                    .foregroundStyle(Theme.textSecondary)
-                TextField("Chave da loja", text: $key, axis: .vertical)
-                    .font(.system(.body, design: .monospaced))
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .privacySensitive()
-            }
-            Section {
-                Button("Usar esta chave") { model.typeRoot(key) }
-                    .buttonStyle(.primary)
-                    .disabled(model.busy || key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .listRowInsets(EdgeInsets())
-            }
-        }
-        .navigationTitle("Digite a chave da loja")
     }
 }
 

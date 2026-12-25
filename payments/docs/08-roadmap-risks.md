@@ -74,7 +74,7 @@ gantt
 | R8 | A provider-wide cloud outage | L | H | Multi-provider ledger and warm-standby CDE ([04 §5](04-serverless-backend.md#5-multi-region-multi-provider-resilience)) | SRE |
 | R9 | Nostr relays censored, flooded or unavailable | M | L | Own relays on three providers; relays are not on the money path | Platform |
 | R10 | Custom Nostr kinds collide with a future NIP | M | L | Re-check the NIPs table each release; propose a NIP; versioned `v` field | Protocol |
-| R11 | Merchants lose root keys, or an impostor has one replaced | H | M | The owner writes the key down before the first sale and can type it on a new phone. Without it, replacement after re-KYB by two operators, with money held for 24 hours ([03 §4.4](03-nostr-layer.md#44-recovery-compromise-and-rebinding)). NIP-49 encrypted export later | Product |
+| R11 | Merchants lose root keys, or an impostor has one replaced | H | M | The owner writes the key down before the first sale, can keep a copy that only a password opens, and brings either to a new phone. Without them, replacement after re-KYB by two operators, with money held for 24 hours ([03 §4.4](03-nostr-layer.md#44-recovery-compromise-and-rebinding)) | Product |
 | R12 | Card-testing attacks through the e-commerce API | H | M | Edge bot management, velocity per BIN range, 3DS step-up, VAMP enumeration monitoring | Risk |
 | R13 | VAMP / Mastercard programme thresholds tighten | M | M | Thresholds are configuration; alerts at 60% of the limit | Risk |
 | R14 | LGPD complaint about on-device fraud features or the transparency log | L | M | RIPD, consent for location, data minimization, public explanation of what the log does not reveal | DPO |

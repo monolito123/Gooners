@@ -20,6 +20,7 @@ enum class UnlockReason(val title: String, val why: String) {
     ORDER("Confirmar ordem na B3", "Confirme que é você para comprar ou vender"),
     STOP("Parar o aparelho", "Confirme que é você para parar o outro aparelho"),
     PROFILE("Assinar o perfil da loja", "Confirme que é você para publicar o perfil com a chave da loja"),
+    COPY("Copiar a chave da loja", "Confirme que é você para fazer uma cópia com senha"),
 }
 
 /**

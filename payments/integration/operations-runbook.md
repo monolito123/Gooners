@@ -201,7 +201,7 @@ It stops selling, refunding and sending money at that moment, enrollment codes i
 - **It turned up.** The owner gives it back in *Aparelhos* (*Devolver*) or adds it again. If it is the owner's own phone, it comes back with a new enrollment code, made on another phone of the shop or by the partner, and keeps the root key.
 - **Nobody at the shop stopped it.** The merchant gets a message for each phone that stops. If they did not expect it, take it as a stolen phone that is putting the others out: stop the one that did it (`revoked_by_device`), and the owner gives the others back.
 
-If it was the **owner's phone** and they have the root key on paper, they need no operator: the partner issues a code (console, *Terminais e aparelhos*), and on the new phone the owner taps *Sou o dono e perdi o outro celular* and types the key. Without the key: §4.15.
+If it was the **owner's phone** and they have the root key on paper, or a copy of it and its password, they need no operator: the partner issues a code (console, *Terminais e aparelhos*), and on the new phone the owner taps *Sou o dono e perdi o outro celular* and types the key or opens the copy. Without either: §4.15.
 
 **A card reader without the app** is stopped by its terminal, by the partner (`POST /v1/terminals/{id}/revoke` with a `reason`) or by operations (*Chaves e terminais*, or the command below). Its certificate stops authenticating and its ID takes no authorizations. Register a new terminal for the replacement. If the terminal is a phone's, the phone stops with it.
 
@@ -334,7 +334,7 @@ What you closed does not open the reason again; new events do. A new merchant st
 
 The root key decides which phones sell for a merchant and see its money ([03 §4.4](../docs/03-nostr-layer.md#44-recovery-compromise-and-rebinding)). An impostor who gets it replaced owns the account, so expect this procedure to be attacked: urgency, a "new phone number" and a caller who knows the CNPJ prove nothing.
 
-1. **Is the key really gone?** An owner who has it on paper needs no operator (§4.4).
+1. **Is the key really gone?** An owner who has it on paper, or a copy of it and its password, needs no operator (§4.4).
 2. **Identify the legal representative again**, as at KYB: liveness and document at the identity provider, and a one-time code to the phone in the KYB record, never to a number given now. Write down the references.
 3. **Ask for the replacement.** *Lojistas* › the merchant › *Chave raiz e aparelhos*. Choose *Comprometida* if anyone else may have the key, or if you doubt it: money stops leaving at once. Sales go on.
 4. **Another operator decides.** They call the representative on the KYB number themselves. Approving a compromised key's replacement revokes every phone of the merchant until step 6; approving a lost key's leaves them selling.

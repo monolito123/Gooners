@@ -126,15 +126,15 @@ object DeviceList {
     }
 }
 
-/** The merchant's root key, typed on a new phone from the paper the owner wrote it on (docs/03 §4.4). */
+/** The merchant's root key on a new phone: typed from the paper the owner wrote it on, or from a copy with a password (docs/03 §4.4). */
 object WrittenRootKey {
-    /** The key, once its checksum and the merchant's npub match. The caller wipes it. */
-    fun read(typed: String, rootNpub: String): NostrKeys {
-        val key = runCatching { NostrKeys.fromNsec(typed.filterNot(Char::isWhitespace)) }.getOrNull()
+    /** The key, once its checksum and the merchant's npub match; [password] opens a copy. The caller wipes it. */
+    fun read(typed: String, rootNpub: String, password: String = ""): NostrKeys {
+        val key = KeyCopy.find(typed)?.let { KeyCopy.open(it, password) } ?: runCatching { NostrKeys.fromNsec(typed.filterNot(Char::isWhitespace)) }.getOrNull()
         requireNotNull(key) { "A chave digitada não confere. Ela começa com nsec1: compare letra por letra com o papel." }
         if (key.npub != rootNpub) {
             key.wipe()
-            throw IllegalArgumentException("Esta não é a chave desta loja. Confira se é o papel certo.")
+            throw IllegalArgumentException("Esta não é a chave desta loja. Confira se é o papel ou a cópia certa.")
         }
         return key
     }

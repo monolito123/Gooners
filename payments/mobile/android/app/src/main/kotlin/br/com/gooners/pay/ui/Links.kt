@@ -131,7 +131,7 @@ private fun LinkChip(l: PaymentLink) = WordChip(Wording.link(l), when {
     else -> Today.Tone.NEUTRAL
 })
 
-private fun shareText(context: Context, text: String) =
+internal fun shareText(context: Context, text: String) =
     context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), null))
 
 /** The shop's links, the newest first, with what came in through them. */

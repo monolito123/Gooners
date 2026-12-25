@@ -132,6 +132,8 @@ final class AppModel {
     var cashRange = CashTotal()
     /// The statement open on screen, checked on the phone.
     var statement: StatementPage?
+    /// The copy just made of the root key, which only the owner's password opens, until its screen closes.
+    var keyCopy: String?
     /// The shop's phones (docs/02 §8.10); until the platform answers, the ones on the owner's own list.
     var phones: [ShopPhone]
 
@@ -527,12 +529,12 @@ final class AppModel {
         .keepDevices(tradeName: e.tradeName, devices: try (e.devices ?? []).map(DeviceList.entry))
     }
 
-    /// The owner lost their phone and typed the root key they wrote down: this phone takes its place.
-    func typeRoot(_ nsec: String) {
+    /// The owner lost their phone and typed the root key they wrote down, or a copy and its password: this phone takes its place.
+    func typeRoot(_ typed: String, password: String) {
         run { [self] in
             guard let p = pairing, let npub = p.enrollment.rootNpub else { return }
             p.root?.wipe()
-            p.root = try WrittenRootKey.read(nsec, rootNpub: npub)
+            p.root = try await Task.detached { try WrittenRootKey.read(typed, rootNpub: npub, password: password) }.value
             if p.enrollment.devices?.isEmpty == false {
                 screen = try keepDevicesScreen(p.enrollment)
             } else {
@@ -597,7 +599,17 @@ final class AppModel {
         }
     }
 
-    /// The owner wrote the root key down.
+    /// Makes a copy of the root key that only the owner's password opens. Always after a fresh
+    /// confirmation: whoever chooses the password could use the copy.
+    func copyRootKey(password: String, again: String) {
+        run { [self] in
+            let chosen = try KeyCopy.password(password, again: again)
+            try await vault.confirm("Copiar a chave da loja")
+            keyCopy = try await withKey(.root) { root in try await Task.detached { try KeyCopy.make(root, password: chosen) }.value }
+        }
+    }
+
+    /// The owner wrote the root key down, or has the copy.
     func backedUp() {
         if settings.apiURL.isEmpty { return startOver() } // the app was reinstalled (resume)
         run { [self] in
@@ -1118,6 +1130,7 @@ final class AppModel {
     private func forget() {
         pairing?.root?.wipe()
         pairing = nil
+        keyCopy = nil
         keeper?.cancel()
         keeper = nil
         forgetRecords()

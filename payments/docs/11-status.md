@@ -8,12 +8,12 @@ Every feature the specification describes, one row each: whether it exists, and 
 
 | State | Features | What it means |
 |-------|---------:|---------------|
-| **Built** | 57 | The code exists and tests exercise it. In the sandbox it runs against simulators; the last column says what the real thing needs |
+| **Built** | 58 | The code exists and tests exercise it. In the sandbox it runs against simulators; the last column says what the real thing needs |
 | **Partly** | 2 | Part of it works. The last column names the rest |
 | **To build** | 5 | Specified, no code yet, and nobody outside the project is needed |
 | **Waiting** | 8 | It cannot be finished here: a contract, a licence, hardware, a certificate or real data has to come first |
 | **Later** | 7 | Planned for Phases 2 and 3 of the [roadmap](08-roadmap-risks.md#1-phases) |
-| **Total** | 79 | |
+| **Total** | 80 | |
 
 A row is a feature, not an amount of work: "Built" counts the ledger and a sound effect alike.
 
@@ -102,7 +102,8 @@ Two other measures:
 | Proof that a phone and the app on it are genuine | [05 §2.4](05-mobile.md#24-attestation-and-device-integrity), [§3.6](05-mobile.md#36-keys-and-integrity-on-ios) | Built | The release certificates and the Play Console link |
 | Replacing a lost or stolen root key, with two operators | [03 §4.4](03-nostr-layer.md#44-recovery-compromise-and-rebinding) | Built | |
 | Stopping a lost phone from another phone, by the partner or by operations, without the owner's key | [02 §8.10](02-api-reference.md#810-stopping-a-phone), [03 §4.2](03-nostr-layer.md#42-device-authorization) | Built | |
-| An encrypted copy of the owner's key (NIP-49), and signing in the web console with the phone (NIP-46) | [03 §4.1](03-nostr-layer.md#41-key-hierarchy) | To build | |
+| A copy of the owner's key that only a password opens (NIP-49) | [03 §4.1](03-nostr-layer.md#41-key-hierarchy) | Built | |
+| Signing in to the web console with the phone (NIP-46) | [03 §4.1](03-nostr-layer.md#41-key-hierarchy) | To build | |
 | Sanctions screening, the travel rule and compliance cases | [09 §6](09-digital-assets-international-b3.md#6-rules-and-authorizations) | Built | A travel-rule network |
 | Monthly crypto report to the Receita (DeCripto) | [09 §6.3](09-digital-assets-international-b3.md#63-reporting-crypto-to-the-receita-federal) | Built | The company's certificate, to file it |
 | Monthly sales file for each state (DIMP) | [04 §2.4](04-serverless-backend.md#24-regulatory-reporting) | To build | |

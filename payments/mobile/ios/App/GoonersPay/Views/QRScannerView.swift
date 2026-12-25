@@ -1,7 +1,7 @@
 import SwiftUI
 import VisionKit
 
-/// Reads a QR code with the camera (VisionKit), for the cashier phone's npub on the owner's.
+/// Reads a QR code with the camera (VisionKit): the cashier phone's npub on the owner's, or a copy of the shop's key.
 struct QRScannerView: UIViewControllerRepresentable {
     let onCode: (String) -> Void
 

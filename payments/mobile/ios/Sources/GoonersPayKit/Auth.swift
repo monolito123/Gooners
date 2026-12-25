@@ -121,24 +121,36 @@ public enum DeviceList {
 /// Why a new phone cannot become the owner's yet, in words for the owner.
 public enum OwnerPhoneError: LocalizedError, Equatable {
     case tooManyPhones, unreadableKey, anotherMerchantsKey, otherShopsCode, rootReplaced
+    /// A copy with a password (KeyCopy).
+    case weakPassword, passwordsDiffer, wrongPassword, brokenCopy
 
     public var errorDescription: String? {
         switch self {
         case .tooManyPhones: "Uma loja tem até \(DeviceList.max) aparelhos. Desmarque pelo menos um."
         case .unreadableKey: "A chave digitada não confere. Ela começa com nsec1: compare letra por letra com o papel."
-        case .anotherMerchantsKey: "Esta não é a chave desta loja. Confira se é o papel certo."
+        case .anotherMerchantsKey: "Esta não é a chave desta loja. Confira se é o papel ou a cópia certa."
         case .otherShopsCode: Wording.otherShop
         case .rootReplaced: Wording.otherRoot
+        case .weakPassword: Wording.weakPassword
+        case .passwordsDiffer: Wording.passwordsDiffer
+        case .wrongPassword: Wording.wrongPassword
+        case .brokenCopy: Wording.brokenCopy
         }
     }
 }
 
-/// The merchant's root key, typed on a new phone from the paper the owner wrote it on (docs/03 §4.4).
+/// The merchant's root key on a new phone: typed from the paper the owner wrote it on, or from a copy with a password (docs/03 §4.4).
 public enum WrittenRootKey {
-    /// The key, once its checksum and the merchant's npub match. The caller wipes it.
-    public static func read(_ typed: String, rootNpub: String) throws -> NostrKeys {
-        let letters = String(typed.filter { !$0.isWhitespace })
-        guard let secret = try? Bech32.decode(hrp: "nsec", letters), let key = try? NostrKeys(secret: secret) else { throw OwnerPhoneError.unreadableKey }
+    /// The key, once its checksum and the merchant's npub match; `password` opens a copy. The caller wipes it.
+    public static func read(_ typed: String, rootNpub: String, password: String = "") throws -> NostrKeys {
+        let key: NostrKeys
+        if let copy = KeyCopy.find(typed) {
+            key = try KeyCopy.open(copy, password: password)
+        } else {
+            let letters = String(typed.filter { !$0.isWhitespace })
+            guard let secret = try? Bech32.decode(hrp: "nsec", letters), let written = try? NostrKeys(secret: secret) else { throw OwnerPhoneError.unreadableKey }
+            key = written
+        }
         guard key.npub == rootNpub else {
             key.wipe()
             throw OwnerPhoneError.anotherMerchantsKey

@@ -561,6 +561,13 @@ if (existsSync(vecFile)) {
     check([['27710-remote-charge.json', 0], ['27710-remote-charge-status.json', 1]].every(([file, i]) => JSON.stringify([examples[file].inner, examples[file].wrap]) === JSON.stringify([vec.remote_charges[i].event, vec.remote_charges[i].wrap])),
       'the signed examples of 03 §4.6 are made the same way in Go');
   }
+  {
+    // The owner's copy of the root key (03 §4.1): both apps read these, and write the last one again.
+    const { decrypt } = await import('nostr-tools/nip49');
+    const { secret, cases } = JSON.parse(readFileSync(join(root, 'mobile', 'conformance', 'ncryptsec.json'), 'utf8'));
+    const wrong = cases.filter((c) => { try { return bytesToHex(decrypt(c.ncryptsec, c.password)) !== secret; } catch { return true; } });
+    check(!wrong.length, `${cases.length} copies of a key under a password (NIP-49) open with nostr-tools` + wrong.map((c) => `\n  ${c.about}`).join(''));
+  }
   check(vec.canonical_json.every((c) => canonicalJson(JSON.parse(c.json)) === c.canonical), `${vec.canonical_json.length} canonical JSON vectors match JavaScript's canonicalJson`);
   {
     const entries = vec.journal.entries;

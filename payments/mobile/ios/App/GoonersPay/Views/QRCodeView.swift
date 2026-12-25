@@ -60,6 +60,18 @@ struct LinkPoster: Transferable {
     }
 }
 
+/// The shop's key under a password, as a page to print.
+struct KeyCopyPoster: Transferable {
+    let shop, copy: String
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .pdf) { (p: KeyCopyPoster) in
+            await Poster.pdf(shop: p.shop.isEmpty ? "goonersPAY" : p.shop, code: p.copy, above: ["Cópia da chave da loja"], below: Wording.keyCopyPaper)
+        }
+        .suggestedFileName("chave-da-loja.pdf")
+    }
+}
+
 private enum Poster {
     /// A page with a code, the shop's name and `above` over it, and `below` under it. Drawn as on Android, in dots of 1/150 inch.
     @MainActor static func pdf(shop: String, code text: String, above: [String], below: [String]) -> Data {

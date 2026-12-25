@@ -207,7 +207,14 @@ flowchart TD
   RK -->|"signs"| PROF["17711 profile"]
 ```
 
-**The owner's copy.** The phone that creates the root key shows it once as an `nsec` for the owner to write down, and goes on only after that. Typed on a new phone, it brings the merchant's phones back under the owner's control (§4.4). An encrypted export (`ncryptsec`, NIP-49) for owners who prefer a password manager is not built yet.
+**The owner's copy.** The phone that creates the root key shows it once as an `nsec` for the owner to write down, and goes on only after that. Typed on a new phone, it brings the merchant's phones back under the owner's control (§4.4).
+
+**A copy with a password.** On the same screen, or later in *Ajustes*, the owner can also have a copy that only a password opens (`ncryptsec1…`, [NIP-49](https://nips.nostr.com/49)): a code to keep in an e-mail or a cloud drive, or a page to print with its QR code. A new phone takes it typed, pasted or read with the camera, and asks for the password.
+
+- **Whoever finds the copy can guess for as long as they like**, so the app refuses a password that is easy to guess, and each guess costs 64 MiB of memory (scrypt with N = 2¹⁶).
+- **It always asks for the finger or the face first.** Whoever chooses the password could use the copy, and an owner's phone lying unlocked on the counter must not be enough.
+- **The phone makes it by itself.** Nothing of it reaches the platform, and nobody can recover the password. The paper stays the way back for an owner who forgot it.
+- Copies made in other Nostr apps work too, up to N = 2¹⁸. After the root key was replaced (§4.4), an old copy opens a key that authorizes nothing.
 
 **Why device keys are wrapped rather than hardware-resident.** StrongBox and the Secure Enclave support NIST P-256, not secp256k1. A phone cannot hold a Nostr key in hardware directly. Each device therefore generates a random secp256k1 key, encrypts it under a hardware-resident key that requires user presence, and decrypts it into memory only for the moment of signing. An attacker with the app's storage gets ciphertext. An attacker with code execution on an unlocked phone can sign while the device is unlocked, which is the same limit as every software key and is why the platform also attests the device ([05 §2.4](05-mobile.md#24-attestation-and-device-integrity)).
 
@@ -256,7 +263,7 @@ Rules:
 | Event | Procedure | Who signs |
 |-------|-----------|-----------|
 | Device lost | Stop it from another phone, or have the partner or operations do it ([02 §8.10](02-api-reference.md#810-stopping-a-phone)). It stops at once, and so does a standing payout it set up. Then the owner takes it off the list | Another device with a step-up; then the root key |
-| Owner's phone lost, root key written down | A new enrollment code from the partner, then the owner types the key on the new phone. It signs a list that keeps the phones the owner still has; the lost one stops at once | The root key |
+| Owner's phone lost, root key written down or copied | A new enrollment code from the partner, then the owner types the key on the new phone, or opens the copy with its password. It signs a list that keeps the phones the owner still has; the lost one stops at once | The root key |
 | Root key lost (nobody has it) | Re-KYB: liveness of a legal representative + document check + OTP. The platform **rebinds** the merchant to a new root npub. The merchant's phones keep selling until the new key lists the ones it keeps | Platform (operational decision, four-eyes) |
 | Root key compromised | Freeze payouts at once (the platform can, by design). Re-KYB, rebind, re-enrol devices. Receipts are unaffected: the platform signs them | Platform + merchant |
 | Platform receipts key rotated | New key published at `/.well-known/nostr.json` and in 17711 profiles. The old key stays valid for verifying events dated before the rotation | Platform (HSM-sealed key ceremony) |

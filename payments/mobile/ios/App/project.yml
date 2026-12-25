@@ -31,7 +31,7 @@ targets:
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         NSFaceIDUsageDescription: O goonersPAY usa o Face ID para proteger as chaves da sua loja e confirmar saques.
-        NSCameraUsageDescription: A câmera lê o código de um novo aparelho da loja para autorizá-lo.
+        NSCameraUsageDescription: A câmera lê o código de um novo aparelho da loja, para autorizá-lo, e o da cópia da chave da loja.
         ITSAppUsesNonExemptEncryption: false
         GoonersPayAPIURL: $(GOONERSPAY_API_URL)
         # Certificate pinning: SPKI hashes ("sha256/…", comma-separated) of the API host's

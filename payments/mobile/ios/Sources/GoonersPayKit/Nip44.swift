@@ -73,24 +73,44 @@ public enum Nip44 {
 enum ChaCha20 {
     static func xor(key: Data, nonce: Data, _ data: Data, counter: UInt32 = 0) -> Data {
         precondition(key.count == 32 && nonce.count == 12)
-        let words = [UInt8](key), last = [UInt8](nonce)
-        func word(_ b: [UInt8], _ i: Int) -> UInt32 { UInt32(b[4 * i]) | UInt32(b[4 * i + 1]) << 8 | UInt32(b[4 * i + 2]) << 16 | UInt32(b[4 * i + 3]) << 24 }
-        var start: [UInt32] = [0x6170_7865, 0x3320_646e, 0x7962_2d32, 0x6b20_6574] // "expand 32-byte k"
-        start += (0..<8).map { word(words, $0) } + [counter] + (0..<3).map { word(last, $0) }
+        var start = begin + words(key) + [counter] + words(nonce)
         var out = [UInt8](data)
         for block in 0..<((out.count + 63) / 64) {
             start[12] = counter &+ UInt32(block)
             var s = start
-            for _ in 0..<10 {
-                quarter(&s, 0, 4, 8, 12); quarter(&s, 1, 5, 9, 13); quarter(&s, 2, 6, 10, 14); quarter(&s, 3, 7, 11, 15)
-                quarter(&s, 0, 5, 10, 15); quarter(&s, 1, 6, 11, 12); quarter(&s, 2, 7, 8, 13); quarter(&s, 3, 4, 9, 14)
-            }
+            rounds(&s)
             for i in (block * 64)..<min(block * 64 + 64, out.count) {
                 let w = (i & 63) >> 2
                 out[i] ^= UInt8(truncatingIfNeeded: (s[w] &+ start[w]) >> UInt32(8 * (i & 3)))
             }
         }
         return Data(out)
+    }
+
+    /// HChaCha20: a key of its own for each nonce of 16 bytes, which is how XChaCha20 gets by with random ones.
+    static func derive(key: Data, nonce: Data) -> Data {
+        precondition(key.count == 32 && nonce.count == 16)
+        var s = begin + words(key) + words(nonce)
+        rounds(&s)
+        var out = Data()
+        for w in s[0..<4] + s[12..<16] { withUnsafeBytes(of: w.littleEndian) { out.append(contentsOf: $0) } }
+        return out
+    }
+
+    /// "expand 32-byte k"
+    private static let begin: [UInt32] = [0x6170_7865, 0x3320_646e, 0x7962_2d32, 0x6b20_6574]
+
+    private static func words(_ data: Data) -> [UInt32] {
+        let b = [UInt8](data)
+        func word(_ i: Int) -> UInt32 { UInt32(b[i]) | UInt32(b[i + 1]) << 8 | UInt32(b[i + 2]) << 16 | UInt32(b[i + 3]) << 24 }
+        return stride(from: 0, to: b.count, by: 4).map(word)
+    }
+
+    private static func rounds(_ s: inout [UInt32]) {
+        for _ in 0..<10 {
+            quarter(&s, 0, 4, 8, 12); quarter(&s, 1, 5, 9, 13); quarter(&s, 2, 6, 10, 14); quarter(&s, 3, 7, 11, 15)
+            quarter(&s, 0, 5, 10, 15); quarter(&s, 1, 6, 11, 12); quarter(&s, 2, 7, 8, 13); quarter(&s, 3, 4, 9, 14)
+        }
     }
 
     private static func quarter(_ s: inout [UInt32], _ a: Int, _ b: Int, _ c: Int, _ d: Int) {

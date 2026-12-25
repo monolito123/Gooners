@@ -27,6 +27,7 @@ import br.com.gooners.pay.core.api.ProfileContent
 import br.com.gooners.pay.core.api.Quote
 import br.com.gooners.pay.core.auth.DeviceList
 import br.com.gooners.pay.core.auth.KeyAttestation
+import br.com.gooners.pay.core.auth.KeyCopy
 import br.com.gooners.pay.core.auth.ShopPhone
 import br.com.gooners.pay.core.auth.WrittenRootKey
 import br.com.gooners.pay.core.auth.leadsBack
@@ -509,11 +510,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun keepDevicesScreen(e: Enrollment) = Screen.KeepDevices(e.tradeName, e.devices.map(DeviceList::entry))
 
-    /** The owner lost their phone and typed the root key they wrote down: this phone takes its place. */
-    fun typeRoot(nsec: String) = run {
+    /** The owner lost their phone and typed the root key they wrote down, or a copy and its [password]: this phone takes its place. */
+    fun typeRoot(typed: String, password: String) = run {
         val p = pairing ?: return@run
+        val root = p.enrollment.rootNpub ?: return@run
         p.root?.wipe()
-        p.root = WrittenRootKey.read(nsec, p.enrollment.rootNpub ?: return@run)
+        p.root = withContext(Dispatchers.Default) { WrittenRootKey.read(typed, root, password) }
         if (p.enrollment.devices.isEmpty()) enrollOwner(emptyList()) else _screen.value = keepDevicesScreen(p.enrollment)
     }
 
@@ -564,8 +566,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** The owner wrote the root key down. */
+    private val _keyCopy = MutableStateFlow<String?>(null)
+    /** The copy just made of the root key, which only the owner's password opens, until its card closes. */
+    val keyCopy: StateFlow<String?> = _keyCopy.asStateFlow()
+
+    /** Always after a fresh confirmation: whoever chooses the password could use the copy. */
+    fun copyRootKey(password: String, again: String) = run {
+        val chosen = KeyCopy.password(password, again)
+        unlocker.confirm(UnlockReason.COPY)
+        _keyCopy.value = withKey(KeyVault.ROOT) { root -> withContext(Dispatchers.Default) { KeyCopy.make(root, chosen) } }
+    }
+
+    fun closeKeyCopy() {
+        _keyCopy.value = null
+    }
+
+    /** The owner wrote the root key down, or has the copy. */
     fun backedUp() = run {
+        closeKeyCopy()
         settings.rootBackedUp = true
         login()
         _screen.value = Screen.Home
@@ -962,6 +980,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun forget() {
         pairing?.root?.wipe()
         pairing = null
+        closeKeyCopy()
         keeper?.cancel()
         forgetRecords()
         c.terminalCertificates.forget()

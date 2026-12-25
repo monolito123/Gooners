@@ -118,7 +118,6 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -171,7 +170,7 @@ fun AppRoot(vm: MainViewModel, bright: Boolean = false) {
                     if (busy) CircularProgressIndicator() else PrimaryButton("Tentar de novo") { vm.resume() }
                 }
                 Screen.Setup -> SetupScreen(vm, busy)
-                is Screen.Backup -> BackupScreen(s.nsec, busy, vm::backedUp)
+                is Screen.Backup -> BackupScreen(s.nsec, busy, vm)
                 is Screen.AwaitingApproval -> AwaitingApprovalScreen(s, busy, vm)
                 is Screen.KeepDevices -> KeepDevicesScreen(s, busy, vm::keepDevices, vm::cancelPairing)
                 Screen.Home -> HomeScreen(vm)
@@ -299,7 +298,7 @@ private fun SetupScreen(vm: MainViewModel, busy: Boolean) = Page {
 }
 
 @Composable
-private fun BackupScreen(nsec: String, busy: Boolean, done: () -> Unit) = Page {
+private fun BackupScreen(nsec: String, busy: Boolean, vm: MainViewModel) = Page {
     var confirmed by rememberSaveable { mutableStateOf(false) }
     Title("Guarde a chave da sua loja")
     Hint("Esta é a chave raiz da loja. Só ela autoriza novos aparelhos. Anote no papel e guarde em lugar seguro: quem tiver esta chave controla os aparelhos da loja. Ninguém da goonersPAY vai pedi-la.")
@@ -307,18 +306,19 @@ private fun BackupScreen(nsec: String, busy: Boolean, done: () -> Unit) = Page {
         Text(nsec.chunked(4).joinToString(" "), fontFamily = FontFamily.Monospace, fontSize = 18.sp, lineHeight = 28.sp,
             modifier = Modifier.padding(16.dp).semantics { contentDescription = "Chave raiz: " + nsec.toList().joinToString(" ") })
     }
+    KeyCopyCard(vm, busy)
     Row(verticalAlignment = Alignment.CenterVertically) {
         Checkbox(confirmed, { confirmed = it })
-        Text("Anotei a chave em lugar seguro")
+        Text("Guardei a chave em lugar seguro")
     }
-    PrimaryButton("Continuar", enabled = confirmed && !busy, onClick = done)
+    PrimaryButton("Continuar", enabled = confirmed && !busy, onClick = vm::backedUp)
 }
 
 @Composable
 private fun AwaitingApprovalScreen(s: Screen.AwaitingApproval, busy: Boolean, vm: MainViewModel) = Page {
     var typing by rememberSaveable { mutableStateOf(false) }
     when {
-        typing -> TypeRootKey(s.tradeName, busy, vm::typeRoot) { typing = false }
+        typing -> TypeRootKey(busy, vm::typeRoot) { typing = false }
         s.comesBack -> ComeBack(s, busy, vm)
         else -> AwaitOwner(s, busy, vm) { typing = true }
     }
@@ -346,18 +346,6 @@ private fun Unpair(vm: MainViewModel) {
         Button(vm::unpair, Modifier.fillMaxWidth(), colors = filledColors(), elevation = filledElevation(), border = controlBorder) { Text("Apagar chaves e desparear") }
         TextButton({ confirm = false }, Modifier.fillMaxWidth(), border = controlBorder) { Text("Cancelar") }
     }
-}
-
-/** The root key the owner wrote down, on the phone that replaces the one they lost. */
-@Composable
-private fun TypeRootKey(tradeName: String, busy: Boolean, use: (String) -> Unit, back: () -> Unit) {
-    var key by remember { mutableStateOf("") } // never saved: it lives only while this screen is open
-    Title("Digite a chave da loja")
-    Hint("É a chave que você anotou no papel quando pareou o primeiro celular da $tradeName. Ela começa com nsec1. Este aparelho passa a ser o do dono.")
-    OutlinedTextField(key, { key = it }, label = { Text("Chave da loja") }, textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace),
-        keyboardOptions = KeyboardOptions(KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Password), modifier = Modifier.fillMaxWidth())
-    PrimaryButton("Usar esta chave", enabled = !busy && key.isNotBlank()) { use(key) }
-    TextButton(back, Modifier.fillMaxWidth(), border = controlBorder) { Text("Voltar") }
 }
 
 @Composable
@@ -1400,6 +1388,7 @@ private fun SettingsTab(vm: MainViewModel) = Page {
     if (vm.isOwner) {
         val busy by vm.busy.collectAsStateWithLifecycle()
         PublicCard(vm, busy)
+        KeyCopyCard(vm, busy)
     }
     HorizontalDivider()
     Unpair(vm)

@@ -162,7 +162,14 @@ struct SettingsView: View {
                 Text("Aprovação e recusa têm som e vibração diferentes, para o caixa sentir o resultado sem olhar. Os sons seguem a chave de silêncio.")
             }
             if let code = model.settings.pixCode { CounterCode(code: code, shop: model.settings.tradeName) }
-            if model.isOwner { PublicSections() }
+            if model.isOwner {
+                PublicSections()
+                Section {
+                    NavigationLink("Cópia da chave com senha") { KeyCopyView() }
+                } footer: {
+                    Text(Wording.keyCopy)
+                }
+            }
             Section { UnpairButton() }
             Section {
                 Text("goonersPAY \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")")

@@ -128,6 +128,23 @@ public enum Wording {
     static let otherShop = "Este código é de outra loja. Para usá-lo aqui, primeiro despareie este aparelho."
     static let otherRoot = "A chave da loja mudou, e este aparelho não é mais o do dono. Despareie e pareie de novo com um código."
 
+    /// A copy of the shop's key under a password (docs/03 §4.1).
+    public static let keyCopy = "Além do papel, guarde a chave da loja num e-mail, na nuvem ou impressa: a cópia só abre com uma senha sua. Se este celular sumir, ela traz a loja de volta em outro."
+    public static let keyCopyPassword = "Escolha uma senha que você não usa em outro lugar. Quatro palavras soltas são fáceis de lembrar e difíceis de adivinhar. Sem a senha a cópia não abre, e ninguém consegue recuperá-la."
+    public static let keyCopyMade = "Cópia pronta. Guarde o código ou imprima a folha, e deixe a senha em outro lugar."
+    static let weakPassword = "Esta senha é fácil de adivinhar. Use pelo menos \(KeyCopy.shortest) letras, que não sejam só números nem poucas letras repetidas."
+    static let passwordsDiffer = "As duas senhas não são iguais. Digite as duas de novo."
+    static let wrongPassword = "Esta senha não abre a cópia. Confira letras maiúsculas, acentos e espaços."
+    static let brokenCopy = "O código da cópia está incompleto ou tem letras trocadas. Copie-o inteiro: ele começa com ncryptsec1."
+    public static let typeRoot = "É a chave que você anotou no papel ao parear o primeiro celular, e começa com nsec1, ou a cópia com senha, que começa com ncryptsec1. Este aparelho passa a ser o do dono."
+    /// What goes with the copy, so that whoever finds it in some years knows what it is; the code comes last, to be pasted with all of it.
+    public static func keyCopy(shop: String, copy: String) -> String {
+        "Cópia da chave da loja \(shop)".trimmingCharacters(in: .whitespaces) + ", do app goonersPAY. Só abre com a senha escolhida ao fazê-la. "
+            + "Para usar em outro celular: pareie com um código, toque em \"Sou o dono e perdi o outro celular\" e cole este texto.\n\n\(copy)"
+    }
+    /// Under the copy's code, on paper.
+    public static let keyCopyPaper = ["Só abre com a senha escolhida ao fazê-la.", "No celular novo: Sou o dono e perdi o outro celular."]
+
     /// Two different journals carry this phone's signature (docs/03 §7.1).
     public static let forked = "O diário deste aparelho foi duplicado. Por segurança, ele não vende no cartão nem envia dinheiro. Despareie e pareie de novo, ou use outro aparelho da loja."
 
